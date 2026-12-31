@@ -1,10 +1,10 @@
 # Multi-stage Rust build -> minimal Debian runtime (~25-35 MB)
 FROM rust:1-bookworm AS builder
 WORKDIR /app
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY src ./src
-RUN cargo build --release --locked 2>/dev/null || cargo build --release
+RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update \

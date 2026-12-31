@@ -4,32 +4,38 @@ Backend oficial de ZynkN junto con la landing (`../website`), todo aislado en Do
 
 ## Puertos en la VPS (todos solo en `127.0.0.1`)
 
-| Servicio | Puerto loopback en VPS | Uso |
+| Servicio | Puerto loopback en VPS | Dominio Cloudflare |
 | :--- | :--- | :--- |
-| **`web` (Caddy interno)** | **`127.0.0.1:18421`** (`WEB_PORT`) | **Landing `/` + API `/v1/*`, `/health`, `/ready` en un solo dominio** |
-| **`api` (Axum directo)** | `127.0.0.1:18420` (`SYNC_PORT`) | Opcional, por si quieres apuntar un subdominio solo para la API |
-| **`db` (PostgreSQL 17)** | *ninguno expuesto* | Solo accesible en la red interna de Docker |
+| **`web` (Caddy interno)** | **`127.0.0.1:18421`** (`WEB_PORT`) | **`https://n.zynkapp.es`** (landing `/` + proxy `/v1/*`) |
+| **`api` (Axum directo)** | **`127.0.0.1:18420`** (`SYNC_PORT`) | **`https://napi.zynkapp.es`** (API directa) |
+| **`db` (PostgreSQL 17)** | *ninguno expuesto* | Solo red interna de Docker |
 
-## Subdominio recomendado en Cloudflare
+## Subdominios en Cloudflare Tunnel
 
-**No hace falta crear dos subdominios.** Con uno solo (por ejemplo **`n.zynkapp.es`**) tienes landing, API, manifiesto de actualizaciones y catálogo de extensiones sin problemas de CORS:
+- **`n.zynkapp.es`** → `HTTP` → **`http://127.0.0.1:18421`** *(recomendado `127.0.0.1` en vez de `localhost` para evitar IPv6 `::1`)*
+- **`napi.zynkapp.es`** → `HTTP` → **`http://127.0.0.1:18420`**
 
-- **Cloudflare Tunnel (`cloudflared`):**
-  - Public Hostname: **`n.zynkapp.es`**
-  - Service Type: **`HTTP`**
-  - URL: **`http://127.0.0.1:18421`**
-- *(Alternativa opcional)* Si prefieres separar, añade `apizynkn.zynkapp.es` → `http://127.0.0.1:18420` y `n.zynkapp.es` → `http://127.0.0.1:18421`.
-- Si usas tu Nginx/Caddy principal en `443` (nube naranja), copia el bloque de [Caddyfile.example](Caddyfile.example) apuntando a `127.0.0.1:18421`.
-
-## Despliegue rápido en VPS (`/home/Proyectos/ZynkN`)
-
-> Usa **claves SSH (`ed25519`)** y cambia cualquier contraseña expuesta en texto plano.
+## Despliegue en VPS (`/home/Proyectos/ZynkN`)
 
 ```bash
-VPS_HOST=moon@<ip-vps> ./server/deploy.sh
+mkdir -p /home/Proyectos
+cd /home/Proyectos
+git clone https://github.com/yeosinn/zynkn.git ZynkN
+cd /home/Proyectos/ZynkN/server
+cp .env.example .env
+RAND=$(openssl rand -hex 24)
+sed -i "s/CAMBIA_ESTA_CONTRASENA_POR_UNA_ALEATORIA_LARGA/${RAND}/" .env
+chmod 600 .env
+mkdir -p updates
+docker compose up -d --build
+curl http://127.0.0.1:18420/ready
+curl -I http://127.0.0.1:18421/
 ```
 
-`deploy.sh` genera automáticamente `server/.env` con contraseña aleatoria de PostgreSQL si no existe, construye la API multi-stage, levanta `db` + `api` + `web` y comprueba `http://127.0.0.1:18421/ready`.
+Para actualizar más adelante:
+```bash
+cd /home/Proyectos/ZynkN && git pull && cd server && docker compose up -d --build
+```
 
 ## Endpoints
 

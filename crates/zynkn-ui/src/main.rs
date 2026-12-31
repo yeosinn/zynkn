@@ -282,7 +282,7 @@ fn default_disabled_exts() -> Vec<String> {
 }
 
 fn default_sync_url() -> String {
-    "https://sync.tu-dominio.tld".to_string()
+    "https://napi.zynkapp.es".to_string()
 }
 
 const KNOWN_TRANSLATE_CODES: &[&str] = &["es", "en", "fr", "de", "pt", "it"];
