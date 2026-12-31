@@ -22,11 +22,11 @@ use gpui::{
 use popups::{
     BOOKMARKS_POPUP_WIDTH, BookmarksPopup, CONTEXT_MENU_WIDTH, ContextMenuPopup,
     DOCK_COLLAPSED_HEIGHT, DOCK_COLLAPSED_WIDTH, DOCK_POPUP_WIDTH, DOWNLOADS_POPUP_WIDTH,
-    DockPopup, DownloadsPopup, MEDIA_CARD_HEIGHT, MEDIA_EMPTY_HEIGHT, MEDIA_PADDING,
+    DockEdgePopup, DockPopup, DownloadsPopup, MEDIA_CARD_HEIGHT, MEDIA_EMPTY_HEIGHT, MEDIA_PADDING,
     MEDIA_POPUP_WIDTH, MediaPopup, PREVIEW_POPUP_HEIGHT_COMPACT, PREVIEW_POPUP_HEIGHT_WITH_THUMB,
     PREVIEW_POPUP_WIDTH, RAM_POPUP_WIDTH, RamPopup, SETTINGS_POPUP_HEIGHT, SETTINGS_POPUP_WIDTH,
     SIDE_PANEL_HEADER_H, SIDE_PANEL_WIDTH, SUG_CHROME_PAD, SUG_ROW_HEIGHT, SettingsPopup,
-    SidePanelHeaderPopup, SuggestionsPopup, TOOLTIP_HEIGHT, TRANSLATE_POPUP_HEIGHT,
+    SidePanelHeaderPopup, SuggestionsPopup, TOOLTIP_HEIGHT, TOOLTIP_WIDTH, TRANSLATE_POPUP_HEIGHT,
     TRANSLATE_POPUP_WIDTH, TabPreviewPopup, TooltipPopup, TranslatePopup, WORKSPACES_POPUP_WIDTH,
     WorkspacesPopup,
 };
@@ -150,6 +150,7 @@ struct AllPopupPlans {
     ctx: PopupPlan,
     dl: PopupPlan,
     dock: PopupPlan,
+    dock_edge: PopupPlan,
     sph: PopupPlan,
     tip: PopupPlan,
 }
@@ -167,6 +168,7 @@ enum PopupKind {
     Ctx,
     Dl,
     Dock,
+    DockEdge,
     Sph,
     Tip,
 }
@@ -340,8 +342,6 @@ pub(crate) struct ZynknShell {
     pub(crate) bookmarks_drawer_open: bool,
     pub(crate) creating_folder: bool,
     pub(crate) new_folder_name: String,
-    pub(crate) pending_focus_folder_input: bool,
-    folder_input_focus: FocusHandle,
     pub(crate) selected_bookmark_folder: Option<BookmarkFolderId>,
     // Floating popup states
     pub(crate) media_popup_open: bool,
@@ -391,9 +391,12 @@ pub(crate) struct ZynknShell {
     ctx_popup: PopupSlot,
     dl_popup: PopupSlot,
     dock_popup: PopupSlot,
+    dock_edge_popup: PopupSlot,
     sph_popup: PopupSlot,
     tip_popup: PopupSlot,
     popup_plans: AllPopupPlans,
+    pub(crate) last_vp_w: f32,
+    current_tab_w: f32,
     pub(crate) pending_suggestion_action: Option<SuggestionAction>,
     pub(crate) pending_switch_tab: Option<TabId>,
     pub(crate) pending_switch_workspace: Option<WorkspaceId>,
@@ -555,8 +558,6 @@ impl ZynknShell {
             bookmarks_drawer_open: false,
             creating_folder: false,
             new_folder_name: String::new(),
-            pending_focus_folder_input: false,
-            folder_input_focus: cx.focus_handle(),
             selected_bookmark_folder: None,
             media_popup_open: false,
             settings_popup_open: false,
@@ -603,9 +604,12 @@ impl ZynknShell {
             ctx_popup: PopupSlot::new(),
             dl_popup: PopupSlot::new(),
             dock_popup: PopupSlot::new(),
+            dock_edge_popup: PopupSlot::new(),
             sph_popup: PopupSlot::new(),
             tip_popup: PopupSlot::new(),
             popup_plans: AllPopupPlans::default(),
+            last_vp_w: 1360.0,
+            current_tab_w: 164.0,
             pending_suggestion_action: None,
             pending_switch_tab: None,
             pending_switch_workspace: None,
@@ -673,7 +677,6 @@ impl ZynknShell {
                         || shell.pending_suggestion_action.is_some()
                         || shell.pending_switch_tab.is_some()
                         || shell.pending_switch_workspace.is_some()
-                        || shell.pending_focus_folder_input
                         || shell.omnibox_editing
                         || shell.media_popup_open
                         || shell.settings_popup_open
@@ -693,9 +696,54 @@ impl ZynknShell {
                 let Ok(dirty) = dirty_opt else {
                     break;
                 };
-                let _ = cx.update(|app| {
-                    apply_all_popup_plans(&this, app, dirty);
-                });
+                // Snapshot popup plans while briefly reading, then drop ALL GPUI borrows before
+                // calling Win32 `SetWindowPos`/`ShowWindow`. Same-thread `SWP_ASYNCWINDOWPOS` is
+                // ignored by Windows, so calling Win32 inside `cx.update` caused re-entrant
+                // `RefCell already borrowed` errors in `window.rs:2398` and `window.rs:2465`.
+                let ops_res = this.read_with(cx, |s, _| collect_popup_ops(s, dirty));
+                let Ok(Some((win32_ops, to_spawn, need_refresh))) = ops_res else {
+                    if ops_res.is_err() {
+                        break;
+                    }
+                    continue;
+                };
+                let mut state_updates: Vec<(PopupKind, bool, PopupPlan)> =
+                    Vec::with_capacity(win32_ops.len());
+                for (kind, hwnd, plan, show) in win32_ops {
+                    if show {
+                        place_popup_window(hwnd, plan.sx, plan.sy, plan.phys_w, plan.phys_h, true);
+                        state_updates.push((kind, true, plan));
+                    } else {
+                        place_popup_window(hwnd, 0, 0, 1, 1, false);
+                        state_updates.push((kind, false, PopupPlan::default()));
+                    }
+                }
+                if !state_updates.is_empty() || !to_spawn.is_empty() {
+                    let _ = this.update(cx, |s, _| {
+                        for (kind, vis, plan) in state_updates {
+                            let slot = slot_mut(s, kind);
+                            slot.visible = vis;
+                            slot.last_plan = plan;
+                        }
+                        for (kind, plan) in &to_spawn {
+                            let slot = slot_mut(s, *kind);
+                            slot.opening = true;
+                            slot.last_plan = *plan;
+                        }
+                    });
+                }
+                if !to_spawn.is_empty() {
+                    let _ = cx.update(|app| {
+                        for (kind, plan) in to_spawn {
+                            spawn_popup_by_kind(&this, kind, plan, app);
+                        }
+                    });
+                }
+                if need_refresh {
+                    let _ = cx.update(|app| {
+                        app.refresh_windows();
+                    });
+                }
             }
         })
         .detach();
@@ -769,6 +817,10 @@ impl ZynknShell {
     pub(crate) fn register_dock_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
         self.dock_popup.hwnd = Some(hwnd);
         self.dock_popup.opening = false;
+    }
+    pub(crate) fn register_dock_edge_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.dock_edge_popup.hwnd = Some(hwnd);
+        self.dock_edge_popup.opening = false;
     }
     pub(crate) fn register_side_panel_header_hwnd(&mut self, hwnd: NativeParentHandle) {
         self.sph_popup.hwnd = Some(hwnd);
@@ -867,9 +919,11 @@ impl ZynknShell {
                 if tid == drag_id || self.side_panel_tabs.contains(&tid) {
                     continue;
                 }
-                let center_x = tx + 78.0;
+                let center_x = tx + self.current_tab_w * 0.5;
                 let dist = (mx - center_x).abs();
-                if dist < 68.0 && closest.is_none_or(|(_, d)| dist < d) {
+                if dist < (self.current_tab_w * 0.45).max(26.0)
+                    && closest.is_none_or(|(_, d)| dist < d)
+                {
                     closest = Some((tid, dist));
                 }
             }
@@ -1928,6 +1982,7 @@ impl ZynknShell {
         let scale = window.scale_factor();
         let vp_w = f32::from(window.viewport_size().width);
         let vp_h = f32::from(window.viewport_size().height);
+        self.last_vp_w = vp_w;
         let chrome_h = self.current_chrome_height();
 
         let make_plan = |lx: f32, ly: f32, lw: f32, lh: f32| {
@@ -2011,12 +2066,12 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
-        // Floating Bookmarks Drawer — sits ON TOP of the right edge of the webpage!
+        // Floating Bookmarks Drawer — sits cleanly above right edge of webpage with crisp margin!
         let bm = if self.bookmarks_drawer_open && !minimized {
-            let lh = (vp_h - chrome_h - 10.0).clamp(220.0, 740.0);
+            let lh = (vp_h - chrome_h - 18.0).clamp(240.0, 740.0);
             make_plan(
-                (vp_w - BOOKMARKS_POPUP_WIDTH).max(8.0),
-                chrome_h + 4.0,
+                (vp_w - BOOKMARKS_POPUP_WIDTH - 10.0).max(8.0),
+                chrome_h + 8.0,
                 BOOKMARKS_POPUP_WIDTH,
                 lh,
             )
@@ -2111,25 +2166,21 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
-        // Floating left quick-apps Dock capsule (auto-hides to sleek edge pill when cursor moves away!)
-        let dock = if self.dock_enabled && !minimized && self.settings_page.is_none() {
-            let expanded = self.dock_expanded || self.side_panel_tab.is_some();
-            if expanded {
-                let has_pin = self.state.active_tab().is_some_and(|t| {
-                    t.url.starts_with("http://") || t.url.starts_with("https://")
-                });
-                let app_count = self.dock_apps.len();
-                let lh = 14.0
-                    + app_count as f32 * 39.0
-                    + if has_pin { 31.0 } else { 0.0 }
-                    + 10.0
-                    + 3.0 * 35.0;
-                let ly = chrome_h + ((vp_h - chrome_h - lh) * 0.5).max(8.0);
-                make_plan(10.0, ly, DOCK_POPUP_WIDTH, lh)
-            } else {
-                let ly = chrome_h + ((vp_h - chrome_h - DOCK_COLLAPSED_HEIGHT) * 0.5).max(8.0);
-                make_plan(2.0, ly, DOCK_COLLAPSED_WIDTH, DOCK_COLLAPSED_HEIGHT)
-            }
+        // Two separate fixed-size Dock windows (edge pull-tab vs expanded capsule) so neither
+        // HWND ever resizes between collapsed and expanded states (zero swapchain clip race!).
+        let dock_visible = self.dock_enabled && !minimized && self.settings_page.is_none();
+        let dock_expanded = self.dock_expanded || self.side_panel_tab.is_some();
+        let dock_edge = if dock_visible && !dock_expanded {
+            let ly = chrome_h + ((vp_h - chrome_h - DOCK_COLLAPSED_HEIGHT) * 0.5).max(8.0);
+            make_plan(2.0, ly, DOCK_COLLAPSED_WIDTH, DOCK_COLLAPSED_HEIGHT)
+        } else {
+            PopupPlan::default()
+        };
+        let dock = if dock_visible && dock_expanded {
+            let app_count = self.dock_apps.len();
+            let lh = 157.0 + app_count as f32 * 39.0;
+            let ly = chrome_h + ((vp_h - chrome_h - lh) * 0.5).max(8.0);
+            make_plan(10.0, ly, DOCK_POPUP_WIDTH, lh)
         } else {
             PopupPlan::default()
         };
@@ -2142,16 +2193,16 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
-        // Floating tooltip after short 220 ms hover delay
+        // Fixed-width transparent tooltip window so changing text NEVER triggers swapchain resize!
         let tip = if !minimized {
             self.tooltip
                 .as_ref()
                 .filter(|t| t.since.elapsed() >= Duration::from_millis(220))
                 .map(|t| {
-                    let lw = (t.text.chars().count() as f32 * 7.2 + 24.0).clamp(54.0, 260.0);
-                    let lx = (t.x - lw * 0.5).clamp(8.0, (vp_w - lw - 8.0).max(8.0));
+                    let lx = (t.x - TOOLTIP_WIDTH * 0.5)
+                        .clamp(8.0, (vp_w - TOOLTIP_WIDTH - 8.0).max(8.0));
                     let ly = t.y.clamp(8.0, (vp_h - TOOLTIP_HEIGHT - 8.0).max(8.0));
-                    make_plan(lx, ly, lw, TOOLTIP_HEIGHT)
+                    make_plan(lx, ly, TOOLTIP_WIDTH, TOOLTIP_HEIGHT)
                 })
                 .unwrap_or_default()
         } else {
@@ -2170,6 +2221,7 @@ impl ZynknShell {
             ctx,
             dl,
             dock,
+            dock_edge,
             sph,
             tip,
         };
@@ -2184,16 +2236,6 @@ impl ZynknShell {
         }
         if let Some(ws_id) = self.pending_switch_workspace.take() {
             self.switch_to_workspace(ws_id, window, cx);
-        }
-        if self.pending_focus_folder_input {
-            self.pending_focus_folder_input = false;
-            if let Some(active) = self.state.active_tab {
-                self.engine.set_browser_focus(active, false);
-            }
-            if let Some(parent) = self.parent_handle {
-                focus_host_window(parent);
-            }
-            window.focus(&self.folder_input_focus, cx);
         }
     }
 
@@ -2588,47 +2630,6 @@ impl ZynknShell {
         cx.notify();
     }
 
-    fn handle_folder_input_key(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = event.keystroke.key.as_str();
-        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
-        match key {
-            "enter" => self.confirm_new_bookmark_folder(cx),
-            "escape" => {
-                self.new_folder_name.clear();
-                self.creating_folder = false;
-                cx.notify();
-            }
-            "backspace" => {
-                self.new_folder_name.pop();
-                cx.notify();
-            }
-            "space" => {
-                if !ctrl && !event.keystroke.modifiers.alt {
-                    self.new_folder_name.push(' ');
-                    cx.notify();
-                }
-            }
-            _ => {
-                if !ctrl && !event.keystroke.modifiers.alt {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
-                            self.new_folder_name.push_str(ch);
-                            cx.notify();
-                        }
-                    } else if key.chars().count() == 1 {
-                        self.new_folder_name.push_str(key);
-                        cx.notify();
-                    }
-                }
-            }
-        }
-    }
-
     fn handle_global_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -2830,6 +2831,7 @@ impl ZynknShell {
             &mut self.ctx_popup,
             &mut self.dl_popup,
             &mut self.dock_popup,
+            &mut self.dock_edge_popup,
             &mut self.sph_popup,
             &mut self.tip_popup,
         ] {
@@ -2879,6 +2881,7 @@ impl ZynknShell {
                             &mut shell.ctx_popup,
                             &mut shell.dl_popup,
                             &mut shell.dock_popup,
+                            &mut shell.dock_edge_popup,
                             &mut shell.sph_popup,
                             &mut shell.tip_popup,
                         ]
@@ -2995,27 +2998,48 @@ impl Render for ZynknShell {
             .bookmarks_spring
             .position
             .clamp(0.0, BOOKMARKS_BAR_HEIGHT);
-        // Clamp tab-strip scroll safely to `[0, max_scroll]` so tabs can NEVER shoot off-screen!
+        // Responsive tab width: tabs shrink smoothly down to 58px before wheel scroll kicks in!
         let vp_w_total = f32::from(window.viewport_size().width);
-        let tab_viewport_w = (vp_w_total - 360.0).max(200.0);
-        let est_tabs_w: f32 = groups
-            .iter()
-            .map(|g| {
-                if g.collapsed {
-                    138.0
-                } else {
-                    let cnt = self
-                        .state
-                        .tabs
-                        .iter()
-                        .filter(|t| t.group_id == Some(g.id))
-                        .count();
-                    44.0 + cnt as f32 * 162.0
-                }
-            })
-            .sum::<f32>()
-            + ungrouped.len() as f32 * 170.0
-            + 42.0;
+        let ram_pill_est_w = if !self.show_ram_pill {
+            0.0
+        } else if sleeping_count > 0 {
+            192.0
+        } else {
+            156.0
+        };
+        let tab_viewport_w = (vp_w_total - (124.0 + 36.0 + ram_pill_est_w + 124.0 + 24.0)).max(160.0);
+        let mut total_slots: f32 = ungrouped.len() as f32;
+        let mut fixed_overhead: f32 = 36.0; // + button & outer spacing
+        if let Some((pri, sec)) = active_tab_id.zip(self.split_tab) {
+            if pri != sec && self.state.tabs.iter().any(|t| t.id == sec) {
+                // Split capsule holds two panes (~1.55 tab slots + swap/close overhead)
+                total_slots -= 0.45;
+                fixed_overhead += 34.0;
+            }
+        }
+        for g in &groups {
+            if g.collapsed {
+                fixed_overhead += 132.0;
+            } else {
+                let cnt = self
+                    .state
+                    .tabs
+                    .iter()
+                    .filter(|t| t.group_id == Some(g.id))
+                    .count();
+                total_slots += cnt as f32;
+                fixed_overhead += 44.0 + (cnt as f32) * 3.0;
+            }
+        }
+        let item_gaps = (groups.len() + ungrouped.len()) as f32 * 5.0;
+        fixed_overhead += item_gaps;
+        let tab_w = if total_slots <= 0.01 {
+            168.0
+        } else {
+            ((tab_viewport_w - fixed_overhead) / total_slots).clamp(58.0, 172.0)
+        };
+        self.current_tab_w = tab_w;
+        let est_tabs_w = fixed_overhead + total_slots.max(0.0) * tab_w;
         let max_scroll = (est_tabs_w - tab_viewport_w).max(0.0);
         self.tab_scroll_target_px = self.tab_scroll_target_px.clamp(0.0, max_scroll);
         self.tab_scroll_px = self.tab_scroll_px.clamp(0.0, max_scroll);
@@ -3122,6 +3146,7 @@ impl Render for ZynknShell {
                 div()
                     .id("tabs-viewport")
                     .flex_1()
+                    .min_w_0()
                     .h_full()
                     .overflow_hidden()
                     .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
@@ -3245,6 +3270,7 @@ impl Render for ZynknShell {
                                                                 sec_tab.title,
                                                                 fav2,
                                                                 accent,
+                                                                tab_w,
                                                                 cx,
                                                             )
                                                             .into_any_element(),
@@ -3264,6 +3290,7 @@ impl Render for ZynknShell {
                                                     self.split_tab == Some(tab.id),
                                                     g_color,
                                                     true,
+                                                    tab_w,
                                                     fav,
                                                     cx,
                                                 )
@@ -3297,6 +3324,7 @@ impl Render for ZynknShell {
                                                     sec_tab.title,
                                                     fav2,
                                                     accent,
+                                                    tab_w,
                                                     cx,
                                                 )
                                                 .into_any_element(),
@@ -3316,6 +3344,7 @@ impl Render for ZynknShell {
                                         self.split_tab == Some(tab.id),
                                         accent,
                                         false,
+                                        tab_w,
                                         fav,
                                         cx,
                                     )
@@ -3624,17 +3653,6 @@ impl Render for ZynknShell {
                             })
                     }),
             )
-            // Hidden keyboard focus sink for inline bookmark folder naming inside floating popup
-            .when(self.creating_folder, |el| {
-                el.child(
-                    div()
-                        .id("hidden-folder-sink")
-                        .track_focus(&self.folder_input_focus)
-                        .on_key_down(cx.listener(Self::handle_folder_input_key))
-                        .w(px(1.0))
-                        .h(px(1.0)),
-                )
-            })
             // Split View swap button when active
             .when(is_split, |bar| {
                 bar.child(
@@ -4136,37 +4154,40 @@ impl Render for ZynknShell {
     }
 }
 
-fn apply_all_popup_plans(weak: &gpui::WeakEntity<ZynknShell>, cx: &mut App, dirty: bool) {
-    let Some(shell) = weak.upgrade() else {
-        return;
-    };
-    let (shutting_down, plans, slots) = shell.read_with(cx, |s, _| {
-        (
-            s.shutting_down,
-            s.popup_plans,
-            [
-                (PopupKind::Sug, s.sug_popup.handle, s.sug_popup.hwnd, s.sug_popup.opening, s.sug_popup.visible, s.sug_popup.last_plan),
-                (PopupKind::Med, s.med_popup.handle, s.med_popup.hwnd, s.med_popup.opening, s.med_popup.visible, s.med_popup.last_plan),
-                (PopupKind::Prev, s.prev_popup.handle, s.prev_popup.hwnd, s.prev_popup.opening, s.prev_popup.visible, s.prev_popup.last_plan),
-                (PopupKind::Set, s.set_popup.handle, s.set_popup.hwnd, s.set_popup.opening, s.set_popup.visible, s.set_popup.last_plan),
-                (PopupKind::Bm, s.bm_popup.handle, s.bm_popup.hwnd, s.bm_popup.opening, s.bm_popup.visible, s.bm_popup.last_plan),
-                (PopupKind::Ram, s.ram_popup.handle, s.ram_popup.hwnd, s.ram_popup.opening, s.ram_popup.visible, s.ram_popup.last_plan),
-                (PopupKind::Ws, s.ws_popup.handle, s.ws_popup.hwnd, s.ws_popup.opening, s.ws_popup.visible, s.ws_popup.last_plan),
-                (PopupKind::Tr, s.tr_popup.handle, s.tr_popup.hwnd, s.tr_popup.opening, s.tr_popup.visible, s.tr_popup.last_plan),
-                (PopupKind::Ctx, s.ctx_popup.handle, s.ctx_popup.hwnd, s.ctx_popup.opening, s.ctx_popup.visible, s.ctx_popup.last_plan),
-                (PopupKind::Dl, s.dl_popup.handle, s.dl_popup.hwnd, s.dl_popup.opening, s.dl_popup.visible, s.dl_popup.last_plan),
-                (PopupKind::Dock, s.dock_popup.handle, s.dock_popup.hwnd, s.dock_popup.opening, s.dock_popup.visible, s.dock_popup.last_plan),
-                (PopupKind::Sph, s.sph_popup.handle, s.sph_popup.hwnd, s.sph_popup.opening, s.sph_popup.visible, s.sph_popup.last_plan),
-                (PopupKind::Tip, s.tip_popup.handle, s.tip_popup.hwnd, s.tip_popup.opening, s.tip_popup.visible, s.tip_popup.last_plan),
-            ],
-        )
-    });
-    if shutting_down {
-        return;
+fn collect_popup_ops(
+    s: &ZynknShell,
+    dirty: bool,
+) -> Option<(
+    Vec<(PopupKind, NativeParentHandle, PopupPlan, bool)>,
+    Vec<(PopupKind, PopupPlan)>,
+    bool,
+)> {
+    if s.shutting_down {
+        return None;
     }
+    let plans = s.popup_plans;
+    let slots = [
+        (PopupKind::Sug, s.sug_popup.hwnd, s.sug_popup.opening, s.sug_popup.visible, s.sug_popup.last_plan),
+        (PopupKind::Med, s.med_popup.hwnd, s.med_popup.opening, s.med_popup.visible, s.med_popup.last_plan),
+        (PopupKind::Prev, s.prev_popup.hwnd, s.prev_popup.opening, s.prev_popup.visible, s.prev_popup.last_plan),
+        (PopupKind::Set, s.set_popup.hwnd, s.set_popup.opening, s.set_popup.visible, s.set_popup.last_plan),
+        (PopupKind::Bm, s.bm_popup.hwnd, s.bm_popup.opening, s.bm_popup.visible, s.bm_popup.last_plan),
+        (PopupKind::Ram, s.ram_popup.hwnd, s.ram_popup.opening, s.ram_popup.visible, s.ram_popup.last_plan),
+        (PopupKind::Ws, s.ws_popup.hwnd, s.ws_popup.opening, s.ws_popup.visible, s.ws_popup.last_plan),
+        (PopupKind::Tr, s.tr_popup.hwnd, s.tr_popup.opening, s.tr_popup.visible, s.tr_popup.last_plan),
+        (PopupKind::Ctx, s.ctx_popup.hwnd, s.ctx_popup.opening, s.ctx_popup.visible, s.ctx_popup.last_plan),
+        (PopupKind::Dl, s.dl_popup.hwnd, s.dl_popup.opening, s.dl_popup.visible, s.dl_popup.last_plan),
+        (PopupKind::Dock, s.dock_popup.hwnd, s.dock_popup.opening, s.dock_popup.visible, s.dock_popup.last_plan),
+        (PopupKind::DockEdge, s.dock_edge_popup.hwnd, s.dock_edge_popup.opening, s.dock_edge_popup.visible, s.dock_edge_popup.last_plan),
+        (PopupKind::Sph, s.sph_popup.hwnd, s.sph_popup.opening, s.sph_popup.visible, s.sph_popup.last_plan),
+        (PopupKind::Tip, s.tip_popup.hwnd, s.tip_popup.opening, s.tip_popup.visible, s.tip_popup.last_plan),
+    ];
 
+    let mut win32_ops = Vec::new();
+    let mut to_spawn = Vec::new();
     let mut need_refresh = false;
-    for (kind, _handle, hwnd, opening, was_visible, last_plan) in slots {
+
+    for (kind, hwnd, opening, was_visible, last_plan) in slots {
         let plan = match kind {
             PopupKind::Sug => plans.sug,
             PopupKind::Med => plans.med,
@@ -4179,74 +4200,68 @@ fn apply_all_popup_plans(weak: &gpui::WeakEntity<ZynknShell>, cx: &mut App, dirt
             PopupKind::Ctx => plans.ctx,
             PopupKind::Dl => plans.dl,
             PopupKind::Dock => plans.dock,
+            PopupKind::DockEdge => plans.dock_edge,
             PopupKind::Sph => plans.sph,
             PopupKind::Tip => plans.tip,
         };
         if plan.visible {
             if let Some(hwnd) = hwnd {
                 if !was_visible || last_plan != plan {
-                    place_popup_window(hwnd, plan.sx, plan.sy, plan.phys_w, plan.phys_h, true);
-                    shell.update(cx, |s, _| {
-                        let slot = slot_mut(s, kind);
-                        slot.visible = true;
-                        slot.last_plan = plan;
-                    });
+                    win32_ops.push((kind, hwnd, plan, true));
                     need_refresh = true;
                 } else if dirty {
                     need_refresh = true;
                 }
             } else if !opening {
-                shell.update(cx, |s, _| {
-                    let slot = slot_mut(s, kind);
-                    slot.opening = true;
-                    slot.last_plan = plan;
-                });
-                let pop_bounds = Bounds::new(
-                    point(px(plan.sx as f32 / plan.scale), px(plan.sy as f32 / plan.scale)),
-                    size(px(plan.logical_w), px(plan.logical_h)),
-                );
-                let opts = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
-                    titlebar: None,
-                    focus: false,
-                    show: true,
-                    kind: WindowKind::PopUp,
-                    is_movable: false,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    ..Default::default()
-                };
-                match kind {
-                    PopupKind::Sug => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SuggestionsPopup::new(w))),
-                    PopupKind::Med => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| MediaPopup::new(w))),
-                    PopupKind::Prev => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TabPreviewPopup::new(w))),
-                    PopupKind::Set => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SettingsPopup::new(w))),
-                    PopupKind::Bm => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| BookmarksPopup::new(w))),
-                    PopupKind::Ram => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| RamPopup::new(w))),
-                    PopupKind::Ws => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| WorkspacesPopup::new(w))),
-                    PopupKind::Tr => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TranslatePopup::new(w))),
-                    PopupKind::Ctx => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ContextMenuPopup::new(w))),
-                    PopupKind::Dl => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DownloadsPopup::new(w))),
-                    PopupKind::Dock => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DockPopup::new(w))),
-                    PopupKind::Sph => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SidePanelHeaderPopup::new(w))),
-                    PopupKind::Tip => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TooltipPopup::new(w))),
-                }
+                to_spawn.push((kind, plan));
             }
         } else if let Some(hwnd) = hwnd {
             if was_visible {
-                place_popup_window(hwnd, 0, 0, 1, 1, false);
-                shell.update(cx, |s, _| {
-                    let slot = slot_mut(s, kind);
-                    slot.visible = false;
-                    slot.last_plan = PopupPlan::default();
-                });
+                win32_ops.push((kind, hwnd, PopupPlan::default(), false));
             }
         }
     }
-    // Single non-reentrant invalidation flag sweep avoids `RefCell already borrowed` inside AsyncApp::update.
-    if need_refresh {
-        cx.refresh_windows();
+
+    Some((win32_ops, to_spawn, need_refresh))
+}
+
+fn spawn_popup_by_kind(
+    weak: &gpui::WeakEntity<ZynknShell>,
+    kind: PopupKind,
+    plan: PopupPlan,
+    cx: &mut App,
+) {
+    let pop_bounds = Bounds::new(
+        point(px(plan.sx as f32 / plan.scale), px(plan.sy as f32 / plan.scale)),
+        size(px(plan.logical_w), px(plan.logical_h)),
+    );
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    match kind {
+        PopupKind::Sug => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SuggestionsPopup::new(w))),
+        PopupKind::Med => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| MediaPopup::new(w))),
+        PopupKind::Prev => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TabPreviewPopup::new(w))),
+        PopupKind::Set => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SettingsPopup::new(w))),
+        PopupKind::Bm => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|cx| BookmarksPopup::new(w, cx))),
+        PopupKind::Ram => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| RamPopup::new(w))),
+        PopupKind::Ws => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| WorkspacesPopup::new(w))),
+        PopupKind::Tr => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TranslatePopup::new(w))),
+        PopupKind::Ctx => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ContextMenuPopup::new(w))),
+        PopupKind::Dl => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DownloadsPopup::new(w))),
+        PopupKind::Dock => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DockPopup::new(w))),
+        PopupKind::DockEdge => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DockEdgePopup::new(w))),
+        PopupKind::Sph => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SidePanelHeaderPopup::new(w))),
+        PopupKind::Tip => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TooltipPopup::new(w))),
     }
 }
 
@@ -4263,6 +4278,7 @@ fn slot_mut(s: &mut ZynknShell, kind: PopupKind) -> &mut PopupSlot {
         PopupKind::Ctx => &mut s.ctx_popup,
         PopupKind::Dl => &mut s.dl_popup,
         PopupKind::Dock => &mut s.dock_popup,
+        PopupKind::DockEdge => &mut s.dock_edge_popup,
         PopupKind::Sph => &mut s.sph_popup,
         PopupKind::Tip => &mut s.tip_popup,
     }
@@ -4429,9 +4445,12 @@ fn render_tab_pill(
     is_split_secondary: bool,
     group_color: u32,
     in_group: bool,
+    tab_w: f32,
     favicon: Option<Arc<Image>>,
     cx: &mut Context<ZynknShell>,
 ) -> gpui::Div {
+    let show_close = is_active || tab_w >= 82.0;
+    let compact = tab_w < 84.0;
     let dot_color = match status {
         TabStatus::Loading => 0x22D3EE,
         TabStatus::Sleeping => TEXT_DIM,
@@ -4483,8 +4502,8 @@ fn render_tab_pill(
             this.select_tab(tab_id, window, cx);
         }))
         .h(px(if in_group { 25.0 } else { 29.0 }))
-        .w(px(if in_group { 156.0 } else { 164.0 }))
-        .px(px(8.0))
+        .w(px(tab_w))
+        .px(px(if compact { 6.0 } else { 8.0 }))
         .rounded(px(8.0))
         .bg(if is_active {
             active_bg
@@ -4499,7 +4518,7 @@ fn render_tab_pill(
         .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(if compact { 4.0 } else { 6.0 }))
         .overflow_hidden()
         .cursor_pointer()
         .child(if status == TabStatus::Sleeping {
@@ -4510,6 +4529,7 @@ fn render_tab_pill(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -4522,7 +4542,7 @@ fn render_tab_pill(
                 .text_color(rgb(text_color))
                 .child(title),
         )
-        .when(is_playing_audio || is_muted, |el| {
+        .when((is_playing_audio || is_muted) && tab_w >= 72.0, |el| {
             el.child(
                 div()
                     .id(SharedString::from(format!("audio-tab-{}", tab_id.0)))
@@ -4552,23 +4572,25 @@ fn render_tab_pill(
                     )),
             )
         })
-        .child(
-            div()
-                .id(SharedString::from(format!("close-tab-{}", tab_id.0)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_tab(tab_id, window, cx);
-                }))
-                .w(px(16.0))
-                .h(px(16.0))
-                .flex_shrink_0()
-                .rounded(px(4.0))
-                .hover(|s| s.bg(rgba(0xFFFFFF22)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
-        );
+        .when(show_close, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("close-tab-{}", tab_id.0)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(tab_id, window, cx);
+                    }))
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_shrink_0()
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba(0xFFFFFF22)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
+            )
+        });
 
     let weak = cx.entity().downgrade();
     div()
@@ -4594,8 +4616,10 @@ fn render_split_capsule(
     sec_title: String,
     sec_fav: Option<Arc<Image>>,
     accent: u32,
+    tab_w: f32,
     cx: &mut Context<ZynknShell>,
 ) -> gpui::Div {
+    let pane_w = (tab_w * 0.78).clamp(52.0, 124.0);
     div()
         .flex_shrink_0()
         .h(px(28.0))
@@ -4610,7 +4634,7 @@ fn render_split_capsule(
         .child(
             div()
                 .id(SharedString::from(format!("spl-l-{}", pri_id.0)))
-                .w(px(122.0))
+                .w(px(pane_w))
                 .h(px(22.0))
                 .px(px(6.0))
                 .rounded(px(6.0))
@@ -4624,6 +4648,7 @@ fn render_split_capsule(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
@@ -4657,7 +4682,7 @@ fn render_split_capsule(
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.swap_split_panes(cx);
                 }))
-                .w(px(122.0))
+                .w(px(pane_w))
                 .h(px(22.0))
                 .px(px(6.0))
                 .rounded(px(6.0))
@@ -4671,6 +4696,7 @@ fn render_split_capsule(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()

@@ -14,8 +14,8 @@ use crate::{
     TEXT_PRIMARY, ZynknShell, extract_domain, favicon_element,
 };
 use gpui::{
-    App, Context, FontWeight, Image, ImageSource, MouseButton, ObjectFit, SharedString,
-    WeakEntity, Window, div, img, prelude::*, px, rgb, rgba,
+    App, Context, FocusHandle, FontWeight, Image, ImageSource, KeyDownEvent, MouseButton,
+    ObjectFit, SharedString, WeakEntity, Window, div, img, prelude::*, px, rgb, rgba,
 };
 use raw_window_handle::HasWindowHandle;
 use std::sync::Arc;
@@ -29,23 +29,24 @@ pub const MEDIA_CARD_HEIGHT: f32 = 132.0;
 pub const MEDIA_EMPTY_HEIGHT: f32 = 84.0;
 pub const MEDIA_PADDING: f32 = 16.0;
 pub const PREVIEW_POPUP_WIDTH: f32 = 276.0;
-pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 258.0;
-pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 138.0;
+pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 248.0;
+pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 90.0;
 pub const SETTINGS_POPUP_WIDTH: f32 = 318.0;
 pub const SETTINGS_POPUP_HEIGHT: f32 = 598.0;
-pub const BOOKMARKS_POPUP_WIDTH: f32 = 324.0;
+pub const BOOKMARKS_POPUP_WIDTH: f32 = 332.0;
 pub const RAM_POPUP_WIDTH: f32 = 358.0;
 pub const WORKSPACES_POPUP_WIDTH: f32 = 282.0;
 pub const TRANSLATE_POPUP_WIDTH: f32 = 316.0;
 pub const TRANSLATE_POPUP_HEIGHT: f32 = 322.0;
 pub const CONTEXT_MENU_WIDTH: f32 = 264.0;
 pub const DOWNLOADS_POPUP_WIDTH: f32 = 344.0;
-pub const DOCK_POPUP_WIDTH: f32 = 48.0;
-pub const DOCK_COLLAPSED_WIDTH: f32 = 8.0;
-pub const DOCK_COLLAPSED_HEIGHT: f32 = 88.0;
+pub const DOCK_POPUP_WIDTH: f32 = 54.0;
+pub const DOCK_COLLAPSED_WIDTH: f32 = 14.0;
+pub const DOCK_COLLAPSED_HEIGHT: f32 = 92.0;
 pub const SIDE_PANEL_WIDTH: f32 = 420.0;
 pub const SIDE_PANEL_HEADER_H: f32 = 36.0;
-pub const TOOLTIP_HEIGHT: f32 = 26.0;
+pub const TOOLTIP_WIDTH: f32 = 280.0;
+pub const TOOLTIP_HEIGHT: f32 = 32.0;
 
 pub const TRANSLATE_LANG_OPTIONS: &[(&str, &str)] = &[
     ("es", "Español"),
@@ -683,11 +684,11 @@ impl Render for TabPreviewPopup {
                     .child(
                         div()
                             .px(px(12.0))
-                            .pt(px(10.0))
-                            .pb(px(8.0))
+                            .pt(px(9.0))
+                            .pb(px(5.0))
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(3.0))
                             .child(
                                 div()
                                     .text_xs()
@@ -747,7 +748,8 @@ impl Render for TabPreviewPopup {
                     .child(
                         div()
                             .px(px(12.0))
-                            .py(px(9.0))
+                            .pt(px(4.0))
+                            .pb(px(9.0))
                             .flex()
                             .items_center()
                             .gap(px(7.0))
@@ -788,18 +790,58 @@ impl Render for TabPreviewPopup {
     }
 }
 
-/// Floating Bookmarks overlay (floats ON TOP of the webpage — never shrinks it!).
+/// Redesigned floating Bookmarks Manager card with owned keyboard focus for folder naming.
 pub struct BookmarksPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
+    folder_focus: FocusHandle,
 }
 
 impl BookmarksPopup {
-    pub fn new(shell: WeakEntity<ZynknShell>) -> Self {
+    pub fn new(shell: WeakEntity<ZynknShell>, cx: &mut Context<Self>) -> Self {
         Self {
             shell,
             captured_hwnd: false,
+            folder_focus: cx.focus_handle(),
         }
+    }
+
+    fn handle_folder_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let _ = self.shell.update(cx, |s, cx| match key {
+            "enter" => s.confirm_new_bookmark_folder(cx),
+            "escape" => {
+                s.new_folder_name.clear();
+                s.creating_folder = false;
+                cx.notify();
+            }
+            "backspace" => {
+                s.new_folder_name.pop();
+                cx.notify();
+            }
+            "space" if !ctrl && !event.keystroke.modifiers.alt => {
+                s.new_folder_name.push(' ');
+                cx.notify();
+            }
+            _ if !ctrl && !event.keystroke.modifiers.alt => {
+                if let Some(ch) = event.keystroke.key_char.as_deref() {
+                    if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                        s.new_folder_name.push_str(ch);
+                        cx.notify();
+                    }
+                } else if key.chars().count() == 1 {
+                    s.new_folder_name.push_str(key);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
     }
 }
 
@@ -823,6 +865,7 @@ impl Render for BookmarksPopup {
                 )
             });
 
+        let total_count = all_bms.len();
         let root_items: Vec<_> = all_bms
             .iter()
             .filter(|b| b.folder_id.is_none())
@@ -833,28 +876,30 @@ impl Render for BookmarksPopup {
         let sh_add = self.shell.clone();
         let sh_new_f = self.shell.clone();
         let sh_create = self.shell.clone();
-        let sh_input = self.shell.clone();
+        let ff_btn = self.folder_focus.clone();
+        let ff_field = self.folder_focus.clone();
 
         div()
             .size_full()
             .bg(rgba(0x00000000))
+            .track_focus(&self.folder_focus)
+            .on_key_down(cx.listener(Self::handle_folder_key))
             .child(
                 div()
                     .size_full()
-                    .rounded_l(px(14.0))
-                    .bg(rgba(0x16181FFA))
-                    .border_l_1()
-                    .border_t_1()
-                    .border_b_1()
+                    .rounded(px(16.0))
+                    .bg(rgba(0x14161CFA))
+                    .border_1()
                     .border_color(rgb(BORDER_STRONG))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // Header
+                    // Sleek header with count badge
                     .child(
                         div()
-                            .h(px(42.0))
-                            .px(px(12.0))
+                            .flex_shrink_0()
+                            .h(px(44.0))
+                            .px(px(13.0))
                             .border_b_1()
                             .border_color(rgb(BORDER_SUBTLE))
                             .flex()
@@ -864,14 +909,34 @@ impl Render for BookmarksPopup {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
-                                    .child(icons::icon(icons::BOOKMARK, 14.0, accent))
+                                    .gap(px(8.0))
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded(px(7.0))
+                                            .bg(rgba((accent << 8) | 0x2B))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icons::icon(icons::BOOKMARK, 13.0, accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(TEXT_PRIMARY))
                                             .child("Marcadores"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded_full()
+                                            .bg(rgb(BG_PILL))
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_DIM))
+                                            .child(format!("{total_count}")),
                                     ),
                             )
                             .child(popup_close_btn("bmpop-close", sh_close, |s| {
@@ -879,9 +944,10 @@ impl Render for BookmarksPopup {
                                 s.creating_folder = false;
                             })),
                     )
-                    // Buttons
+                    // Primary action row
                     .child(
                         div()
+                            .flex_shrink_0()
                             .p(px(10.0))
                             .w_full()
                             .flex()
@@ -896,39 +962,38 @@ impl Render for BookmarksPopup {
                                             s.bookmark_active_tab(selected_folder, cx);
                                         });
                                     })
-                                    .h(px(28.0))
-                                    .px(px(8.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgba((accent << 8) | 0x33))
-                                    .hover(|s| s.bg(rgba((accent << 8) | 0x55)))
+                                    .h(px(30.0))
+                                    .px(px(10.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(accent))
+                                    .hover(|s| s.opacity(0.92))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .gap(px(5.0))
                                     .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x0E0F12))
                                     .whitespace_nowrap()
-                                    .overflow_hidden()
                                     .cursor_pointer()
-                                    .child(icons::icon(icons::PLUS, 12.0, TEXT_PRIMARY))
-                                    .child("Guardar página"),
+                                    .child(icons::icon(icons::PLUS, 12.5, 0x0E0F12))
+                                    .child("Guardar pestaña"),
                             )
                             .child(
                                 div()
                                     .id("bmpop-new-folder")
                                     .flex_shrink_0()
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        window.focus(&ff_btn, cx);
                                         let _ = sh_new_f.update(cx, |s, cx| {
                                             s.creating_folder = !s.creating_folder;
                                             s.new_folder_name.clear();
-                                            s.pending_focus_folder_input = s.creating_folder;
                                             cx.notify();
                                         });
                                     })
-                                    .h(px(28.0))
+                                    .h(px(30.0))
                                     .px(px(10.0))
-                                    .rounded(px(7.0))
+                                    .rounded(px(8.0))
                                     .bg(rgb(BG_PILL))
                                     .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
                                     .flex()
@@ -942,28 +1007,27 @@ impl Render for BookmarksPopup {
                                     .child("Carpeta"),
                             ),
                     )
-                    // Inline new folder creation (uses main shell's input or quick preset)
+                    // Inline new folder creation (real keyboard focus owned by BookmarksPopup!)
                     .when(creating, |el| {
                         el.child(
                             div()
+                                .flex_shrink_0()
                                 .px(px(10.0))
-                                .pb(px(8.0))
+                                .pb(px(9.0))
                                 .flex()
                                 .gap(px(6.0))
                                 .child(
                                     div()
                                         .id("bmpop-folder-field")
-                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                            let _ = sh_input.update(cx, |s, cx| {
-                                                s.pending_focus_folder_input = true;
-                                                cx.notify();
-                                            });
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            window.focus(&ff_field, cx);
                                         })
                                         .flex_1()
-                                        .h(px(28.0))
-                                        .px(px(8.0))
-                                        .rounded(px(7.0))
-                                        .bg(rgb(BG_PILL))
+                                        .min_w_0()
+                                        .h(px(30.0))
+                                        .px(px(9.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgb(BG_PANEL))
                                         .border_1()
                                         .border_color(rgb(accent))
                                         .flex()
@@ -975,22 +1039,23 @@ impl Render for BookmarksPopup {
                                             rgb(TEXT_PRIMARY)
                                         })
                                         .child(if folder_name.is_empty() {
-                                            SharedString::from("Escribe el nombre…")
+                                            SharedString::from("Nombre de la carpeta…")
                                         } else {
-                                            SharedString::from(folder_name)
+                                            SharedString::from(format!("{folder_name}|"))
                                         }),
                                 )
                                 .child(
                                     div()
                                         .id("bmpop-folder-ok")
+                                        .flex_shrink_0()
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             let _ = sh_create.update(cx, |s, cx| {
                                                 s.confirm_new_bookmark_folder(cx);
                                             });
                                         })
-                                        .h(px(28.0))
-                                        .px(px(9.0))
-                                        .rounded(px(7.0))
+                                        .h(px(30.0))
+                                        .px(px(11.0))
+                                        .rounded(px(8.0))
                                         .bg(rgb(accent))
                                         .flex()
                                         .items_center()
@@ -1002,16 +1067,18 @@ impl Render for BookmarksPopup {
                                 ),
                         )
                     })
-                    // Tree list
+                    // Scrollable tree
                     .child(
                         div()
+                            .id("bm-scroll-area")
                             .flex_1()
-                            .px(px(8.0))
-                            .pb(px(10.0))
-                            .overflow_hidden()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(px(10.0))
+                            .pb(px(12.0))
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
+                            .gap(px(5.0))
                             .children(folders.into_iter().map(|folder| {
                                 let fid = folder.id;
                                 let fc = folder.color.hex();
@@ -1028,6 +1095,15 @@ impl Render for BookmarksPopup {
                                 let sh_del_f = self.shell.clone();
 
                                 div()
+                                    .rounded(px(10.0))
+                                    .bg(rgb(BG_PANEL))
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        rgba((fc << 8) | 0x66)
+                                    } else {
+                                        rgb(BORDER_SUBTLE)
+                                    })
+                                    .p(px(4.0))
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
@@ -1042,13 +1118,8 @@ impl Render for BookmarksPopup {
                                                 });
                                             })
                                             .h(px(30.0))
-                                            .px(px(8.0))
+                                            .px(px(7.0))
                                             .rounded(px(7.0))
-                                            .bg(if is_sel {
-                                                rgba((fc << 8) | 0x22)
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
                                             .hover(|s| s.bg(rgb(BG_PILL)))
                                             .flex()
                                             .items_center()
@@ -1069,22 +1140,26 @@ impl Render for BookmarksPopup {
                                                 } else {
                                                     icons::FOLDER
                                                 },
-                                                13.0,
+                                                13.5,
                                                 fc,
                                             ))
                                             .child(
                                                 div()
                                                     .flex_1()
+                                                    .min_w_0()
                                                     .overflow_hidden()
                                                     .text_ellipsis()
                                                     .whitespace_nowrap()
                                                     .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(TEXT_PRIMARY))
                                                     .child(folder.name),
                                             )
                                             .child(
                                                 div()
+                                                    .px(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(rgba(0xFFFFFF0E))
                                                     .text_xs()
                                                     .text_color(rgb(TEXT_DIM))
                                                     .child(format!("{count}")),
@@ -1095,6 +1170,7 @@ impl Render for BookmarksPopup {
                                                         "bf-add-{}",
                                                         fid.0
                                                     )))
+                                                    .flex_shrink_0()
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         move |_, _, cx| {
@@ -1126,6 +1202,7 @@ impl Render for BookmarksPopup {
                                                         "bf-del-{}",
                                                         fid.0
                                                     )))
+                                                    .flex_shrink_0()
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         move |_, _, cx| {
@@ -1177,25 +1254,37 @@ impl Render for BookmarksPopup {
                                 col.child(
                                     div()
                                         .pt(px(6.0))
-                                        .px(px(8.0))
+                                        .px(px(6.0))
                                         .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(TEXT_DIM))
                                         .child("Sin carpeta"),
                                 )
-                                .children(root_items.into_iter().map(|bm| {
-                                    let fav = favicons
-                                        .get(&extract_domain(&bm.url).to_lowercase())
-                                        .cloned();
-                                    popup_bookmark_row(
-                                        self.shell.clone(),
-                                        bm.id,
-                                        bm.label,
-                                        bm.url,
-                                        bm.color.hex(),
-                                        false,
-                                        fav,
-                                    )
-                                }))
+                                .child(
+                                    div()
+                                        .rounded(px(10.0))
+                                        .bg(rgb(BG_PANEL))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .p(px(4.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .children(root_items.into_iter().map(|bm| {
+                                            let fav = favicons
+                                                .get(&extract_domain(&bm.url).to_lowercase())
+                                                .cloned();
+                                            popup_bookmark_row(
+                                                self.shell.clone(),
+                                                bm.id,
+                                                bm.label,
+                                                bm.url,
+                                                bm.color.hex(),
+                                                false,
+                                                fav,
+                                            )
+                                        })),
+                                )
                             }),
                     ),
             )
@@ -1214,6 +1303,7 @@ fn popup_bookmark_row(
 ) -> gpui::Stateful<gpui::Div> {
     let sh_open = shell.clone();
     let sh_del = shell;
+    let domain = extract_domain(&url);
     div()
         .id(SharedString::from(format!("pbm-{}", bm_id.0)))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -1223,29 +1313,46 @@ fn popup_bookmark_row(
                 cx.notify();
             });
         })
-        .h(px(28.0))
-        .pl(px(if indented { 26.0 } else { 10.0 }))
+        .h(px(36.0))
+        .pl(px(if indented { 22.0 } else { 8.0 }))
         .pr(px(6.0))
         .rounded(px(7.0))
         .hover(|s| s.bg(rgb(BG_PILL)))
         .flex()
         .items_center()
-        .gap(px(7.0))
+        .gap(px(8.0))
         .cursor_pointer()
-        .child(favicon_element(favicon, 13.0, dot_color))
+        .child(favicon_element(favicon, 15.0, dot_color))
         .child(
             div()
                 .flex_1()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child(label),
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child(domain),
+                ),
         )
         .child(
             div()
                 .id(SharedString::from(format!("pbm-del-{}", bm_id.0)))
+                .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
                     let _ = sh_del.update(cx, |s, cx| {
@@ -1253,14 +1360,14 @@ fn popup_bookmark_row(
                         cx.notify();
                     });
                 })
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded(px(4.0))
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(5.0))
                 .hover(|s| s.bg(rgba(0xFF4E4533)))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icons::icon(icons::CLOSE_X, 10.0, TEXT_DIM)),
+                .child(icons::icon(icons::CLOSE_X, 10.5, TEXT_DIM)),
         )
 }
 
@@ -2644,52 +2751,69 @@ impl DockPopup {
     }
 }
 
+/// Tiny fixed-size pull-tab shown on the left edge when the Dock is collapsed (never resized!).
+pub struct DockEdgePopup {
+    shell: WeakEntity<ZynknShell>,
+    captured_hwnd: bool,
+}
+
+impl DockEdgePopup {
+    pub fn new(shell: WeakEntity<ZynknShell>) -> Self {
+        Self {
+            shell,
+            captured_hwnd: false,
+        }
+    }
+}
+
+impl Render for DockEdgePopup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        register_hwnd!(self, window, cx, register_dock_edge_hwnd);
+        let accent = self
+            .shell
+            .upgrade()
+            .map(|e| e.read_with(cx, |s, _| s.current_workspace().2))
+            .unwrap_or(0xE06C75);
+        div()
+            .size_full()
+            .bg(rgba(0x00000000))
+            .flex()
+            .items_center()
+            .justify_start()
+            .child(
+                div()
+                    .ml(px(2.0))
+                    .w(px(5.0))
+                    .h(px(72.0))
+                    .rounded_full()
+                    .bg(rgba(0xFFFFFF44))
+                    .border_1()
+                    .border_color(rgba((accent << 8) | 0x60)),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for DockPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         register_hwnd!(self, window, cx, register_dock_popup_hwnd);
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let (apps, favicons, accent, active_url, expanded, side_url) =
-            shell_entity.read_with(cx, |s, _| {
-                let (_, _, accent, _) = s.current_workspace();
-                let cur = s
-                    .state
-                    .active_tab()
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
-                let sp = s
-                    .side_panel_tab
-                    .and_then(|id| s.state.tabs.iter().find(|t| t.id == id))
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
-                (
-                    s.dock_apps.clone(),
-                    s.favicon_cache.clone(),
-                    accent,
-                    cur,
-                    s.dock_expanded || s.side_panel_tab.is_some(),
-                    sp,
-                )
-            });
-
-        if !expanded {
-            return div()
-                .size_full()
-                .bg(rgba(0x00000000))
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(5.0))
-                        .h(px(74.0))
-                        .rounded_full()
-                        .bg(rgba(0xFFFFFF45))
-                        .border_1()
-                        .border_color(rgba((accent << 8) | 0x55)),
-                )
-                .into_any_element();
-        }
+        let (apps, favicons, accent, active_url, side_url) = shell_entity.read_with(cx, |s, _| {
+            let (_, _, accent, _) = s.current_workspace();
+            let cur = s
+                .state
+                .active_tab()
+                .map(|t| t.url.clone())
+                .unwrap_or_default();
+            let sp = s
+                .side_panel_tab
+                .and_then(|id| s.state.tabs.iter().find(|t| t.id == id))
+                .map(|t| t.url.clone())
+                .unwrap_or_default();
+            (s.dock_apps.clone(), s.favicon_cache.clone(), accent, cur, sp)
+        });
 
         let sh_media = self.shell.clone();
         let sh_ext = self.shell.clone();
@@ -2799,6 +2923,18 @@ impl Render for DockPopup {
                                 .justify_center()
                                 .cursor_pointer()
                                 .child(icons::icon(icons::PLUS, 13.0, TEXT_DIM)),
+                        )
+                    })
+                    .when(!can_pin, |el| {
+                        el.child(
+                            div()
+                                .w(px(34.0))
+                                .h(px(26.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icons::icon(icons::PLUS, 13.0, 0x3A3E4B)),
                         )
                     })
                     .child(div().w(px(22.0)).h(px(1.0)).my(px(2.0)).bg(rgb(BORDER_SUBTLE)))
@@ -3000,9 +3136,14 @@ impl Render for TooltipPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let label = shell_entity.read_with(cx, |s, _| {
-            s.tooltip.as_ref().map(|t| t.text.clone()).unwrap_or_default()
-        });
+        let Some((label, align_right, align_left)) = shell_entity.read_with(cx, |s, _| {
+            let t = s.tooltip.as_ref()?;
+            let right = t.x > s.last_vp_w - TOOLTIP_WIDTH * 0.5 - 8.0;
+            let left = t.x < TOOLTIP_WIDTH * 0.5 + 8.0;
+            Some((t.text.clone(), right, left))
+        }) else {
+            return div().size_full().bg(rgba(0x00000000)).into_any_element();
+        };
         if label.is_empty() {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         }
@@ -3011,7 +3152,9 @@ impl Render for TooltipPopup {
             .bg(rgba(0x00000000))
             .flex()
             .items_center()
-            .justify_center()
+            .when(align_right, |el| el.justify_end().pr(px(4.0)))
+            .when(!align_right && align_left, |el| el.justify_start().pl(px(4.0)))
+            .when(!align_right && !align_left, |el| el.justify_center())
             .child(
                 div()
                     .px(px(9.0))
