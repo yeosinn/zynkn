@@ -41,3 +41,10 @@ zynkn-engine = { path = "crates/zynkn-engine" }
 zynkn-storage = { path = "crates/zynkn-storage" }
 zynkn-ai = { path = "crates/zynkn-ai" }
 zynkn-agent = { path = "crates/zynkn-agent" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+

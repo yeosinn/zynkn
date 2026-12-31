@@ -1,0 +1,9 @@
+# Ejemplo de reverse proxy con Caddy para Cloudflare DNS Proxy (nube naranja, puerto 443)
+sync.tu-dominio.tld {
+    encode gzip
+    reverse_proxy 127.0.0.1:18420
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        -Server
+    }
+}

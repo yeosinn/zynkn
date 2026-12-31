@@ -361,6 +361,8 @@ pub(crate) struct ZynknShell {
     pub(crate) blocked_requests: u64,
     pub(crate) settings_page: Option<SettingsSection>,
     pub(crate) sync_server_url: String,
+    pub(crate) sync_status_msg: Option<(String, bool)>,
+    pub(crate) update_status_msg: Option<(String, bool)>,
     pub(crate) dock_enabled: bool,
     pub(crate) dock_expanded: bool,
     pub(crate) dock_apps: Vec<DockApp>,
@@ -576,6 +578,8 @@ impl ZynknShell {
             blocked_requests: 0,
             settings_page: None,
             sync_server_url,
+            sync_status_msg: None,
+            update_status_msg: None,
             dock_enabled,
             dock_expanded: false,
             dock_apps,
@@ -1052,6 +1056,58 @@ impl ZynknShell {
         self.close_all_popups_except(None);
         self.settings_page = Some(section);
         cx.notify();
+    }
+
+    pub(crate) fn check_sync_server_health(&mut self, cx: &mut Context<Self>) {
+        let base_url = self.sync_server_url.clone();
+        self.sync_status_msg = Some(("Comprobando servidor…".to_string(), false));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::check_server_health(&base_url) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.sync_status_msg = Some(match result {
+                    Ok(h) if h.ok => (
+                        format!("Conectado · {} v{} ({} cuentas)", h.service, h.version, h.users),
+                        true,
+                    ),
+                    Ok(_) => ("El servidor respondió ok=false.".to_string(), false),
+                    Err(e) => (format!("Sin conexión: {e}"), false),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let base_url = self.sync_server_url.clone();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        self.update_status_msg = Some(("Buscando actualizaciones…".to_string(), false));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::check_for_updates(&base_url) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.update_status_msg = Some(match result {
+                    Ok(m) if zynkn_engine::cloud::is_newer_version(&current, &m.version) => (
+                        format!("Nueva versión disponible: v{} — {}", m.version, m.notes),
+                        true,
+                    ),
+                    Ok(m) => (
+                        format!("Ya estás al día (v{}). {}", current, m.notes),
+                        true,
+                    ),
+                    Err(e) => (format!("No se pudo comprobar: {e}"), false),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn close_all_popups_except(&mut self, keep: Option<PopupKind>) {

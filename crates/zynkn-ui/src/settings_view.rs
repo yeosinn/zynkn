@@ -212,7 +212,7 @@ pub(crate) fn render_settings_page(
         SettingsSection::Extensions => render_extensions(shell, accent, cx).into_any_element(),
         SettingsSection::Downloads => render_downloads(shell, accent, cx).into_any_element(),
         SettingsSection::Sync => render_sync(shell, accent, cx).into_any_element(),
-        SettingsSection::Updates => render_updates(accent, cx).into_any_element(),
+        SettingsSection::Updates => render_updates(shell, accent, cx).into_any_element(),
     };
 
     div()
@@ -1054,21 +1054,49 @@ fn render_downloads(
 fn render_sync(
     shell: &ZynknShell,
     accent: u32,
-    _cx: &mut Context<ZynknShell>,
+    cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
+    let status = shell.sync_status_msg.clone();
     card()
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .child(icons::icon(icons::LOCK, 16.0, accent))
+                .justify_between()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icons::icon(icons::LOCK, 16.0, accent))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child("Sync cifrado E2EE (VPS / Docker)"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("ssync-check")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.check_sync_server_health(cx);
+                        }))
+                        .h(px(28.0))
+                        .px(px(11.0))
+                        .rounded(px(8.0))
+                        .bg(rgba((accent << 8) | 0x2E))
+                        .hover(|s| s.bg(rgba((accent << 8) | 0x4C)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(TEXT_PRIMARY))
-                        .child("Sync cifrado E2EE (VPS / Docker)"),
+                        .cursor_pointer()
+                        .child(icons::icon(icons::REFRESH, 12.5, accent))
+                        .child("Probar conexión"),
                 ),
         )
         .child(
@@ -1077,15 +1105,32 @@ fn render_sync(
                 .text_color(rgb(TEXT_MUTED))
                 .child(format!("Servidor configurado: {}", shell.sync_server_url)),
         )
+        .when_some(status, |el, (msg, ok)| {
+            el.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(if ok { 0x34D3991A } else { 0xFBBF241A }))
+                    .text_xs()
+                    .text_color(rgb(if ok { 0x34D399 } else { 0xFBBF24 }))
+                    .child(msg),
+            )
+        })
         .child(
             div()
                 .text_xs()
                 .text_color(rgb(TEXT_DIM))
-                .child("Estado: listo para conectar en cuanto confirmes tu dominio HTTPS y clave SSH (no se guardan contraseñas en el proyecto). Todo se sincronizará cifrado de extremo a extremo (espacios, grupos, marcadores, ajustes y dominios auto-traducidos)."),
+                .child("Servidor listo en /server (Docker + Cloudflare Tunnel en 127.0.0.1:18420). Cuando lo levantes en tu VPS con HTTPS, pulsa Probar conexión para verificar /health."),
         )
 }
 
-fn render_updates(accent: u32, _cx: &mut Context<ZynknShell>) -> impl IntoElement {
+fn render_updates(
+    shell: &ZynknShell,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+) -> impl IntoElement {
+    let status = shell.update_status_msg.clone();
     card()
         .child(
             div()
@@ -1108,20 +1153,59 @@ fn render_updates(accent: u32, _cx: &mut Context<ZynknShell>) -> impl IntoElemen
                 )
                 .child(
                     div()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded_full()
-                        .bg(rgba(0x34D39924))
-                        .text_xs()
-                        .text_color(rgb(0x34D399))
-                        .child("Canal Dev local"),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded_full()
+                                .bg(rgba(0x34D39924))
+                                .text_xs()
+                                .text_color(rgb(0x34D399))
+                                .child("Canal estable"),
+                        )
+                        .child(
+                            div()
+                                .id("supd-check")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.check_for_updates(cx);
+                                }))
+                                .h(px(28.0))
+                                .px(px(11.0))
+                                .rounded(px(8.0))
+                                .bg(rgba((accent << 8) | 0x2E))
+                                .hover(|s| s.bg(rgba((accent << 8) | 0x4C)))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::REFRESH, 12.5, accent))
+                                .child("Buscar actualizaciones"),
+                        ),
                 ),
         )
+        .when_some(status, |el, (msg, ok)| {
+            el.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(if ok { 0x34D3991A } else { 0xFBBF241A }))
+                    .text_xs()
+                    .text_color(rgb(if ok { 0x34D399 } else { 0xFBBF24 }))
+                    .child(msg),
+            )
+        })
         .child(
             div()
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
-                .child("Los auto-updates verificarán GitHub Releases con firma Ed25519 + SHA-256 antes de reemplazar zynkn.exe."),
+                .child("Consulta /v1/updates/latest.json (generado por installer/build-release.ps1 con SHA-256)."),
         )
 }
 

@@ -1,40 +1,79 @@
+//! Embeds `assets/zynkn.ico` into `zynkn.exe` on Windows using Windows SDK `rc.exe`.
+//! Zero external build-dependency crates needed.
+
 fn main() {
+    println!("cargo:rerun-if-changed=assets/zynkn.rc");
+    println!("cargo:rerun-if-changed=assets/zynkn.ico");
+
     #[cfg(target_os = "windows")]
-    {
-        let rc_path = std::path::Path::new("assets/zynkn.rc");
-        let ico_path = std::path::Path::new("assets/zynkn.ico");
-        println!("cargo::rerun-if-changed={}", rc_path.display());
-        println!("cargo::rerun-if-changed={}", ico_path.display());
+    embed_windows_icon();
+}
 
-        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR missing");
-        let res_path = std::path::Path::new(&out_dir).join("zynkn.res");
+#[cfg(target_os = "windows")]
+fn embed_windows_icon() {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
-        let rc_exe = find_rc_exe();
-        if let Some(rc) = rc_exe {
-            let status = std::process::Command::new(rc)
-                .args([
-                    "/nologo",
-                    "/fo",
-                    &res_path.to_string_lossy(),
-                    &rc_path.to_string_lossy(),
-                ])
-                .status();
-            if let Ok(s) = status {
-                if s.success() && res_path.exists() {
-                    println!("cargo::rustc-link-arg-bin=zynkn={}", res_path.display());
-                } else {
-                    println!("cargo::warning=rc.exe failed to compile assets/zynkn.rc");
-                }
-            }
+    let manifest_dir = match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => return,
+    };
+    let out_dir = match std::env::var_os("OUT_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => return,
+    };
+
+    let rc_file = manifest_dir.join("assets").join("zynkn.rc");
+    let ico_file = manifest_dir.join("assets").join("zynkn.ico");
+    if !rc_file.exists() || !ico_file.exists() {
+        println!("cargo:warning=zynkn.rc or zynkn.ico missing; exe icon not embedded");
+        return;
+    }
+
+    let Some(rc_exe) = find_rc_exe() else {
+        println!("cargo:warning=Windows SDK rc.exe not found; exe icon not embedded");
+        return;
+    };
+
+    let res_file = out_dir.join("zynkn.res");
+    let status = Command::new(rc_exe)
+        .arg("/nologo")
+        .arg("/fo")
+        .arg(&res_file)
+        .arg(&rc_file)
+        .status();
+
+    match status {
+        Ok(st) if st.success() && Path::new(&res_file).exists() => {
+            println!("cargo:rustc-link-arg-bins={}", res_file.display());
+        }
+        Ok(st) => {
+            println!("cargo:warning=rc.exe exited with status {st}; exe icon not embedded");
+        }
+        Err(err) => {
+            println!("cargo:warning=failed to run rc.exe: {err}");
         }
     }
 }
 
 #[cfg(target_os = "windows")]
 fn find_rc_exe() -> Option<std::path::PathBuf> {
-    let kits = std::path::Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
-    let entries = std::fs::read_dir(kits).ok()?;
-    let mut candidates: Vec<std::path::PathBuf> = entries
+    use std::path::PathBuf;
+
+    if let Ok(out) = std::process::Command::new("where.exe").arg("rc.exe").output() {
+        if out.status.success() {
+            if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let p = PathBuf::from(line.trim());
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    let kits_bin = PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\bin");
+    let entries = std::fs::read_dir(kits_bin).ok()?;
+    let mut candidates: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path().join("x64").join("rc.exe"))
         .filter(|p| p.exists())

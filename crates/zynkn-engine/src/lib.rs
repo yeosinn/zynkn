@@ -3,6 +3,7 @@
 use raw_window_handle::RawWindowHandle;
 use zynkn_core::TabId;
 
+pub mod cloud;
 pub mod extensions;
 pub mod metrics;
 pub mod translate;
