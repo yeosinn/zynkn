@@ -150,6 +150,9 @@ pub enum EngineEvent {
     OpenUrlInNewTab {
         url: String,
     },
+    ShortcutTriggered {
+        action: String,
+    },
     TabClosed {
         tab_id: TabId,
     },

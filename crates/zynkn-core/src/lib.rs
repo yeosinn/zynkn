@@ -173,11 +173,75 @@ pub enum CoreError {
     WorkspaceNotFound(WorkspaceId),
 }
 
-/// Normalizes user input from the omnibox into a navigable URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SearchEngine {
+    Google,
+    #[default]
+    DuckDuckGo,
+    Brave,
+    Bing,
+    Startpage,
+    Perplexity,
+}
+
+impl SearchEngine {
+    pub const ALL: &[Self] = &[
+        Self::DuckDuckGo,
+        Self::Google,
+        Self::Brave,
+        Self::Bing,
+        Self::Startpage,
+        Self::Perplexity,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Brave => "Brave",
+            Self::Bing => "Bing",
+            Self::Startpage => "Startpage",
+            Self::Perplexity => "Perplexity",
+        }
+    }
+
+    pub fn home_url(self) -> &'static str {
+        match self {
+            Self::Google => "https://www.google.com",
+            Self::DuckDuckGo => "https://duckduckgo.com",
+            Self::Brave => "https://search.brave.com",
+            Self::Bing => "https://www.bing.com",
+            Self::Startpage => "https://www.startpage.com",
+            Self::Perplexity => "https://www.perplexity.ai",
+        }
+    }
+
+    pub fn search_prefix(self) -> &'static str {
+        match self {
+            Self::Google => "https://www.google.com/search?q=",
+            Self::DuckDuckGo => "https://duckduckgo.com/?q=",
+            Self::Brave => "https://search.brave.com/search?q=",
+            Self::Bing => "https://www.bing.com/search?q=",
+            Self::Startpage => "https://www.startpage.com/sp/search?query=",
+            Self::Perplexity => "https://www.perplexity.ai/search?q=",
+        }
+    }
+
+    pub fn search_url(self, encoded_query: &str) -> String {
+        format!("{}{}", self.search_prefix(), encoded_query)
+    }
+}
+
+/// Normalizes user input from the omnibox into a navigable URL using DuckDuckGo.
 pub fn normalize_omnibox_input(raw: &str) -> String {
+    normalize_omnibox_input_with_engine(raw, SearchEngine::DuckDuckGo)
+}
+
+/// Normalizes user input from the omnibox using the selected `SearchEngine`.
+pub fn normalize_omnibox_input_with_engine(raw: &str, engine: SearchEngine) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return "https://duckduckgo.com".to_string();
+        return engine.home_url().to_string();
     }
     if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
@@ -207,7 +271,7 @@ pub fn normalize_omnibox_input(raw: &str) -> String {
                 _ => format!("%{b:02X}").chars().collect(),
             })
             .collect::<String>();
-        format!("https://duckduckgo.com/?q={query}")
+        engine.search_url(&query)
     }
 }
 

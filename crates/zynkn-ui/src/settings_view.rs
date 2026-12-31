@@ -410,6 +410,53 @@ fn render_general(
                                         .child(format!("{cap}"))
                                 })),
                         ),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .pt(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Motor de búsqueda predeterminado"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(zynkn_core::SearchEngine::ALL.iter().copied().map(|eng| {
+                                    let active = shell.search_engine == eng;
+                                    div()
+                                        .id(SharedString::from(format!("sg-se-{}", eng.label())))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.search_engine = eng;
+                                            cx.notify();
+                                        }))
+                                        .h(px(28.0))
+                                        .px(px(11.0))
+                                        .rounded(px(7.0))
+                                        .bg(if active { rgb(accent) } else { rgb(BG_PILL) })
+                                        .hover(|s| {
+                                            if active {
+                                                s.opacity(0.95)
+                                            } else {
+                                                s.bg(rgb(BG_PILL_HOVER))
+                                            }
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if active { 0x0E0F12 } else { TEXT_PRIMARY }))
+                                        .cursor_pointer()
+                                        .child(eng.label())
+                                })),
+                        ),
                 ),
         )
         .child(
@@ -980,8 +1027,8 @@ fn render_downloads(
                                         r.child(
                                             div()
                                                 .id(SharedString::from(format!("sdl-c-{id}")))
-                                                .on_click(cx.listener(move |s, _, _, _| {
-                                                    s.engine.cancel_download(id);
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    s.cancel_download_now(id, cx);
                                                 }))
                                                 .px(px(8.0))
                                                 .py(px(3.0))
@@ -1765,19 +1812,9 @@ fn render_sync(
                 .track_focus(&focus_handle)
                 .on_key_down(cx.listener(ZynknShell::handle_sync_form_key))
                 .when(!signed_in, |el| {
-                    let fh0 = focus_handle.clone();
                     let fh1 = focus_handle.clone();
                     let fh2 = focus_handle.clone();
                     el.child(field_box(
-                        "ssync-url",
-                        0,
-                        "Servidor (HTTPS)",
-                        url_val.clone(),
-                        "https://n.zynkapp.es",
-                        fh0,
-                        cx,
-                    ))
-                    .child(field_box(
                         "ssync-email",
                         1,
                         "Correo electrónico",
@@ -1989,6 +2026,8 @@ fn render_updates(
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
     let status = shell.update_status_msg.clone();
+    let available = shell.available_update.clone();
+    let installing = shell.update_downloading;
     card()
         .child(
             div()
@@ -2047,6 +2086,68 @@ fn render_updates(
                         ),
                 ),
         )
+        .when_some(available, |el, upd| {
+            el.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(rgba((accent << 8) | 0x16))
+                    .border_1()
+                    .border_color(rgba((accent << 8) | 0x44))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!("Nueva versión disponible: v{}", upd.version)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(upd.notes.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("supd-install-now")
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                if !s.update_downloading {
+                                    s.download_and_install_update(window, cx);
+                                }
+                            }))
+                            .flex_shrink_0()
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(accent))
+                            .hover(|s| s.opacity(0.92))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x0E0F12))
+                            .cursor_pointer()
+                            .child(if installing {
+                                "Descargando…".to_string()
+                            } else {
+                                format!("Instalar v{}", upd.version)
+                            }),
+                    ),
+            )
+        })
         .when_some(status, |el, (msg, ok)| {
             el.child(
                 div()
@@ -2063,7 +2164,7 @@ fn render_updates(
             div()
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
-                .child("Consulta /v1/updates/latest.json (generado por installer/build-release.ps1 con SHA-256)."),
+                .child("Actualización directa por HTTPS con verificación criptográfica SHA-256 antes de ejecutar el instalador."),
         )
 }
 

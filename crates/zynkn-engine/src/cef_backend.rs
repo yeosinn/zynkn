@@ -13,17 +13,19 @@ use cef::{
     ImplBinaryValue, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
     ImplContextMenuHandler, ImplContextMenuParams, ImplDevToolsMessageObserver, ImplDisplayHandler,
     ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplDownloadImageCallback,
-    ImplFocusHandler, ImplFrame, ImplImage, ImplLifeSpanHandler, ImplLoadHandler, ImplRequest,
-    ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, LifeSpanHandler,
-    LoadHandler, LogSeverity, MenuModel, Point, PopupFeatures, Rect, Registration, Request,
-    RequestHandler, ResourceRequestHandler, ReturnValue, RunContextMenuCallback, RuntimeStyle,
-    Settings, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler, WrapDevToolsMessageObserver,
-    WrapDisplayHandler, WrapDownloadHandler, WrapDownloadImageCallback, WrapFocusHandler,
-    WrapLifeSpanHandler, WrapLoadHandler, WrapRequestHandler, WrapResourceRequestHandler, api_hash,
+    ImplFocusHandler, ImplFrame, ImplImage, ImplKeyboardHandler, ImplLifeSpanHandler,
+    ImplLoadHandler, ImplRequest, ImplRequestHandler, ImplResourceRequestHandler,
+    ImplRunContextMenuCallback, KeyEvent, KeyboardHandler, LifeSpanHandler, LoadHandler,
+    LogSeverity, MenuModel, Point, PopupFeatures, Rect, Registration, Request, RequestHandler,
+    ResourceRequestHandler, ReturnValue, RunContextMenuCallback, RuntimeStyle, Settings,
+    WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler,
+    WrapDevToolsMessageObserver, WrapDisplayHandler, WrapDownloadHandler,
+    WrapDownloadImageCallback, WrapFocusHandler, WrapKeyboardHandler, WrapLifeSpanHandler,
+    WrapLoadHandler, WrapRequestHandler, WrapResourceRequestHandler, api_hash,
     browser_host_create_browser, execute_process, initialize, shutdown, wrap_app, wrap_client,
     wrap_context_menu_handler, wrap_dev_tools_message_observer, wrap_display_handler,
-    wrap_download_handler, wrap_download_image_callback, wrap_focus_handler, wrap_life_span_handler,
-    wrap_load_handler, wrap_request_handler, wrap_resource_request_handler,
+    wrap_download_handler, wrap_download_image_callback, wrap_focus_handler, wrap_keyboard_handler,
+    wrap_life_span_handler, wrap_load_handler, wrap_request_handler, wrap_resource_request_handler,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -75,6 +77,8 @@ struct SharedBrowsers {
     pending_bounds: SurfaceBounds,
     shutting_down: bool,
     canceled_downloads: HashSet<u32>,
+    dl_last_emit: HashMap<u32, Instant>,
+    dl_meta: HashMap<u32, (String, String)>,
     extensions_dir: PathBuf,
     extensions: Vec<LoadedExtension>,
     disabled_extensions: HashSet<String>,
@@ -161,6 +165,8 @@ impl CefEngine {
                 pending_bounds: SurfaceBounds::new(0, 112, 1360, 728),
                 shutting_down: false,
                 canceled_downloads: HashSet::new(),
+                dl_last_emit: HashMap::new(),
+                dl_meta: HashMap::new(),
                 extensions_dir,
                 extensions,
                 disabled_extensions: HashSet::new(),
@@ -1279,6 +1285,10 @@ wrap_client! {
             ))
         }
 
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(ZynknKeyboardHandler::new(self.event_tx.clone()))
+        }
+
         fn request_handler(&self) -> Option<RequestHandler> {
             let (shield, https_only, blocked) = self
                 .shared
@@ -1297,6 +1307,74 @@ wrap_client! {
                 blocked,
                 self.event_tx.clone(),
             ))
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct ZynknKeyboardHandler {
+        event_tx: Sender<EngineEvent>,
+    }
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut cef::sys::MSG>,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            let Some(ev) = event else {
+                return 0;
+            };
+            if ev.type_ != cef::KeyEventType::RAWKEYDOWN {
+                return 0;
+            }
+            const FLAG_SHIFT: u32 = 1 << 1;
+            const FLAG_CTRL: u32 = 1 << 2;
+            const FLAG_ALT: u32 = 1 << 3;
+            let ctrl = (ev.modifiers & FLAG_CTRL) != 0;
+            let shift = (ev.modifiers & FLAG_SHIFT) != 0;
+            let alt = (ev.modifiers & FLAG_ALT) != 0;
+            let vk = ev.windows_key_code;
+
+            let action: Option<&str> = match vk {
+                0x7B => Some("devtools"),                          // F12
+                0x74 => Some("reload"),                            // F5
+                0x49 if ctrl && shift => Some("devtools"),         // Ctrl+Shift+I
+                0x52 if ctrl => Some("reload"),                    // Ctrl+R
+                0x4C if ctrl => Some("focus_omnibox"),             // Ctrl+L
+                0x44 if alt => Some("focus_omnibox"),              // Alt+D
+                0x54 if ctrl && shift => Some("reopen_tab"),       // Ctrl+Shift+T
+                0x54 if ctrl => Some("new_tab"),                   // Ctrl+T
+                0x57 if ctrl => Some("close_tab"),                 // Ctrl+W
+                0x09 if ctrl && shift => Some("prev_tab"),         // Ctrl+Shift+Tab
+                0x09 if ctrl => Some("next_tab"),                  // Ctrl+Tab
+                0x42 if ctrl && shift => Some("bookmarks_drawer"), // Ctrl+Shift+B
+                0x42 if ctrl => Some("bookmarks_bar"),             // Ctrl+B
+                0x44 if ctrl && shift => Some("split_view"),       // Ctrl+Shift+D
+                0x44 if ctrl => Some("bookmark_add"),              // Ctrl+D
+                0x4A if ctrl => Some("downloads"),                 // Ctrl+J
+                0xBC if ctrl => Some("settings"),                  // Ctrl+,
+                0x31 if ctrl => Some("tab_1"),
+                0x32 if ctrl => Some("tab_2"),
+                0x33 if ctrl => Some("tab_3"),
+                0x34 if ctrl => Some("tab_4"),
+                0x35 if ctrl => Some("tab_5"),
+                0x36 if ctrl => Some("tab_6"),
+                0x37 if ctrl => Some("tab_7"),
+                0x38 if ctrl => Some("tab_8"),
+                0x39 if ctrl => Some("tab_9"),
+                _ => None,
+            };
+
+            if let Some(act) = action {
+                let _ = self.event_tx.send(EngineEvent::ShortcutTriggered {
+                    action: act.to_string(),
+                });
+                return 1;
+            }
+            0
         }
     }
 }
@@ -1336,8 +1414,13 @@ wrap_download_handler! {
             let target = unique_download_path(&dir, &name);
             let target_str = target.to_string_lossy().into_owned();
             if let Some(item) = download_item {
+                let id = item.id();
+                if let Ok(mut s) = self.shared.lock() {
+                    s.dl_meta.insert(id, (name.clone(), target_str.clone()));
+                    s.dl_last_emit.insert(id, Instant::now());
+                }
                 let _ = self.event_tx.send(EngineEvent::DownloadUpdated(DownloadInfo {
-                    id: item.id(),
+                    id,
                     file_name: name,
                     full_path: target_str.clone(),
                     url: CefString::from(&item.url()).to_string(),
@@ -1363,23 +1446,55 @@ wrap_download_handler! {
                 return;
             };
             let id = item.id();
-            let should_cancel = self
-                .shared
-                .lock()
-                .map(|mut s| s.canceled_downloads.remove(&id))
-                .unwrap_or(false);
+            let is_complete = item.is_complete() != 0;
+            let raw_canceled = item.is_canceled() != 0;
+
+            let (should_cancel, emit_now, cached_meta) = if let Ok(mut s) = self.shared.lock() {
+                let cancel = s.canceled_downloads.remove(&id);
+                let terminal = is_complete || raw_canceled || cancel;
+                let now = Instant::now();
+                let should_emit = terminal
+                    || s.dl_last_emit
+                        .get(&id)
+                        .map(|t| now.duration_since(*t) >= Duration::from_millis(120))
+                        .unwrap_or(true);
+                if should_emit {
+                    s.dl_last_emit.insert(id, now);
+                }
+                let meta = s.dl_meta.get(&id).cloned();
+                if terminal {
+                    s.dl_last_emit.remove(&id);
+                    s.dl_meta.remove(&id);
+                }
+                (cancel, should_emit, meta)
+            } else {
+                (false, true, None)
+            };
+
             if should_cancel {
                 if let Some(cb) = callback {
                     cb.cancel();
                 }
             }
-            let full_path = CefString::from(&item.full_path()).to_string();
-            let suggested = CefString::from(&item.suggested_file_name()).to_string();
+            if !emit_now {
+                return;
+            }
+            let raw_path = CefString::from(&item.full_path()).to_string();
+            let raw_suggested = CefString::from(&item.suggested_file_name()).to_string();
+            let (cached_name, cached_path) = cached_meta.unwrap_or_default();
+            let full_path = if !raw_path.is_empty() {
+                raw_path
+            } else {
+                cached_path
+            };
             let file_name = Path::new(&full_path)
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or(suggested);
+                .or_else(|| (!raw_suggested.is_empty()).then_some(raw_suggested))
+                .unwrap_or(cached_name);
+            let is_canceled = raw_canceled || should_cancel;
+            let is_in_progress = item.is_in_progress() != 0 && !is_complete && !is_canceled;
             let _ = self.event_tx.send(EngineEvent::DownloadUpdated(DownloadInfo {
                 id,
                 file_name,
@@ -1387,10 +1502,14 @@ wrap_download_handler! {
                 url: CefString::from(&item.url()).to_string(),
                 received_bytes: item.received_bytes(),
                 total_bytes: item.total_bytes(),
-                speed_bps: item.current_speed(),
-                is_complete: item.is_complete() != 0,
-                is_canceled: item.is_canceled() != 0 || should_cancel,
-                is_in_progress: item.is_in_progress() != 0 && !should_cancel,
+                speed_bps: if is_in_progress {
+                    item.current_speed()
+                } else {
+                    0
+                },
+                is_complete,
+                is_canceled,
+                is_in_progress,
             }));
         }
     }

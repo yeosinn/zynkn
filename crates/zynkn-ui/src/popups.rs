@@ -2791,11 +2791,10 @@ impl Render for DownloadsPopup {
                                                                 move |_, _, cx| {
                                                                     let _ = sh_c.update(
                                                                         cx,
-                                                                        |s, _| {
-                                                                            s.engine
-                                                                                .cancel_download(
-                                                                                    id,
-                                                                                );
+                                                                        |s, cx| {
+                                                                            s.cancel_download_now(
+                                                                                id, cx,
+                                                                            );
                                                                         },
                                                                     );
                                                                 },

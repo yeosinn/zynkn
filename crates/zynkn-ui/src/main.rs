@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! ZynkN — Native GPU shell (`GPUI`) hosting Chromium via `cef-rs`.
 //! Features:
 //! - Horizontal capsule tab groups with non-destructive `do_close` sleep fix
@@ -42,8 +43,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zynkn_ai::{AiConfig, RouteDecision, route_input};
 use zynkn_core::{
-    BookmarkFolderId, BrowserState, GroupColor, PageThemeMode, Tab, TabGroupId, TabId,
-    TabStatus, WorkspaceId, normalize_omnibox_input,
+    BookmarkFolderId, BrowserState, GroupColor, PageThemeMode, SearchEngine, Tab, TabGroupId,
+    TabId, TabStatus, WorkspaceId, normalize_omnibox_input_with_engine,
 };
 use zynkn_engine::cef_backend::CefEngine;
 use zynkn_engine::extensions::LoadedExtension;
@@ -280,6 +281,8 @@ struct SavedSession {
     #[serde(default = "default_dock_apps")]
     dock_apps: Vec<DockApp>,
     #[serde(default)]
+    search_engine: SearchEngine,
+    #[serde(default)]
     history: Vec<SavedHistoryItem>,
 }
 
@@ -391,6 +394,12 @@ pub(crate) struct ZynknShell {
     pub(crate) vault_form_focus: FocusHandle,
     pub(crate) vault_status_msg: Option<(String, bool)>,
     pub(crate) update_status_msg: Option<(String, bool)>,
+    pub(crate) available_update: Option<zynkn_engine::cloud::UpdateManifest>,
+    pub(crate) update_downloading: bool,
+    pub(crate) search_engine: SearchEngine,
+    pending_shortcut_action: Option<String>,
+    last_popup_opened_at: Option<Instant>,
+    any_popup_was_open: bool,
     pub(crate) dock_enabled: bool,
     pub(crate) dock_expanded: bool,
     pub(crate) dock_apps: Vec<DockApp>,
@@ -478,9 +487,18 @@ impl ZynknShell {
             sync_revision,
             dock_enabled,
             dock_apps,
+            search_engine,
             history_items,
             initial_tab_id,
-        ) = if let Some(saved) = load_saved_session() {
+        ) = if let Some(mut saved) = load_saved_session() {
+            // Never reload stale in-progress downloads as stuck forever across restarts.
+            for dl in &mut saved.downloads {
+                if dl.is_in_progress && !dl.is_complete {
+                    dl.is_in_progress = false;
+                    dl.is_canceled = true;
+                    dl.speed_bps = 0;
+                }
+            }
             let tl = KNOWN_TRANSLATE_CODES
                 .iter()
                 .copied()
@@ -504,12 +522,13 @@ impl ZynknShell {
                 saved.https_only_enabled,
                 disabled_set,
                 saved.downloads,
-                saved.sync_server_url,
+                default_sync_url(),
                 saved.sync_email,
                 saved.sync_token,
                 saved.sync_revision,
                 saved.dock_enabled,
                 saved.dock_apps,
+                saved.search_engine,
                 saved.history,
                 active_id,
             )
@@ -537,6 +556,7 @@ impl ZynknShell {
                 0,
                 true,
                 default_dock_apps(),
+                SearchEngine::DuckDuckGo,
                 Vec::new(),
                 Some(welcome_id),
             )
@@ -637,6 +657,12 @@ impl ZynknShell {
             vault_form_focus: cx.focus_handle(),
             vault_status_msg: None,
             update_status_msg: None,
+            available_update: None,
+            update_downloading: false,
+            search_engine,
+            pending_shortcut_action: None,
+            last_popup_opened_at: None,
+            any_popup_was_open: false,
             dock_enabled,
             dock_expanded: false,
             dock_apps,
@@ -732,24 +758,76 @@ impl ZynknShell {
                         }
                     }
 
-                    // Bulletproof context menu dismiss: clicking ANYWHERE outside the menu (even on Chromium!) closes it.
+                    // Track when any menu/popup transitions from closed -> open for safe click-outside dismiss.
+                    let any_menu_open = shell.settings_popup_open
+                        || shell.media_popup_open
+                        || shell.bookmarks_drawer_open
+                        || shell.ram_popup_open
+                        || shell.workspaces_popup_open
+                        || shell.translate_popup_open
+                        || shell.downloads_popup_open;
+                    if any_menu_open && !shell.any_popup_was_open {
+                        shell.last_popup_opened_at = Some(Instant::now());
+                    }
+                    shell.any_popup_was_open = any_menu_open;
+
+                    // Bulletproof dismiss: clicking outside context menu OR ANY open floating menu (even inside Chromium!) closes it.
                     let mut ctx_dismissed = false;
-                    if shell.context_menu.is_some()
-                        && shell
-                            .context_menu_opened_at
-                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(120))
-                        && is_left_mouse_down()
-                    {
-                        if let Some(ctx_hwnd) = shell.ctx_popup.hwnd {
-                            if is_cursor_outside_window(ctx_hwnd) {
-                                shell.context_menu = None;
-                                shell.context_menu_opened_at = None;
+                    if is_left_mouse_down() {
+                        if shell.context_menu.is_some()
+                            && shell
+                                .context_menu_opened_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(120))
+                        {
+                            if let Some(ctx_hwnd) = shell.ctx_popup.hwnd {
+                                if is_cursor_outside_window(ctx_hwnd) {
+                                    shell.context_menu = None;
+                                    shell.context_menu_opened_at = None;
+                                    ctx_dismissed = true;
+                                }
+                            }
+                        }
+                        if any_menu_open
+                            && shell
+                                .last_popup_opened_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(180))
+                        {
+                            let active_hwnd = if shell.settings_popup_open {
+                                shell.set_popup.hwnd
+                            } else if shell.media_popup_open {
+                                shell.med_popup.hwnd
+                            } else if shell.bookmarks_drawer_open {
+                                shell.bm_popup.hwnd
+                            } else if shell.ram_popup_open {
+                                shell.ram_popup.hwnd
+                            } else if shell.workspaces_popup_open {
+                                shell.ws_popup.hwnd
+                            } else if shell.translate_popup_open {
+                                shell.tr_popup.hwnd
+                            } else if shell.downloads_popup_open {
+                                shell.dl_popup.hwnd
+                            } else {
+                                None
+                            };
+                            let outside_active =
+                                active_hwnd.is_some_and(is_cursor_outside_window);
+                            let in_webview_or_out = shell.parent_handle.is_some_and(|parent| {
+                                let scale = shell.last_scale.max(1.0);
+                                let chrome_h =
+                                    ((TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT) * scale) as i32;
+                                is_cursor_outside_window(parent)
+                                    || cursor_client_pos(parent)
+                                        .is_some_and(|(_, cy)| cy > chrome_h || cy < 0)
+                            });
+                            if outside_active && in_webview_or_out {
+                                shell.close_all_popups_except(None);
+                                shell.any_popup_was_open = false;
                                 ctx_dismissed = true;
                             }
                         }
                     }
 
-                    // OS-level tab drag tracking: never gets stuck when cursor enters Chromium or leaves window!
+                    // OS-level tab drag tracking: Chrome-style instant tear-off into a real ZynkN window!
                     let mut drag_changed = false;
                     if let Some((drag_id, start_x, start_y)) = shell.dragging_tab {
                         if let Some(parent) = shell.parent_handle {
@@ -757,26 +835,32 @@ impl ZynknShell {
                             if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
                                 let mx = cx_px as f32 / scale;
                                 let my = cy_px as f32 / scale;
+                                if (mx - start_x).abs() > 6.0 || (my - start_y).abs() > 6.0 {
+                                    shell.drag_moved = true;
+                                }
+                                let outside_strip = my > TAB_STRIP_HEIGHT + 24.0
+                                    || my < -14.0
+                                    || is_cursor_outside_window(parent);
                                 if is_left_mouse_down() {
-                                    if (mx - shell.drag_last_x).abs() > 1.0
+                                    if shell.drag_moved && outside_strip {
+                                        // Instant Chrome-style tear-off as soon as tab leaves the tab strip!
+                                        shell.dragging_tab = None;
+                                        shell.drag_moved = false;
+                                        drag_changed = true;
+                                        let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
+                                        shell.pending_detach_tab = Some((drag_id, sx, sy));
+                                    } else if (mx - shell.drag_last_x).abs() > 1.0
                                         || (my - shell.drag_last_y).abs() > 1.0
                                     {
                                         shell.drag_last_x = mx;
                                         shell.drag_last_y = my;
-                                        if (mx - start_x).abs() > 6.0 || (my - start_y).abs() > 6.0 {
-                                            shell.drag_moved = true;
-                                        }
                                         drag_changed = true;
                                     }
                                 } else {
-                                    // Mouse released outside GPUI (e.g., over Chromium or on desktop!)
                                     shell.dragging_tab = None;
                                     let was_moved = shell.drag_moved;
                                     shell.drag_moved = false;
                                     drag_changed = true;
-                                    let outside_strip = my > TAB_STRIP_HEIGHT + 20.0
-                                        || my < -12.0
-                                        || is_cursor_outside_window(parent);
                                     if was_moved && outside_strip {
                                         let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
                                         shell.pending_detach_tab = Some((drag_id, sx, sy));
@@ -797,6 +881,7 @@ impl ZynknShell {
                         || flash_active
                         || tip_pending
                         || shell.pending_detach_tab.is_some()
+                        || shell.pending_shortcut_action.is_some()
                         || shell.drain_engine_events()
                         || shell.pending_suggestion_action.is_some()
                         || shell.pending_switch_tab.is_some()
@@ -1284,10 +1369,21 @@ impl ZynknShell {
         .detach();
     }
 
+    pub(crate) fn cancel_download_now(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.engine.cancel_download(id);
+        if let Some(dl) = self.downloads.iter_mut().find(|d| d.id == id) {
+            dl.is_in_progress = false;
+            dl.is_canceled = true;
+            dl.speed_bps = 0;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         let base_url = self.sync_server_url.clone();
         let current = env!("CARGO_PKG_VERSION").to_string();
         self.update_status_msg = Some(("Buscando actualizaciones…".to_string(), false));
+        self.available_update = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1295,17 +1391,90 @@ impl ZynknShell {
                 .spawn(async move { zynkn_engine::cloud::check_for_updates(&base_url) })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                s.update_status_msg = Some(match result {
-                    Ok(m) if zynkn_engine::cloud::is_newer_version(&current, &m.version) => (
-                        format!("Nueva versión disponible: v{} — {}", m.version, m.notes),
-                        true,
-                    ),
-                    Ok(m) => (
-                        format!("Ya estás al día (v{}). {}", current, m.notes),
-                        true,
-                    ),
-                    Err(e) => (format!("No se pudo comprobar: {e}"), false),
-                });
+                match result {
+                    Ok(m) if zynkn_engine::cloud::is_newer_version(&current, &m.version) => {
+                        s.update_status_msg = Some((
+                            format!("Nueva versión v{} lista para descargar e instalar.", m.version),
+                            true,
+                        ));
+                        s.available_update = Some(m);
+                    }
+                    Ok(_) => {
+                        s.update_status_msg = Some((
+                            format!("Ya tienes la última versión (v{}).", current),
+                            true,
+                        ));
+                        s.available_update = None;
+                    }
+                    Err(e) => {
+                        s.update_status_msg = Some((format!("No se pudo comprobar: {e}"), false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn download_and_install_update(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(upd) = self.available_update.clone() else {
+            return;
+        };
+        let Some(url) = upd.url.clone().filter(|u| u.starts_with("https://")) else {
+            self.update_status_msg = Some(("El manifiesto no incluye URL HTTPS válida.".to_string(), false));
+            cx.notify();
+            return;
+        };
+        let sha = upd.sha256.clone();
+        let ver = upd.version.clone();
+        let dest = std::env::temp_dir().join(format!("ZynkN-Setup-v{ver}-win64.exe"));
+        self.update_downloading = true;
+        self.update_status_msg = Some((
+            format!("Descargando v{ver} y verificando SHA-256…"),
+            true,
+        ));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let dest_clone = dest.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    zynkn_engine::cloud::download_update_installer(&url, &dest_clone, sha.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.update_downloading = false;
+                match res {
+                    Ok(()) => {
+                        s.force_save_session();
+                        #[cfg(target_os = "windows")]
+                        let launch = std::process::Command::new(&dest)
+                            .args(["/PASSIVE", "/CLOSEAPPLICATIONS"])
+                            .spawn();
+                        #[cfg(not(target_os = "windows"))]
+                        let launch: std::io::Result<()> = Ok(());
+                        if launch.is_ok() {
+                            s.update_status_msg = Some((
+                                format!("Instalador v{ver} verificado. Cerrando para actualizar…"),
+                                true,
+                            ));
+                            s.engine.begin_shutdown();
+                            std::process::exit(0);
+                        } else {
+                            s.update_status_msg = Some((
+                                "No se pudo lanzar el instalador descargado.".to_string(),
+                                false,
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        s.update_status_msg = Some((format!("Actualización cancelada: {e}"), false));
+                    }
+                }
                 cx.notify();
             });
         })
@@ -1322,7 +1491,7 @@ impl ZynknShell {
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         match key {
             "tab" => {
-                self.sync_active_field = (self.sync_active_field + 1) % 3;
+                self.sync_active_field = if self.sync_active_field == 1 { 2 } else { 1 };
                 cx.notify();
                 return;
             }
@@ -1871,6 +2040,7 @@ impl ZynknShell {
             sync_revision: self.sync_revision,
             dock_enabled: self.dock_enabled,
             dock_apps: self.dock_apps.clone(),
+            search_engine: self.search_engine,
             history: self.history_items.clone(),
         }
     }
@@ -2421,6 +2591,9 @@ impl ZynknShell {
                         self.downloads.push(info);
                     }
                 }
+                EngineEvent::ShortcutTriggered { action } => {
+                    self.pending_shortcut_action = Some(action);
+                }
                 EngineEvent::BlockedTracker { total_blocked } => {
                     self.blocked_requests = total_blocked;
                     self.state.perf.blocked_requests = total_blocked;
@@ -2455,8 +2628,8 @@ impl ZynknShell {
         let mut seen_urls = std::collections::HashSet::new();
 
         if !raw.is_empty() && !raw.starts_with('?') && !raw.starts_with('>') {
-            let target = normalize_omnibox_input(raw);
-            let is_search = target.starts_with("https://duckduckgo.com/?q=");
+            let target = normalize_omnibox_input_with_engine(raw, self.search_engine);
+            let is_search = target.starts_with(self.search_engine.search_prefix());
             out.push(SuggestionItem {
                 label: if is_search {
                     format!("Buscar «{raw}»")
@@ -2938,6 +3111,9 @@ impl ZynknShell {
         if let Some((tid, sx, sy)) = self.pending_detach_tab.take() {
             self.detach_tab_to_window(tid, sx, sy, window, cx);
         }
+        if let Some(action) = self.pending_shortcut_action.take() {
+            self.dispatch_shortcut(&action, window, cx);
+        }
     }
 
     fn focus_omnibox_from_click(
@@ -3295,7 +3471,8 @@ impl ZynknShell {
         }
         let (_, _, _, incognito) = self.current_workspace();
         match route_input(&raw, incognito, &self.ai_config) {
-            Ok(RouteDecision::Navigate(url)) => {
+            Ok(RouteDecision::Navigate(_)) => {
+                let url = normalize_omnibox_input_with_engine(&raw, self.search_engine);
                 self.open_url_in_active_or_new(&url, window, cx);
             }
             Ok(RouteDecision::DelegateTo { prompt: _, .. }) => {
@@ -3367,6 +3544,73 @@ impl ZynknShell {
         self.select_tab(ids[next], window, cx);
     }
 
+    fn dispatch_shortcut(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            "devtools" => self.toggle_devtools(cx),
+            "reload" => {
+                if let Some(id) = self.state.active_tab {
+                    self.engine.reload(id);
+                }
+            }
+            "focus_omnibox" => self.focus_omnibox_select_all(window, cx),
+            "reopen_tab" => self.reopen_last_closed_tab(window, cx),
+            "new_tab" => self.new_tab(window, cx),
+            "close_tab" => {
+                if let Some(id) = self.state.active_tab {
+                    self.close_tab(id, window, cx);
+                }
+            }
+            "next_tab" => self.cycle_active_tab(1, window, cx),
+            "prev_tab" => self.cycle_active_tab(-1, window, cx),
+            "bookmarks_drawer" => {
+                let open = !self.bookmarks_drawer_open;
+                self.close_all_popups_except(open.then_some(PopupKind::Bm));
+                self.bookmarks_drawer_open = open;
+                cx.notify();
+            }
+            "bookmarks_bar" => {
+                self.bookmarks_open = !self.bookmarks_open;
+                self.last_anim_tick = Instant::now();
+                cx.notify();
+            }
+            "split_view" => self.toggle_split_view(cx),
+            "bookmark_add" => self.bookmark_active_tab(None, cx),
+            "downloads" => {
+                let open = !self.downloads_popup_open;
+                self.close_all_popups_except(open.then_some(PopupKind::Dl));
+                self.downloads_popup_open = open;
+                cx.notify();
+            }
+            "settings" => self.open_settings_section(SettingsSection::General, cx),
+            act if act.starts_with("tab_") => {
+                if let Ok(num) = act["tab_".len()..].parse::<usize>() {
+                    let ws = self.state.active_workspace;
+                    let ids: Vec<TabId> = self
+                        .state
+                        .tabs
+                        .iter()
+                        .filter(|t| t.workspace_id == ws && !self.side_panel_tabs.contains(&t.id))
+                        .map(|t| t.id)
+                        .collect();
+                    if !ids.is_empty() {
+                        let idx = if num == 9 {
+                            ids.len() - 1
+                        } else {
+                            (num.saturating_sub(1)).min(ids.len() - 1)
+                        };
+                        self.select_tab(ids[idx], window, cx);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_global_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -3378,69 +3622,58 @@ impl ZynknShell {
         let alt = event.keystroke.modifiers.alt;
         let key = event.keystroke.key.as_str();
 
-        if key.eq_ignore_ascii_case("f12") || (ctrl && shift && key.eq_ignore_ascii_case("i")) {
-            self.toggle_devtools(cx);
-        } else if key == "escape" {
+        if key == "escape" {
             self.close_all_popups_except(None);
             self.context_menu_opened_at = None;
             cx.notify();
+            return;
+        }
+        let action: Option<&str> = if key.eq_ignore_ascii_case("f12")
+            || (ctrl && shift && key.eq_ignore_ascii_case("i"))
+        {
+            Some("devtools")
         } else if key.eq_ignore_ascii_case("f5") || (ctrl && key.eq_ignore_ascii_case("r")) {
-            if let Some(id) = self.state.active_tab {
-                self.engine.reload(id);
-            }
+            Some("reload")
         } else if (ctrl && key.eq_ignore_ascii_case("l")) || (alt && key.eq_ignore_ascii_case("d")) {
-            self.focus_omnibox_select_all(window, cx);
+            Some("focus_omnibox")
         } else if ctrl && shift && key.eq_ignore_ascii_case("t") {
-            self.reopen_last_closed_tab(window, cx);
+            Some("reopen_tab")
         } else if ctrl && key.eq_ignore_ascii_case("t") {
-            self.new_tab(window, cx);
+            Some("new_tab")
         } else if ctrl && key.eq_ignore_ascii_case("w") {
-            if let Some(id) = self.state.active_tab {
-                self.close_tab(id, window, cx);
-            }
+            Some("close_tab")
         } else if ctrl && key.eq_ignore_ascii_case("tab") {
-            self.cycle_active_tab(if shift { -1 } else { 1 }, window, cx);
+            Some(if shift { "prev_tab" } else { "next_tab" })
         } else if ctrl && shift && key.eq_ignore_ascii_case("b") {
-            let open = !self.bookmarks_drawer_open;
-            self.close_all_popups_except(open.then_some(PopupKind::Bm));
-            self.bookmarks_drawer_open = open;
-            cx.notify();
+            Some("bookmarks_drawer")
         } else if ctrl && key.eq_ignore_ascii_case("b") {
-            self.bookmarks_open = !self.bookmarks_open;
-            self.last_anim_tick = Instant::now();
-            cx.notify();
+            Some("bookmarks_bar")
         } else if ctrl && shift && key.eq_ignore_ascii_case("d") {
-            self.toggle_split_view(cx);
+            Some("split_view")
         } else if ctrl && key.eq_ignore_ascii_case("d") {
-            self.bookmark_active_tab(None, cx);
+            Some("bookmark_add")
         } else if ctrl && key.eq_ignore_ascii_case("j") {
-            let open = !self.downloads_popup_open;
-            self.close_all_popups_except(open.then_some(PopupKind::Dl));
-            self.downloads_popup_open = open;
-            cx.notify();
+            Some("downloads")
         } else if ctrl && key == "," {
-            self.open_settings_section(SettingsSection::General, cx);
+            Some("settings")
         } else if ctrl && key.len() == 1 {
-            if let Some(ch) = key.chars().next() {
-                if ('1'..='9').contains(&ch) {
-                    let ws = self.state.active_workspace;
-                    let ids: Vec<TabId> = self
-                        .state
-                        .tabs
-                        .iter()
-                        .filter(|t| t.workspace_id == ws && !self.side_panel_tabs.contains(&t.id))
-                        .map(|t| t.id)
-                        .collect();
-                    if !ids.is_empty() {
-                        let idx = if ch == '9' {
-                            ids.len() - 1
-                        } else {
-                            (ch as usize - '1' as usize).min(ids.len() - 1)
-                        };
-                        self.select_tab(ids[idx], window, cx);
-                    }
-                }
+            match key.chars().next() {
+                Some('1') => Some("tab_1"),
+                Some('2') => Some("tab_2"),
+                Some('3') => Some("tab_3"),
+                Some('4') => Some("tab_4"),
+                Some('5') => Some("tab_5"),
+                Some('6') => Some("tab_6"),
+                Some('7') => Some("tab_7"),
+                Some('8') => Some("tab_8"),
+                Some('9') => Some("tab_9"),
+                _ => None,
             }
+        } else {
+            None
+        };
+        if let Some(act) = action {
+            self.dispatch_shortcut(act, window, cx);
         }
     }
 

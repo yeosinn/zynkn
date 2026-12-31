@@ -162,6 +162,197 @@ pub fn is_newer_version(current: &str, remote: &str) -> bool {
     parse(remote) > parse(current)
 }
 
+/// Downloads an installer/update file directly to `dest_path` using WinHTTP streaming
+/// and verifies its SHA-256 digest when `expected_sha256` is provided.
+#[cfg(target_os = "windows")]
+pub fn download_update_installer(
+    url: &str,
+    dest_path: &std::path::Path,
+    expected_sha256: Option<&str>,
+) -> Result<()> {
+    use std::io::Write;
+    use windows::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    };
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS,
+        BCRYPT_SHA256_ALGORITHM, BCryptCloseAlgorithmProvider, BCryptCreateHash,
+        BCryptDestroyHash, BCryptFinishHash, BCryptHashData, BCryptOpenAlgorithmProvider,
+    };
+    use windows::core::{PCWSTR, w};
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let (https, host, port, path) = parse_url(url)?;
+    if !https {
+        bail!("Las actualizaciones solo se descargan por HTTPS.");
+    }
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp_path = dest_path.with_extension("exe.part");
+    let mut file = std::fs::File::create(&tmp_path)
+        .with_context(|| format!("failed to create {}", tmp_path.display()))?;
+
+    unsafe {
+        let session = WinHttpOpen(
+            w!("ZynkN-Updater/0.1"),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            bail!("WinHttpOpen failed");
+        }
+        let _ = WinHttpSetTimeouts(session, 10000, 10000, 15000, 60000);
+
+        let conn = WinHttpConnect(session, PCWSTR(to_wide(&host).as_ptr()), port, 0);
+        if conn.is_null() {
+            let _ = WinHttpCloseHandle(session);
+            bail!("No se pudo conectar con {host}:{port}");
+        }
+        let flags = if https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let req = WinHttpOpenRequest(
+            conn,
+            w!("GET"),
+            PCWSTR(to_wide(&path).as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if req.is_null() {
+            let _ = WinHttpCloseHandle(conn);
+            let _ = WinHttpCloseHandle(session);
+            bail!("WinHttpOpenRequest failed");
+        }
+
+        let sent = WinHttpSendRequest(req, None, None, 0, 0, 0);
+        let recv = sent.is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok();
+        if !recv {
+            let _ = WinHttpCloseHandle(req);
+            let _ = WinHttpCloseHandle(conn);
+            let _ = WinHttpCloseHandle(session);
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("No se recibió respuesta del servidor de actualizaciones");
+        }
+
+        let mut status: u32 = 0;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status as *mut u32).cast()),
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
+        if status >= 400 {
+            let _ = WinHttpCloseHandle(req);
+            let _ = WinHttpCloseHandle(conn);
+            let _ = WinHttpCloseHandle(session);
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("Error descargando actualización (HTTP {status})");
+        }
+
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        let hash_ok = BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_SHA256_ALGORITHM,
+            None,
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+        )
+        .is_ok()
+            && BCryptCreateHash(alg, &mut hash, None, None, 0).is_ok();
+
+        let mut total_bytes = 0u64;
+        loop {
+            let mut avail: u32 = 0;
+            if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
+                break;
+            }
+            let chunk_len = avail.min(64 * 1024) as usize;
+            let mut chunk = vec![0u8; chunk_len];
+            let mut read: u32 = 0;
+            if WinHttpReadData(req, chunk.as_mut_ptr().cast(), chunk_len as u32, &mut read)
+                .is_err()
+                || read == 0
+            {
+                break;
+            }
+            let slice = &chunk[..read as usize];
+            file.write_all(slice)?;
+            if hash_ok {
+                let _ = BCryptHashData(hash, slice, 0);
+            }
+            total_bytes += read as u64;
+            if total_bytes > 512 * 1024 * 1024 {
+                break;
+            }
+        }
+        file.flush()?;
+        drop(file);
+
+        let computed_hex = if hash_ok {
+            let mut digest = [0u8; 32];
+            let ok = BCryptFinishHash(hash, &mut digest, 0).is_ok();
+            let _ = BCryptDestroyHash(hash);
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+            if ok {
+                Some(digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let _ = WinHttpCloseHandle(req);
+        let _ = WinHttpCloseHandle(conn);
+        let _ = WinHttpCloseHandle(session);
+
+        if total_bytes < 1024 * 1024 {
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("Archivo de actualización incompleto ({total_bytes} bytes).");
+        }
+        if let Some(exp) = expected_sha256.filter(|s| !s.trim().is_empty()) {
+            let Some(got) = computed_hex else {
+                let _ = std::fs::remove_file(&tmp_path);
+                bail!("No se pudo verificar el hash SHA-256 de la descarga.");
+            };
+            if !got.eq_ignore_ascii_case(exp.trim()) {
+                let _ = std::fs::remove_file(&tmp_path);
+                bail!("SHA-256 no coincide (descarga rechazada por seguridad).");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(dest_path);
+    std::fs::rename(&tmp_path, dest_path)
+        .with_context(|| format!("failed to move {} to {}", tmp_path.display(), dest_path.display()))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn download_update_installer(
+    _url: &str,
+    _dest_path: &std::path::Path,
+    _expected_sha256: Option<&str>,
+) -> Result<()> {
+    bail!("In-app updater is only available on Windows")
+}
+
 fn parse_url(url: &str) -> Result<(bool, String, u16, String)> {
     let trimmed = url.trim();
     let (https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {

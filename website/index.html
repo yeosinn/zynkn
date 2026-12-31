@@ -27,7 +27,7 @@
         <a href="#funciones">Funciones</a>
         <a href="#rendimiento">Rendimiento</a>
         <a href="#extensiones">Extensiones</a>
-        <a href="#servidor">Servidor</a>
+        <a href="#servidor">Seguridad</a>
         <a href="#faq">FAQ</a>
       </div>
       <div class="nav-actions">
@@ -138,7 +138,7 @@
         </video>
         <div class="promo-meta">
           <span><i class="promo-meta-dot"></i>Captura real de ZynkN en Windows</span>
-          <span>1080p · Audio estéreo · v0.1.1</span>
+          <span>1080p · Audio estéreo · v0.1.2</span>
         </div>
       </div>
     </section>
@@ -179,55 +179,29 @@
       </div>
     </section>
 
-    <!-- Server / E2EE Stack -->
+    <!-- Security & ZynkN Cloud -->
     <section class="section container" id="servidor">
       <div class="section-head">
-        <span class="kicker">Self-hosted · Cero cajas negras</span>
-        <h2>Backend propio en Rust + PostgreSQL 17</h2>
+        <span class="kicker">Privacidad y seguridad por defecto</span>
+        <h2>ZynkN Cloud + Bóveda cifrada local</h2>
         <p class="body-text center">
-          El servidor oficial vive en <code>server/</code>, listo para Docker Compose y Cloudflare Tunnel.
-          Almacena blobs opacos cifrados en cliente para que ni siquiera tu VPS vea tus pestañas en texto plano.
+          Inicia sesión con tu cuenta en <strong>Account Hub</strong> para sincronizar pestañas y espacios por HTTPS.
+          Tus contraseñas del navegador se cifran localmente con <strong>Windows DPAPI</strong> (<code>vault.dpapi</code>) y nunca se guardan en texto plano.
         </p>
-      </div>
-
-      <div class="arch-flow">
-        <div class="arch-node">
-          <div class="arch-tag">Cliente</div>
-          <strong>ZynkN Desktop</strong>
-          <span>Rust · GPUI · CEF 158</span>
-        </div>
-        <div class="arch-arrow">→</div>
-        <div class="arch-node">
-          <div class="arch-tag">Edge / TLS</div>
-          <strong>Cloudflare / Caddy</strong>
-          <span>HTTPS · Loopback seguro</span>
-        </div>
-        <div class="arch-arrow">→</div>
-        <div class="arch-node">
-          <div class="arch-tag">API</div>
-          <strong>Axum 0.8 + Tokio</strong>
-          <span>Argon2id · Rate-limit · ~15 MB</span>
-        </div>
-        <div class="arch-arrow">→</div>
-        <div class="arch-node">
-          <div class="arch-tag">Datos</div>
-          <strong>PostgreSQL 17</strong>
-          <span>Migraciones · Revisiones</span>
-        </div>
       </div>
 
       <div class="server-meta-grid">
         <div class="mini-card">
-          <strong>Seguridad real</strong>
-          <span>Hash Argon2id, tokens de 256 bits guardados en SHA-256, expiración 30 días, rate-limit por IP y contenedor <code>read_only</code>.</span>
+          <strong>Cuentas protegidas</strong>
+          <span>Hash <strong>Argon2id</strong>, tokens aleatorios de 256 bits guardados en SHA-256, caducidad de 30 días y límite de peticiones por IP.</span>
         </div>
         <div class="mini-card">
-          <strong>Auto-updates integrados</strong>
-          <span><code>GET /v1/updates/latest.json</code> conectado al manifiesto SHA-256 generado por <code>build-release.ps1</code>.</span>
+          <strong>Bóveda local cifrada</strong>
+          <span>Gestor de contraseñas vinculado a tu usuario de Windows con generador CSPRNG, detección de claves débiles y aviso de reutilización.</span>
         </div>
         <div class="mini-card">
-          <strong>Un solo comando</strong>
-          <span><code>VPS_HOST=usuario@ip ./server/deploy.sh</code> despliega por SSH con clave y genera secretos aleatorios en <code>.env</code>.</span>
+          <strong>Actualizaciones verificadas</strong>
+          <span>Actualiza directamente desde <strong>Ajustes → Actualizaciones</strong> con verificación criptográfica <strong>SHA-256</strong> antes de instalar.</span>
         </div>
       </div>
     </section>
