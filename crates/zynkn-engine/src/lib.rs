@@ -225,11 +225,14 @@ pub fn place_popup_window(
     {
         use windows::Win32::Foundation::{HWND, RECT};
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetClientRect, GetWindowRect, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE,
-            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SetWindowPos, ShowWindow,
+            GetClientRect, GetWindowRect, HWND_TOPMOST, IsWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+            SWP_NOACTIVATE, SetWindowPos, ShowWindow,
         };
         let hwnd = HWND(popup.0 as *mut _);
         unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return;
+            }
             if visible {
                 let mut wr = RECT::default();
                 let mut cr = RECT::default();
@@ -251,7 +254,7 @@ pub fn place_popup_window(
                     screen_y - top_off,
                     width.max(1) + bw,
                     height.max(1) + bh,
-                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    SWP_NOACTIVATE,
                 );
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             } else {
@@ -336,6 +339,46 @@ pub fn is_app_foreground() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        true
+    }
+}
+
+/// Returns true when the OS foreground window is `parent`, a child HWND (e.g. WebView2), or
+/// one of `parent`'s own floating popups. Prevents background ZynkN windows from leaking
+/// `HWND_TOPMOST` popups (like the Dock pull-tab) over other ZynkN windows or apps.
+pub fn is_shell_foreground(parent: NativeParentHandle, popups: &[NativeParentHandle]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GW_OWNER, GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsChild,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            if fg_pid != std::process::id() {
+                return false;
+            }
+            let parent_hwnd = HWND(parent.0 as *mut _);
+            if fg == parent_hwnd || IsChild(parent_hwnd, fg).as_bool() {
+                return true;
+            }
+            if let Ok(owner) = GetWindow(fg, GW_OWNER) {
+                if owner == parent_hwnd {
+                    return true;
+                }
+            }
+            let fg_raw = fg.0 as usize;
+            popups.iter().any(|p| p.0 == fg_raw)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (parent, popups);
         true
     }
 }

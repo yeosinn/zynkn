@@ -3283,6 +3283,7 @@ impl Render for DockEdgePopup {
             .unwrap_or(0xE06C75);
         div()
             .size_full()
+            .overflow_hidden()
             .bg(rgba(0x00000000))
             .flex()
             .items_center()
@@ -3291,11 +3292,11 @@ impl Render for DockEdgePopup {
                 div()
                     .ml(px(2.0))
                     .w(px(5.0))
-                    .h(px(72.0))
+                    .h(px(68.0))
                     .rounded_full()
-                    .bg(rgba(0xFFFFFF44))
+                    .bg(rgba(0xFFFFFF4A))
                     .border_1()
-                    .border_color(rgba((accent << 8) | 0x60)),
+                    .border_color(rgba((accent << 8) | 0x70)),
             )
             .into_any_element()
     }

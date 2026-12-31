@@ -56,15 +56,17 @@ use zynkn_engine::{
     SurfaceBounds, WarpStatus, apply_window_icon_png, begin_native_window_drag, client_to_screen,
     cursor_client_pos, cursor_screen_pos, detect_cloudflare_warp, execute_subprocess_if_needed,
     focus_host_window, force_window_repaint, hide_window, is_app_foreground,
-    is_cursor_outside_window, is_left_mouse_down, is_native_window_maximized, is_window_minimized,
-    place_popup_window, toggle_native_maximize,
+    is_cursor_outside_window, is_left_mouse_down, is_native_window_maximized,
+    is_shell_foreground, is_window_minimized, place_popup_window, toggle_native_maximize,
 };
 use zynkn_storage::{InMemoryStore, StorageStore};
+
+static OPEN_SHELL_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/zynkn-64.png");
 const WELCOME_HTML: &str = include_str!("../assets/welcome.html");
 const ONBOARDING_HTML: &str = include_str!("../assets/onboarding.html");
-const ONBOARDING_VERSION: u32 = 3;
+const ONBOARDING_VERSION: u32 = 4;
 
 const TAB_STRIP_HEIGHT: f32 = 42.0;
 const ADDRESS_BAR_HEIGHT: f32 = 40.0;
@@ -527,6 +529,7 @@ pub(crate) struct ZynknShell {
     tip_popup: PopupSlot,
     popup_plans: AllPopupPlans,
     pub(crate) last_vp_w: f32,
+    pub(crate) last_vp_h: f32,
     current_tab_w: f32,
     pub(crate) pending_suggestion_action: Option<SuggestionAction>,
     pub(crate) pending_switch_tab: Option<TabId>,
@@ -591,6 +594,7 @@ impl ZynknShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let is_secondary_window = secondary_initial.is_some();
+        OPEN_SHELL_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (
             mut state,
             auto_sleep_enabled,
@@ -951,6 +955,7 @@ impl ZynknShell {
             tip_popup: PopupSlot::new(),
             popup_plans: AllPopupPlans::default(),
             last_vp_w: 1360.0,
+            last_vp_h: 840.0,
             current_tab_w: 164.0,
             pending_suggestion_action: None,
             pending_switch_tab: None,
@@ -990,13 +995,41 @@ impl ZynknShell {
                     .timer(Duration::from_millis(last_sleep_ms))
                     .await;
                 let loop_opt = this.update(cx, |shell, cx| {
-                    let fg = is_app_foreground();
+                    if shell.shutting_down {
+                        return (false, 200);
+                    }
+                    let fg = if let Some(parent) = shell.parent_handle {
+                        let popups: Vec<NativeParentHandle> = [
+                            shell.sug_popup.hwnd,
+                            shell.med_popup.hwnd,
+                            shell.prev_popup.hwnd,
+                            shell.set_popup.hwnd,
+                            shell.bm_popup.hwnd,
+                            shell.ram_popup.hwnd,
+                            shell.ws_popup.hwnd,
+                            shell.tr_popup.hwnd,
+                            shell.ctx_popup.hwnd,
+                            shell.dl_popup.hwnd,
+                            shell.ext_popup.hwnd,
+                            shell.dock_popup.hwnd,
+                            shell.dock_edge_popup.hwnd,
+                            shell.sph_popup.hwnd,
+                            shell.tip_popup.hwnd,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                        is_shell_foreground(parent, &popups)
+                    } else {
+                        is_app_foreground()
+                    };
                     let fg_changed = fg != shell.app_foreground;
                     shell.app_foreground = fg;
                     if !fg && fg_changed {
                         shell.tooltip = None;
                         shell.hovered_tab = None;
                         shell.resizing_side_panel = false;
+                        shell.dock_expanded = false;
                     }
 
                     // Smooth OS-level drag resizing for the floating side panel (works even over WebView2!).
@@ -1068,12 +1101,13 @@ impl ZynknShell {
                     if fg && shell.dock_enabled && shell.settings_page.is_none() {
                         if let Some(parent) = shell.parent_handle {
                             if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
+                                let max_y = (shell.last_vp_h * shell.last_scale.max(1.0)) as i32;
                                 let want_expand = if shell.side_panel_tab.is_some() {
                                     true
                                 } else if shell.dock_expanded {
-                                    cx_px <= 82 && cy_px >= 90
+                                    cx_px >= 0 && cx_px <= 82 && cy_px >= 90 && cy_px <= max_y
                                 } else {
-                                    cx_px <= 22 && cy_px >= 100
+                                    cx_px >= 0 && cx_px <= 22 && cy_px >= 100 && cy_px <= max_y
                                 };
                                 if want_expand != shell.dock_expanded {
                                     shell.dock_expanded = want_expand;
@@ -3626,6 +3660,11 @@ impl ZynknShell {
                     cx.notify();
                 }
             }
+            "open_new_window" => {
+                let (sx, sy) = cursor_screen_pos().unwrap_or((240, 140));
+                self.pending_new_window = Some((None, sx, sy));
+                cx.notify();
+            }
             "zoom_test" => {
                 let z = val.get("value").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 2.5);
                 if let Some(url) = self.state.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()) {
@@ -4600,6 +4639,7 @@ impl ZynknShell {
         let vp_w = f32::from(window.viewport_size().width);
         let vp_h = f32::from(window.viewport_size().height);
         self.last_vp_w = vp_w;
+        self.last_vp_h = vp_h;
         let chrome_h = self.current_chrome_height();
 
         let make_plan = |lx: f32, ly: f32, lw: f32, lh: f32| {
@@ -4815,7 +4855,11 @@ impl ZynknShell {
 
         // Two separate fixed-size Dock windows (edge pull-tab vs expanded capsule) so neither
         // HWND ever resizes between collapsed and expanded states (zero swapchain clip race!).
-        let dock_visible = self.dock_enabled && !minimized && self.settings_page.is_none();
+        let dock_visible = self.dock_enabled
+            && !minimized
+            && !self.shutting_down
+            && self.app_foreground
+            && self.settings_page.is_none();
         let dock_expanded = self.dock_expanded || self.side_panel_tab.is_some();
         let dock_edge = if dock_visible && !dock_expanded {
             let ly = chrome_h + ((vp_h - chrome_h - DOCK_COLLAPSED_HEIGHT) * 0.5).max(8.0);
@@ -5795,7 +5839,12 @@ impl ZynknShell {
                 if let Some(h) = main_handle {
                     let _ = app.update_window(h, |_, w, _| w.remove_window());
                 }
-                app.quit();
+                let remaining = OPEN_SHELL_WINDOWS
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+                    .saturating_sub(1);
+                if remaining == 0 {
+                    app.quit();
+                }
             });
         })
         .detach();
