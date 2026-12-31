@@ -32,7 +32,7 @@ pub const PREVIEW_POPUP_WIDTH: f32 = 276.0;
 pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 248.0;
 pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 90.0;
 pub const SETTINGS_POPUP_WIDTH: f32 = 324.0;
-pub const SETTINGS_POPUP_HEIGHT: f32 = 668.0;
+pub const SETTINGS_POPUP_HEIGHT: f32 = 702.0;
 pub const BOOKMARKS_POPUP_WIDTH: f32 = 332.0;
 pub const RAM_POPUP_WIDTH: f32 = 358.0;
 pub const WORKSPACES_POPUP_WIDTH: f32 = 282.0;
@@ -1924,6 +1924,7 @@ impl Render for SettingsPopup {
             sync_email,
             sync_signed_in,
             sync_revision,
+            compact_mode,
         ) = shell_entity.read_with(cx, |s, _| {
             let tm = s
                 .state
@@ -1943,6 +1944,7 @@ impl Render for SettingsPopup {
                 s.sync_email.clone(),
                 !s.sync_token.is_empty(),
                 s.sync_revision,
+                s.compact_mode,
             )
         });
         let accent = accent_enum.hex();
@@ -1956,6 +1958,7 @@ impl Render for SettingsPopup {
         let sh_close = self.shell.clone();
         let sh_account = self.shell.clone();
         let sh_sleep = self.shell.clone();
+        let sh_compact = self.shell.clone();
         let sh_bm = self.shell.clone();
         let sh_ram = self.shell.clone();
         let sh_dt = self.shell.clone();
@@ -2219,6 +2222,19 @@ impl Render for SettingsPopup {
                                 move |cx| {
                                     let _ = sh_ram.update(cx, |s, cx| {
                                         s.show_ram_pill = !s.show_ram_pill;
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                            .child(settings_toggle_row(
+                                "set-toggle-compact",
+                                "Modo compacto (ocultar barra)",
+                                compact_mode,
+                                accent,
+                                move |cx| {
+                                    let _ = sh_compact.update(cx, |s, cx| {
+                                        s.compact_mode = !s.compact_mode;
+                                        s.compact_revealed = false;
                                         cx.notify();
                                     });
                                 },
@@ -3183,13 +3199,13 @@ impl Render for SidePanelHeaderPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let Some((tid, title, url, fav, accent)) = shell_entity.read_with(cx, |s, _| {
+        let Some((tid, title, url, fav, accent, is_glance)) = shell_entity.read_with(cx, |s, _| {
             let tid = s.side_panel_tab?;
             let tab = s.state.tabs.iter().find(|t| t.id == tid)?;
             let dom = extract_domain(&tab.url).to_lowercase();
             let fav = s.favicon_cache.get(&dom).cloned();
             let (_, _, accent, _) = s.current_workspace();
-            Some((tid, tab.title.clone(), tab.url.clone(), fav, accent))
+            Some((tid, tab.title.clone(), tab.url.clone(), fav, accent, s.glance_active))
         }) else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
@@ -3215,6 +3231,20 @@ impl Render for SidePanelHeaderPopup {
                     .flex()
                     .items_center()
                     .gap(px(7.0))
+                    .when(is_glance, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(1.5))
+                                .rounded_full()
+                                .bg(rgba((accent << 8) | 0x33))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(accent))
+                                .child("Glance"),
+                        )
+                    })
                     .child(favicon_element(fav, 14.0, accent))
                     .child(
                         div()
@@ -3250,6 +3280,7 @@ impl Render for SidePanelHeaderPopup {
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 let _ = sh_pop.update(cx, |s, cx| {
                                     s.side_panel_tab = None;
+                                    s.glance_active = false;
                                     s.open_url_in_new_tab(&url_open, cx);
                                 });
                             })
@@ -3265,6 +3296,7 @@ impl Render for SidePanelHeaderPopup {
                     )
                     .child(popup_close_btn("sp-close", sh_close, |s| {
                         s.side_panel_tab = None;
+                        s.glance_active = false;
                     })),
             )
             .into_any_element()

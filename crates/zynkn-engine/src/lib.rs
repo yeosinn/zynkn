@@ -150,6 +150,9 @@ pub enum EngineEvent {
     OpenUrlInNewTab {
         url: String,
     },
+    GlanceRequested {
+        url: String,
+    },
     ShortcutTriggered {
         action: String,
     },

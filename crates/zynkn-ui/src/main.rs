@@ -283,6 +283,10 @@ struct SavedSession {
     #[serde(default)]
     search_engine: SearchEngine,
     #[serde(default)]
+    compact_mode: bool,
+    #[serde(default = "default_essentials")]
+    essentials: Vec<DockApp>,
+    #[serde(default)]
     history: Vec<SavedHistoryItem>,
 }
 
@@ -296,6 +300,31 @@ fn default_disabled_exts() -> Vec<String> {
 
 fn default_sync_url() -> String {
     "https://n.zynkapp.es".to_string()
+}
+
+fn default_essentials() -> Vec<DockApp> {
+    vec![
+        DockApp {
+            label: "GitHub".to_string(),
+            url: "https://github.com/".to_string(),
+            color: 0xC9D1D9,
+        },
+        DockApp {
+            label: "YouTube".to_string(),
+            url: "https://www.youtube.com/".to_string(),
+            color: 0xFF4E45,
+        },
+        DockApp {
+            label: "Gmail".to_string(),
+            url: "https://mail.google.com/".to_string(),
+            color: 0xEA4335,
+        },
+        DockApp {
+            label: "ChatGPT".to_string(),
+            url: "https://chatgpt.com/".to_string(),
+            color: 0x10A37F,
+        },
+    ]
 }
 
 const KNOWN_TRANSLATE_CODES: &[&str] = &["es", "en", "fr", "de", "pt", "it"];
@@ -397,6 +426,10 @@ pub(crate) struct ZynknShell {
     pub(crate) available_update: Option<zynkn_engine::cloud::UpdateManifest>,
     pub(crate) update_downloading: bool,
     pub(crate) search_engine: SearchEngine,
+    pub(crate) compact_mode: bool,
+    compact_revealed: bool,
+    pub(crate) essentials: Vec<DockApp>,
+    glance_active: bool,
     pending_shortcut_action: Option<String>,
     last_popup_opened_at: Option<Instant>,
     any_popup_was_open: bool,
@@ -488,6 +521,8 @@ impl ZynknShell {
             dock_enabled,
             dock_apps,
             search_engine,
+            compact_mode,
+            essentials,
             history_items,
             initial_tab_id,
         ) = if let Some(mut saved) = load_saved_session() {
@@ -529,6 +564,8 @@ impl ZynknShell {
                 saved.dock_enabled,
                 saved.dock_apps,
                 saved.search_engine,
+                saved.compact_mode,
+                saved.essentials,
                 saved.history,
                 active_id,
             )
@@ -557,6 +594,8 @@ impl ZynknShell {
                 true,
                 default_dock_apps(),
                 SearchEngine::DuckDuckGo,
+                false,
+                default_essentials(),
                 Vec::new(),
                 Some(welcome_id),
             )
@@ -660,6 +699,10 @@ impl ZynknShell {
             available_update: None,
             update_downloading: false,
             search_engine,
+            compact_mode,
+            compact_revealed: false,
+            essentials,
+            glance_active: false,
             pending_shortcut_action: None,
             last_popup_opened_at: None,
             any_popup_was_open: false,
@@ -736,6 +779,35 @@ impl ZynknShell {
                     if !fg && fg_changed {
                         shell.tooltip = None;
                         shell.hovered_tab = None;
+                    }
+
+                    // Opt-in Zen Compact Mode hover reveal at top edge of window.
+                    let mut compact_changed = false;
+                    if fg && shell.compact_mode && shell.settings_page.is_none() {
+                        if let Some(parent) = shell.parent_handle {
+                            if let Some((_, cy_px)) = cursor_client_pos(parent) {
+                                let keep_open = shell.omnibox_editing
+                                    || shell.settings_popup_open
+                                    || shell.media_popup_open
+                                    || shell.bookmarks_drawer_open
+                                    || shell.ram_popup_open
+                                    || shell.workspaces_popup_open
+                                    || shell.translate_popup_open
+                                    || shell.downloads_popup_open
+                                    || shell.dragging_tab.is_some();
+                                let want = if keep_open {
+                                    true
+                                } else if shell.compact_revealed {
+                                    cy_px <= (98.0 * shell.last_scale.max(1.0)) as i32
+                                } else {
+                                    cy_px >= 0 && cy_px <= (14.0 * shell.last_scale.max(1.0)) as i32
+                                };
+                                if want != shell.compact_revealed {
+                                    shell.compact_revealed = want;
+                                    compact_changed = true;
+                                }
+                            }
+                        }
                     }
 
                     // Auto-hide Dock edge detection works seamlessly even while cursor is over Chromium!
@@ -876,6 +948,7 @@ impl ZynknShell {
                         .is_some_and(|t| t > Instant::now());
                     let dirty = fg_changed
                         || dock_changed
+                        || compact_changed
                         || ctx_dismissed
                         || drag_changed
                         || flash_active
@@ -1081,6 +1154,7 @@ impl ZynknShell {
             self.side_panel_tab = Some(new_id);
         }
         self.settings_page = None;
+        self.glance_active = false;
         self.close_all_popups_except(None);
         cx.notify();
     }
@@ -1133,9 +1207,11 @@ impl ZynknShell {
                 let target_pos = (cur_idx as isize + dir).max(0) as usize;
                 if let Some(target_tab) = self.state.tabs.get(target_pos) {
                     if target_tab.workspace_id == ws
-                        && target_tab.group_id == self.state.tabs[cur_idx].group_id
                         && !self.side_panel_tabs.contains(&target_tab.id)
                     {
+                        // Adopt the target's group so dragging a tab INTO or OUT OF a folder works seamlessly!
+                        let target_group = target_tab.group_id;
+                        self.state.tabs[cur_idx].group_id = target_group;
                         self.state.tabs.swap(cur_idx, target_pos);
                         new_start_x = start_x + dir as f32 * step;
                     }
@@ -1201,6 +1277,8 @@ impl ZynknShell {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            focus: true,
+            show: true,
             ..Default::default()
         };
         let _ = cx.open_window(opts, move |win, cx| {
@@ -1216,6 +1294,7 @@ impl ZynknShell {
             });
             view
         });
+        cx.activate(true);
         let visible_count = self
             .state
             .tabs
@@ -2041,6 +2120,8 @@ impl ZynknShell {
             dock_enabled: self.dock_enabled,
             dock_apps: self.dock_apps.clone(),
             search_engine: self.search_engine,
+            compact_mode: self.compact_mode,
+            essentials: self.essentials.clone(),
             history: self.history_items.clone(),
         }
     }
@@ -2395,6 +2476,12 @@ impl ZynknShell {
             match event {
                 EngineEvent::TabCreated { tab_id } => {
                     self.touch_mru(tab_id);
+                    if self.omnibox_editing && self.state.active_tab == Some(tab_id) {
+                        self.engine.set_browser_focus(tab_id, false);
+                        if let Some(parent) = self.parent_handle {
+                            focus_host_window(parent);
+                        }
+                    }
                     if !self.startup_recorded {
                         self.startup_recorded = true;
                         let ms = self.startup_instant.elapsed().as_millis() as u64;
@@ -2504,7 +2591,15 @@ impl ZynknShell {
                     }
                 }
                 EngineEvent::BrowserFocused { tab_id } => {
-                    if (self.state.active_tab == Some(tab_id) || self.split_tab == Some(tab_id))
+                    if self.omnibox_editing
+                        && self.omnibox_focused_at.elapsed() < Duration::from_millis(1800)
+                    {
+                        self.engine.set_browser_focus(tab_id, false);
+                        if let Some(parent) = self.parent_handle {
+                            focus_host_window(parent);
+                        }
+                    } else if (self.state.active_tab == Some(tab_id)
+                        || self.split_tab == Some(tab_id))
                         && self.omnibox_focused_at.elapsed() > Duration::from_millis(700)
                     {
                         self.omnibox_editing = false;
@@ -2519,6 +2614,15 @@ impl ZynknShell {
                             self.omnibox_cursor = len;
                         }
                     }
+                }
+                EngineEvent::GlanceRequested { url } => {
+                    let ws = self.state.active_workspace;
+                    let gid = self.state.create_tab(ws, None, "Glance…", &url);
+                    self.side_panel_tabs.insert(gid);
+                    self.side_panel_tab = Some(gid);
+                    self.glance_active = true;
+                    self.settings_page = None;
+                    self.close_all_popups_except(None);
                 }
                 EngineEvent::OpenUrlInNewTab { url } => {
                     let ws = self.state.active_workspace;
@@ -2743,6 +2847,9 @@ impl ZynknShell {
     }
 
     fn current_chrome_height(&self) -> f32 {
+        if self.compact_mode && !self.compact_revealed {
+            return 0.0;
+        }
         TAB_STRIP_HEIGHT
             + ADDRESS_BAR_HEIGHT
             + self
@@ -2797,11 +2904,27 @@ impl ZynknShell {
             .filter(|&oid| oid != primary.id && Some(oid) != self.split_tab)
             .and_then(|oid| self.state.tabs.iter().find(|t| t.id == oid).cloned())
             .map(|tab| {
-                let ov_x = (66.0 * scale).round() as i32;
-                let ov_y = ((chrome_h + 10.0 + SIDE_PANEL_HEADER_H) * scale).round() as i32;
-                let ov_w = ((SIDE_PANEL_WIDTH).min(vp_w - 84.0).max(260.0) * scale).round() as i32;
-                let ov_h = ((vp_h - 20.0 - SIDE_PANEL_HEADER_H).max(180.0) * scale).round() as i32;
-                (tab, SurfaceBounds::new(ov_x, ov_y, ov_w, ov_h))
+                if self.glance_active {
+                    let gw = (vp_w * 0.76).clamp(420.0, 1080.0).min((vp_w - 40.0).max(260.0));
+                    let gh = (vp_h * 0.80).clamp(300.0, 760.0).min((vp_h - 48.0).max(200.0));
+                    let gx = (((vp_w - gw) * 0.5).max(16.0) * scale).round() as i32;
+                    let gy = ((chrome_h + ((vp_h - gh) * 0.5).max(12.0) + SIDE_PANEL_HEADER_H) * scale).round() as i32;
+                    (
+                        tab,
+                        SurfaceBounds::new(
+                            gx,
+                            gy,
+                            (gw * scale).round() as i32,
+                            ((gh - SIDE_PANEL_HEADER_H).max(180.0) * scale).round() as i32,
+                        ),
+                    )
+                } else {
+                    let ov_x = (66.0 * scale).round() as i32;
+                    let ov_y = ((chrome_h + 10.0 + SIDE_PANEL_HEADER_H) * scale).round() as i32;
+                    let ov_w = ((SIDE_PANEL_WIDTH).min(vp_w - 84.0).max(260.0) * scale).round() as i32;
+                    let ov_h = ((vp_h - 20.0 - SIDE_PANEL_HEADER_H).max(180.0) * scale).round() as i32;
+                    (tab, SurfaceBounds::new(ov_x, ov_y, ov_w, ov_h))
+                }
             });
 
         if let Some(sec) = secondary_opt {
@@ -3056,10 +3179,18 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
-        // Header strip sitting directly above the open Dock Side Web-Panel
+        // Header strip sitting directly above the open Dock Side Web-Panel or centered Glance overlay
         let sph = if self.side_panel_tab.is_some() && !minimized && self.settings_page.is_none() {
-            let lw = SIDE_PANEL_WIDTH.min(vp_w - 84.0).max(260.0);
-            make_plan(66.0, chrome_h + 10.0, lw, SIDE_PANEL_HEADER_H)
+            if self.glance_active {
+                let gw = (vp_w * 0.76).clamp(420.0, 1080.0).min((vp_w - 40.0).max(260.0));
+                let gh = (vp_h * 0.80).clamp(300.0, 760.0).min((vp_h - 48.0).max(200.0));
+                let gx = ((vp_w - gw) * 0.5).max(16.0);
+                let gy = chrome_h + ((vp_h - gh) * 0.5).max(12.0);
+                make_plan(gx, gy, gw, SIDE_PANEL_HEADER_H)
+            } else {
+                let lw = SIDE_PANEL_WIDTH.min(vp_w - 84.0).max(260.0);
+                make_plan(66.0, chrome_h + 10.0, lw, SIDE_PANEL_HEADER_H)
+            }
         } else {
             PopupPlan::default()
         };
@@ -3415,6 +3546,10 @@ impl ZynknShell {
         let id = self.state.create_tab(ws, None, "Inicio — ZynkN", &url);
         self.select_tab(id, window, cx);
         self.focus_omnibox_select_all(window, cx);
+        self.engine.set_browser_focus(id, false);
+        if let Some(parent) = self.parent_handle {
+            focus_host_window(parent);
+        }
         self.omnibox_text.clear();
         self.omnibox_anchor = 0;
         self.omnibox_cursor = 0;
@@ -3587,6 +3722,11 @@ impl ZynknShell {
                 cx.notify();
             }
             "settings" => self.open_settings_section(SettingsSection::General, cx),
+            "toggle_compact" => {
+                self.compact_mode = !self.compact_mode;
+                self.compact_revealed = false;
+                cx.notify();
+            }
             act if act.starts_with("tab_") => {
                 if let Ok(num) = act["tab_".len()..].parse::<usize>() {
                     let ws = self.state.active_workspace;
@@ -3623,6 +3763,10 @@ impl ZynknShell {
         let key = event.keystroke.key.as_str();
 
         if key == "escape" {
+            if self.glance_active {
+                self.side_panel_tab = None;
+                self.glance_active = false;
+            }
             self.close_all_popups_except(None);
             self.context_menu_opened_at = None;
             cx.notify();
@@ -3654,6 +3798,8 @@ impl ZynknShell {
             Some("bookmark_add")
         } else if ctrl && key.eq_ignore_ascii_case("j") {
             Some("downloads")
+        } else if ctrl && shift && key.eq_ignore_ascii_case("c") {
+            Some("toggle_compact")
         } else if ctrl && key == "," {
             Some("settings")
         } else if ctrl && key.len() == 1 {
@@ -4033,8 +4179,14 @@ impl Render for ZynknShell {
             156.0
         };
         let ws_est_w = 64.0 + ws_name.chars().count() as f32 * 6.8;
-        let tab_viewport_w =
-            (vp_w_total - (ws_est_w + 36.0 + 36.0 + ram_pill_est_w + 124.0 + 28.0)).max(160.0);
+        let ess_est_w = if self.essentials.is_empty() {
+            0.0
+        } else {
+            14.0 + self.essentials.len().min(5) as f32 * 26.0
+        };
+        let tab_viewport_w = (vp_w_total
+            - (ws_est_w + ess_est_w + 36.0 + 36.0 + ram_pill_est_w + 124.0 + 28.0))
+            .max(160.0);
         let mut total_slots: f32 = ungrouped.len() as f32;
         let mut fixed_overhead: f32 = 8.0; // outer spacing (+ button sits cleanly outside viewport)
         if let Some((pri, sec)) = active_tab_id.zip(self.split_tab) {
@@ -4168,6 +4320,54 @@ impl Render for ZynknShell {
                     )
                     .child(icons::icon(icons::CHEVRON_DOWN, 11.5, TEXT_MUTED)),
             )
+            // Global Essentials (shared across ALL workspaces — Zen style!)
+            .when(!self.essentials.is_empty(), |row| {
+                let fav_map = &self.favicon_cache;
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .px(px(3.0))
+                        .py(px(2.0))
+                        .rounded(px(8.0))
+                        .bg(rgba(0xFFFFFF06))
+                        .children(self.essentials.iter().take(5).map(|app| {
+                            let label = app.label.clone();
+                            let url = app.url.clone();
+                            let dom = extract_domain(&url).to_lowercase();
+                            let fav = fav_map.get(&dom).cloned();
+                            div()
+                                .id(SharedString::from(format!("ess-{label}")))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let existing = this
+                                        .state
+                                        .tabs
+                                        .iter()
+                                        .find(|t| {
+                                            !this.side_panel_tabs.contains(&t.id)
+                                                && extract_domain(&t.url).to_lowercase() == dom
+                                        })
+                                        .map(|t| t.id);
+                                    if let Some(tid) = existing {
+                                        this.select_tab(tid, window, cx);
+                                    } else {
+                                        this.open_url_in_new_tab(&url, cx);
+                                    }
+                                }))
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .hover(|s| s.bg(rgba(0xFFFFFF18)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .child(favicon_element(fav, 13.5, app.color))
+                        })),
+                )
+            })
             // Scrollable tab container — hugs tabs tightly so `+` stays right next to the last tab!
             .child(
                 div()
@@ -5185,6 +5385,7 @@ impl Render for ZynknShell {
                 })
         };
 
+        let hide_top_chrome = self.compact_mode && !self.compact_revealed && self.settings_page.is_none();
         div()
             .size_full()
             .bg(rgb(BG_ROOT))
@@ -5193,9 +5394,11 @@ impl Render for ZynknShell {
             .on_key_down(cx.listener(Self::handle_global_shortcut))
             .on_mouse_move(cx.listener(Self::handle_tab_drag_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_tab_drag_end))
-            .child(tab_strip)
-            .child(address_bar)
-            .child(bookmarks_bar)
+            .when(!hide_top_chrome, |el| {
+                el.child(tab_strip)
+                    .child(address_bar)
+                    .child(bookmarks_bar)
+            })
             .child(viewport)
     }
 }
@@ -5562,8 +5765,8 @@ fn render_tab_pill(
         }))
         .when(is_dragging, |el| {
             el.relative()
-                .left(px(dx))
-                .top(px((dy * 0.35).clamp(-6.0, 20.0)))
+                .left(px(dx.clamp(-96.0, 96.0)))
+                .top(px((dy * 0.25).clamp(-5.0, 12.0)))
         })
         .h(px(if in_group { 25.0 } else { 29.0 }))
         .w(px(tab_w))

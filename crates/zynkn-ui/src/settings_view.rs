@@ -529,6 +529,21 @@ fn render_appearance(
         .flex_col()
         .gap(px(12.0))
         .child(
+            card().child(toggle_item(
+                "sa-compact-mode",
+                "Modo compacto (estilo Zen)",
+                "Oculta la barra superior para navegar a pantalla completa. Acerca el ratón arriba para desplegarla (Ctrl+Shift+C).",
+                shell.compact_mode,
+                accent,
+                cx,
+                |s, cx| {
+                    s.compact_mode = !s.compact_mode;
+                    s.compact_revealed = false;
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
             card()
                 .child(
                     div()

@@ -1355,6 +1355,7 @@ wrap_keyboard_handler! {
                 0x44 if ctrl && shift => Some("split_view"),       // Ctrl+Shift+D
                 0x44 if ctrl => Some("bookmark_add"),              // Ctrl+D
                 0x4A if ctrl => Some("downloads"),                 // Ctrl+J
+                0x43 if ctrl && shift => Some("toggle_compact"),   // Ctrl+Shift+C
                 0xBC if ctrl => Some("settings"),                  // Ctrl+,
                 0x31 if ctrl => Some("tab_1"),
                 0x32 if ctrl => Some("tab_2"),
@@ -2025,6 +2026,13 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(url) = text.strip_prefix("__ZYNKN_GLANCE__:") {
+                let clean = url.trim().to_string();
+                if clean.starts_with("http://") || clean.starts_with("https://") {
+                    let _ = self.event_tx.send(EngineEvent::GlanceRequested { url: clean });
+                }
+                return 1;
+            }
             if let Some(payload) = text.strip_prefix("__ZYNKN_MEDIA__:") {
                 let parts: Vec<&str> = payload.split('|').collect();
                 if parts.len() == 6 {
@@ -2054,6 +2062,22 @@ wrap_display_handler! {
         }
     }
 }
+
+const GLANCE_WATCHER_JS: &str = r#"
+(function() {
+  if (window.__zynknGlanceHooked) return;
+  window.__zynknGlanceHooked = true;
+  window.addEventListener('click', function(e) {
+    if (!e.altKey || e.button !== 0 || e.ctrlKey || e.metaKey) return;
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && /^https?:\/\//i.test(a.href)) {
+      e.preventDefault();
+      e.stopPropagation();
+      console.debug('__ZYNKN_GLANCE__:' + a.href);
+    }
+  }, true);
+})();
+"#;
 
 const AUDIO_WATCHER_JS: &str = r#"
 (function() {
@@ -2203,7 +2227,9 @@ wrap_load_handler! {
                     }
                 }
             }
-            let init_js = format!("window.__zynknVol = {vol:.3};\n{AUDIO_WATCHER_JS}");
+            let init_js = format!(
+                "window.__zynknVol = {vol:.3};\n{AUDIO_WATCHER_JS}\n{GLANCE_WATCHER_JS}"
+            );
             frame.execute_java_script(Some(&CefString::from(init_js.as_str())), None, 0);
             if theme != PageThemeMode::Auto {
                 let tjs = page_theme_js(theme);
