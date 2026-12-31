@@ -40,6 +40,7 @@
 | :--- | :--- |
 | **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
 | **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
+| **Importador de navegadores** | Importa marcadores (con carpetas) e historial desde **Chrome, Comet, Edge, Brave, Opera y Firefox**, más `bookmarks.html` y CSV de contraseñas cifrado en `vault.dpapi` |
 | **Grupos cápsula & Auto-sleep** | Grupos colapsables con color por espacio, liberación real de pestañas inactivas e indicador de RAM |
 | **Pestañas adaptativas & Tear-off** | Arrastra pestañas para reordenar o sácalas fuera de la barra para abrir una ventana ZynkN independiente |
 | **Account Hub & Sync** | Inicia sesión o regístrate con tu cuenta de **ZynkN Cloud** (`n.zynkapp.es`) para sincronizar pestañas, espacios y marcadores |

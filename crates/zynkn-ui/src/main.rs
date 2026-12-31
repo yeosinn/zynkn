@@ -434,6 +434,11 @@ pub(crate) struct ZynknShell {
     pub(crate) vault_active_field: usize,
     pub(crate) vault_form_focus: FocusHandle,
     pub(crate) vault_status_msg: Option<(String, bool)>,
+    pub(crate) detected_browsers: Vec<zynkn_engine::importer::DetectedProfile>,
+    pub(crate) import_want_bookmarks: bool,
+    pub(crate) import_want_history: bool,
+    pub(crate) import_busy: bool,
+    pub(crate) import_status_msg: Option<(String, bool)>,
     pub(crate) update_status_msg: Option<(String, bool)>,
     pub(crate) available_update: Option<zynkn_engine::cloud::UpdateManifest>,
     pub(crate) update_downloading: bool,
@@ -770,6 +775,11 @@ impl ZynknShell {
             vault_active_field: 0,
             vault_form_focus: cx.focus_handle(),
             vault_status_msg: None,
+            detected_browsers: Vec::new(),
+            import_want_bookmarks: true,
+            import_want_history: true,
+            import_busy: false,
+            import_status_msg: None,
             update_status_msg: None,
             available_update: None,
             update_downloading: false,
@@ -1754,8 +1764,8 @@ impl ZynknShell {
             url: url.to_string(),
             title: title.to_string(),
         });
-        if self.history_items.len() > 200 {
-            let drop_n = self.history_items.len() - 200;
+        if self.history_items.len() > 1000 {
+            let drop_n = self.history_items.len() - 1000;
             self.history_items.drain(0..drop_n);
         }
     }
@@ -1763,7 +1773,315 @@ impl ZynknShell {
     pub(crate) fn open_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.close_all_popups_except(None);
         self.settings_page = Some(section);
+        if section == SettingsSection::Import && self.detected_browsers.is_empty() {
+            self.refresh_detected_browsers(cx);
+        }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_detected_browsers(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::importer::detect_browser_profiles() })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.detected_browsers = found;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn merge_imported_bookmarks(
+        &mut self,
+        items: Vec<zynkn_engine::importer::ImportedBookmark>,
+    ) -> (usize, usize) {
+        let mut existing_urls: HashSet<String> = self
+            .state
+            .bookmarks
+            .iter()
+            .map(|b| b.url.trim().to_lowercase())
+            .collect();
+        let mut folder_map: HashMap<String, BookmarkFolderId> = self
+            .state
+            .bookmark_folders
+            .iter()
+            .map(|f| (f.name.trim().to_lowercase(), f.id))
+            .collect();
+        let palette = [
+            GroupColor::Iris,
+            GroupColor::Cyan,
+            GroupColor::Emerald,
+            GroupColor::Amber,
+            GroupColor::Rose,
+        ];
+        let mut added_bm = 0usize;
+        let mut added_folders = 0usize;
+
+        for item in items {
+            let key = item.url.trim().to_lowercase();
+            if key.is_empty() || !existing_urls.insert(key) {
+                continue;
+            }
+            let folder_id = item.folder.as_deref().and_then(|raw_name| {
+                let clean = raw_name.trim();
+                if clean.is_empty() {
+                    return None;
+                }
+                let fkey = clean.to_lowercase();
+                if let Some(&fid) = folder_map.get(&fkey) {
+                    return Some(fid);
+                }
+                let color = palette[folder_map.len() % palette.len()];
+                let fid = self.state.create_bookmark_folder(clean, color);
+                folder_map.insert(fkey, fid);
+                added_folders += 1;
+                Some(fid)
+            });
+            let color = palette[added_bm % palette.len()];
+            self.state
+                .add_bookmark(folder_id, &item.title, &item.url, color);
+            added_bm += 1;
+        }
+        (added_bm, added_folders)
+    }
+
+    fn merge_imported_history(
+        &mut self,
+        items: Vec<zynkn_engine::importer::ImportedHistoryItem>,
+    ) -> usize {
+        let mut existing: HashSet<String> = self
+            .history_items
+            .iter()
+            .map(|h| h.url.trim().to_lowercase())
+            .collect();
+        let mut added = 0usize;
+        for item in items {
+            let key = item.url.trim().to_lowercase();
+            if key.is_empty() || !existing.insert(key) {
+                continue;
+            }
+            self.history_items.push(SavedHistoryItem {
+                url: item.url,
+                title: item.title,
+            });
+            added += 1;
+        }
+        if self.history_items.len() > 1000 {
+            let drop_n = self.history_items.len() - 1000;
+            self.history_items.drain(0..drop_n);
+        }
+        added
+    }
+
+    pub(crate) fn import_from_detected_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.import_busy {
+            return;
+        }
+        let Some(profile) = self.detected_browsers.get(idx).cloned() else {
+            return;
+        };
+        let want_bm = self.import_want_bookmarks;
+        let want_hist = self.import_want_history;
+        if !want_bm && !want_hist {
+            self.import_status_msg = Some((
+                "Activa al menos Marcadores o Historial antes de importar.".to_string(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
+        self.import_busy = true;
+        self.import_status_msg = Some((format!("Importando desde {}…", profile.display_name), true));
+        cx.notify();
+
+        let label = profile.display_name.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    zynkn_engine::importer::import_from_profile(&profile, want_bm, want_hist)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.import_busy = false;
+                match res {
+                    Ok(bundle) => {
+                        let (bm_n, dir_n) = s.merge_imported_bookmarks(bundle.bookmarks);
+                        let hist_n = s.merge_imported_history(bundle.history);
+                        s.session_dirty = true;
+                        s.force_save_session();
+                        s.import_status_msg = Some((
+                            format!(
+                                "{label}: +{bm_n} marcadores, +{dir_n} carpetas y +{hist_n} entradas de historial."
+                            ),
+                            true,
+                        ));
+                    }
+                    Err(err) => {
+                        s.import_status_msg = Some((format!("Error importando {label}: {err}"), false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn import_bookmarks_html_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.import_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let path = open_file_dialog_win(
+                            "Seleccionar archivo de marcadores (HTML)",
+                            "Marcadores HTML (*.html;*.htm)|*.html;*.htm|Todos (*.*)|*.*",
+                        )?;
+                        let raw = std::fs::read_to_string(&path)
+                            .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+                        Ok::<_, String>(zynkn_engine::importer::parse_bookmarks_html(&raw))
+                    })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.import_busy = false;
+                    match res {
+                        Ok(items) => {
+                            let (bm_n, dir_n) = s.merge_imported_bookmarks(items);
+                            s.session_dirty = true;
+                            s.force_save_session();
+                            s.import_status_msg = Some((
+                                format!("HTML importado: +{bm_n} marcadores y +{dir_n} carpetas."),
+                                true,
+                            ));
+                        }
+                        Err(msg) if msg == "CANCELLED" => {}
+                        Err(msg) => {
+                            s.import_status_msg = Some((msg, false));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = cx;
+        }
+    }
+
+    pub(crate) fn import_passwords_csv_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.import_busy {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.import_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let path = open_file_dialog_win(
+                            "Seleccionar contraseñas exportadas (CSV)",
+                            "CSV de contraseñas (*.csv)|*.csv|Todos (*.*)|*.*",
+                        )?;
+                        let raw = std::fs::read_to_string(&path)
+                            .map_err(|e| format!("No se pudo leer el CSV: {e}"))?;
+                        zynkn_engine::importer::parse_passwords_csv(&raw)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.import_busy = false;
+                    match res {
+                        Ok(rows) => {
+                            let mut existing: HashSet<(String, String, String)> = s
+                                .vault_entries
+                                .iter()
+                                .map(|e| {
+                                    (
+                                        e.site.to_lowercase(),
+                                        e.username.to_lowercase(),
+                                        e.password.clone(),
+                                    )
+                                })
+                                .collect();
+                            let mut next_id = s
+                                .vault_entries
+                                .iter()
+                                .map(|e| e.id)
+                                .max()
+                                .unwrap_or(0)
+                                + 1;
+                            let ts = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs().to_string())
+                                .unwrap_or_default();
+                            let mut added = 0usize;
+                            let mut skipped = 0usize;
+                            for r in rows {
+                                let key = (
+                                    r.site.to_lowercase(),
+                                    r.username.to_lowercase(),
+                                    r.password.clone(),
+                                );
+                                if !existing.insert(key) {
+                                    skipped += 1;
+                                    continue;
+                                }
+                                s.vault_entries.push(zynkn_engine::vault::VaultEntry {
+                                    id: next_id,
+                                    site: r.site,
+                                    username: r.username,
+                                    password: r.password,
+                                    notes: r.notes,
+                                    updated_at: ts.clone(),
+                                });
+                                next_id += 1;
+                                added += 1;
+                            }
+                            match zynkn_engine::vault::save_vault(
+                                &resolve_profile_dir(),
+                                &s.vault_entries,
+                            ) {
+                                Ok(()) => {
+                                    let msg = format!(
+                                        "Bóveda actualizada: +{added} contraseñas cifradas con DPAPI ({skipped} duplicadas omitidas)."
+                                    );
+                                    s.import_status_msg = Some((msg.clone(), true));
+                                    s.vault_status_msg = Some((msg, true));
+                                }
+                                Err(err) => {
+                                    let msg = format!("Error guardando vault.dpapi: {err}");
+                                    s.import_status_msg = Some((msg.clone(), false));
+                                    s.vault_status_msg = Some((msg, false));
+                                }
+                            }
+                        }
+                        Err(msg) if msg == "CANCELLED" => {}
+                        Err(msg) => {
+                            s.import_status_msg = Some((msg.clone(), false));
+                            s.vault_status_msg = Some((msg, false));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = cx;
+        }
     }
 
     pub(crate) fn check_sync_server_health(&mut self, cx: &mut Context<Self>) {
@@ -6771,6 +7089,28 @@ fn ensure_welcome_page(profile_dir: &PathBuf) -> (String, String) {
     let w_norm = welcome_path.to_string_lossy().replace('\\', "/");
     let o_norm = onboarding_path.to_string_lossy().replace('\\', "/");
     (format!("file:///{w_norm}"), format!("file:///{o_norm}"))
+}
+
+#[cfg(target_os = "windows")]
+fn open_file_dialog_win(title: &str, filter: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let t = title.replace('\'', "''");
+    let f = filter.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{t}'; $d.Filter = '{f}'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}"
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("No se pudo abrir el selector: {e}"))?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() {
+        Err("CANCELLED".to_string())
+    } else {
+        Ok(path)
+    }
 }
 
 pub(crate) fn error_log_path() -> PathBuf {

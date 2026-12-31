@@ -5,6 +5,7 @@ use zynkn_core::TabId;
 
 pub mod cloud;
 pub mod extensions;
+pub mod importer;
 pub mod metrics;
 pub mod shared;
 pub mod translate;

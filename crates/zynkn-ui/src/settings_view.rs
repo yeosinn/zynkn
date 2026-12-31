@@ -18,6 +18,7 @@ pub(crate) enum SettingsSection {
     Passwords,
     Extensions,
     Downloads,
+    Import,
     Sync,
     Updates,
 }
@@ -29,6 +30,7 @@ impl SettingsSection {
         Self::Appearance,
         Self::Privacy,
         Self::Passwords,
+        Self::Import,
         Self::Extensions,
         Self::Downloads,
         Self::Updates,
@@ -40,6 +42,7 @@ impl SettingsSection {
             Self::Appearance => "Apariencia",
             Self::Privacy => "Privacidad y Seguridad",
             Self::Passwords => "Contraseñas",
+            Self::Import => "Importar datos",
             Self::Extensions => "Extensiones",
             Self::Downloads => "Descargas",
             Self::Sync => "Account Hub",
@@ -53,6 +56,7 @@ impl SettingsSection {
             Self::Appearance => icons::SPARKLES,
             Self::Privacy => icons::SHIELD,
             Self::Passwords => icons::KEY,
+            Self::Import => icons::EXTERNAL_LINK,
             Self::Extensions => icons::PUZZLE,
             Self::Downloads => icons::DOWNLOAD,
             Self::Sync => icons::USER,
@@ -217,6 +221,7 @@ pub(crate) fn render_settings_page(
         SettingsSection::Appearance => render_appearance(shell, accent, cx).into_any_element(),
         SettingsSection::Privacy => render_privacy(shell, accent, cx).into_any_element(),
         SettingsSection::Passwords => render_passwords(shell, accent, cx).into_any_element(),
+        SettingsSection::Import => render_import(shell, accent, cx).into_any_element(),
         SettingsSection::Extensions => render_extensions(shell, accent, cx).into_any_element(),
         SettingsSection::Downloads => render_downloads(shell, accent, cx).into_any_element(),
         SettingsSection::Sync => render_sync(shell, accent, cx).into_any_element(),
@@ -1324,15 +1329,41 @@ fn render_passwords(
                         )
                         .child(
                             div()
-                                .id("vault-gen-pw")
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.vault_generate_password(cx);
-                                }))
-                                .h(px(26.0))
-                                .px(px(10.0))
-                                .rounded(px(7.0))
-                                .bg(rgb(BG_PILL))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("vault-import-csv")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.import_passwords_csv_dialog(cx);
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba((accent << 8) | 0x26))
+                                        .hover(|s| s.bg(rgba((accent << 8) | 0x42)))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child(icons::icon(icons::EXTERNAL_LINK, 12.0, accent))
+                                        .child("Importar CSV"),
+                                )
+                                .child(
+                                    div()
+                                        .id("vault-gen-pw")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.vault_generate_password(cx);
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(BG_PILL))
+                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
@@ -1341,6 +1372,7 @@ fn render_passwords(
                                 .cursor_pointer()
                                 .child(icons::icon(icons::SPARKLES, 12.0, accent))
                                 .child("Generar clave (20)"),
+                                ),
                         ),
                 )
                 .child(
@@ -2275,6 +2307,367 @@ fn render_updates(
                                 .child("Reportar fallo"),
                         ),
                 ),
+        )
+}
+
+fn render_import(
+    shell: &ZynknShell,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+) -> impl IntoElement {
+    let want_bm = shell.import_want_bookmarks;
+    let want_hist = shell.import_want_history;
+    let busy = shell.import_busy;
+    let status = shell.import_status_msg.clone();
+    let profiles = shell.detected_browsers.clone();
+
+    let toggle_chip = |id: &'static str,
+                       label: &'static str,
+                       active: bool,
+                       on_click: Box<dyn Fn(&mut ZynknShell, &mut Context<ZynknShell>)>| {
+        div()
+            .id(id)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                on_click(s, cx);
+            }))
+            .h(px(30.0))
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .bg(if active {
+                rgba((accent << 8) | 0x26)
+            } else {
+                rgb(BG_PILL)
+            })
+            .border_1()
+            .border_color(if active {
+                rgb(accent)
+            } else {
+                rgb(BORDER_SUBTLE)
+            })
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_xs()
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_MUTED }))
+            .cursor_pointer()
+            .when(active, |el| el.child(icons::icon(icons::CHECK, 12.0, accent)))
+            .child(label)
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .when_some(status, |el, (msg, ok)| {
+            let color = if ok { 0x34D399 } else { 0xF87171 };
+            el.child(
+                div()
+                    .w_full()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(rgba((color << 8) | 0x1A))
+                    .border_1()
+                    .border_color(rgba((color << 8) | 0x55))
+                    .text_xs()
+                    .text_color(rgb(TEXT_PRIMARY))
+                    .child(msg),
+            )
+        })
+        // Selection options + detected browsers
+        .child(
+            card()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child("Importar desde tus navegadores"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child("Lectura segura sin cerrar Chrome, Comet, Edge, Brave, Opera ni Firefox."),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("imp-rescan")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.refresh_detected_browsers(cx);
+                                }))
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(rgb(BG_PILL))
+                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::REFRESH, 12.5, TEXT_MUTED))
+                                .child("Volver a detectar"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(toggle_chip(
+                            "imp-opt-bm",
+                            "Marcadores y carpetas",
+                            want_bm,
+                            Box::new(|s, cx| {
+                                s.import_want_bookmarks = !s.import_want_bookmarks;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(toggle_chip(
+                            "imp-opt-hist",
+                            "Historial reciente (hasta 500)",
+                            want_hist,
+                            Box::new(|s, cx| {
+                                s.import_want_history = !s.import_want_history;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .when(profiles.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .p(px(12.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(0x101218))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("No se han detectado perfiles locales todavía. Pulsa «Volver a detectar» o importa desde un archivo."),
+                            )
+                        })
+                        .children(profiles.into_iter().enumerate().map(|(idx, prof)| {
+                            let tags = match (prof.has_bookmarks, prof.has_history) {
+                                (true, true) => "Marcadores · Historial",
+                                (true, false) => "Marcadores",
+                                (false, true) => "Historial",
+                                (false, false) => "Vacío",
+                            };
+                            div()
+                                .w_full()
+                                .p(px(11.0))
+                                .rounded(px(10.0))
+                                .bg(rgb(0x101218))
+                                .border_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child(prof.display_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_DIM))
+                                                .child(tags),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("imp-prof-{idx}")))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.import_from_detected_profile(idx, cx);
+                                        }))
+                                        .h(px(28.0))
+                                        .px(px(12.0))
+                                        .rounded(px(7.0))
+                                        .bg(if busy {
+                                            rgb(BG_PILL)
+                                        } else {
+                                            rgba((accent << 8) | 0x33)
+                                        })
+                                        .hover(|s| s.bg(rgba((accent << 8) | 0x55)))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child(if busy { "Importando…" } else { "Importar" }),
+                                )
+                        })),
+                ),
+        )
+        // Import from files (bookmarks.html + passwords CSV -> DPAPI vault)
+        .child(
+            card()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child("Importar desde archivo (marcadores HTML o contraseñas CSV)"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child("Compatible con exportaciones oficiales de Chrome, Comet, Firefox, Edge, Brave, Safari y Bitwarden."),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .id("imp-html-btn")
+                                .flex_1()
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.import_bookmarks_html_dialog(cx);
+                                }))
+                                .p(px(12.0))
+                                .rounded(px(10.0))
+                                .bg(rgb(0x101218))
+                                .border_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .hover(|s| s.bg(rgb(BG_PILL)))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::BOOKMARK, 18.0, accent))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child("Importar bookmarks.html"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_DIM))
+                                                .child("Conserva carpetas y omite duplicados"),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("imp-csv-btn")
+                                .flex_1()
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.import_passwords_csv_dialog(cx);
+                                }))
+                                .p(px(12.0))
+                                .rounded(px(10.0))
+                                .bg(rgb(0x101218))
+                                .border_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .hover(|s| s.bg(rgb(BG_PILL)))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::KEY, 18.0, 0x34D399))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child("Importar contraseñas CSV"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_DIM))
+                                                .child("Se cifran directo en vault.dpapi"),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+        // Security transparency note
+        .child(
+            card().child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(9.0))
+                    .child(icons::icon(icons::SHIELD, 16.0, 0x22D3EE))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("Sobre cookies, sesiones y contraseñas"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("Chrome, Comet y Edge protegen sus cookies y bases Login Data con App-Bound Encryption (v20), por lo que ZynkN nunca intenta leerlas ni saltarse esa protección. Para traer tus cuentas, exporta el CSV desde Ajustes → Contraseñas de tu navegador e impórtalo arriba: quedará cifrado localmente con Windows DPAPI. Puedes borrar el archivo CSV temporal después."),
+                            ),
+                    ),
+            ),
         )
 }
 
