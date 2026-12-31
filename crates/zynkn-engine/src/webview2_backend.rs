@@ -7,9 +7,9 @@
 
 use crate::extensions::{LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions};
 use crate::shared::{
-    PIP_JS, WV2_INIT_WATCHER_JS, build_theme_js, build_translate_start_js, default_downloads_dir,
-    extract_domain_raw, is_oauth_popup_url, is_tracker_url, sanitize_domain, should_upgrade_https,
-    unique_download_path,
+    COSMETIC_SHIELD_CSS, PIP_JS, WV2_INIT_WATCHER_JS, build_theme_js, build_translate_start_js,
+    default_downloads_dir, extract_domain_raw, is_oauth_popup_url, is_tracker_url, sanitize_domain,
+    should_upgrade_https, unique_download_path,
 };
 use crate::{ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, SurfaceBounds};
 use anyhow::{Context, Result};
@@ -1285,6 +1285,10 @@ fn wire_webview_events(
                     exec_js(&wv, &build_theme_js(theme));
                 }
                 if page_url.starts_with("http://") || page_url.starts_with("https://") {
+                    if s.shield_enabled.load(Ordering::Relaxed) {
+                        let css_json = serde_json::to_string(COSMETIC_SHIELD_CSS).unwrap_or_default();
+                        exec_js(&wv, &format!("(function(){{try{{if(!document.getElementById('__zk_shield_css')){{const s=document.createElement('style');s.id='__zk_shield_css';s.textContent={css_json};(document.head||document.documentElement).appendChild(s);}}}}catch(_){{}}}})();"));
+                    }
                     if let Some(script) = build_injection_script(&s.extensions, &s.disabled_extensions, &page_url) {
                         exec_js(&wv, &script);
                     }

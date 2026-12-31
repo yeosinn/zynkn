@@ -2763,9 +2763,8 @@ fn settings_toggle_row(
         )
 }
 
-/// Floating Downloads popup showing active & recent downloads with open/cancel controls.
-/// Floating Extensions popup (Chrome/Comet style) showing installed Manifest v2 extensions
-/// with live toggles and a 1-click button to open any extension's HTML/CSS/JS popup!
+/// Redesigned Extensions popup synced with all 6 live themes, unique colored SVG badges,
+/// site-scoped grouping ("Activas en este sitio" vs "Otras instaladas"), and 1-click Store link.
 pub struct ExtensionsPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
@@ -2786,12 +2785,201 @@ impl Render for ExtensionsPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let (exts, disabled, accent) = shell_entity.read_with(cx, |s, _| {
-            let (_, _, accent, _) = s.current_workspace();
-            (s.extensions.clone(), s.disabled_extensions.clone(), accent)
-        });
+        let (exts, disabled, accent, pal, active_url, theme_slug) =
+            shell_entity.read_with(cx, |s, _| {
+                let (_, _, accent, _) = s.current_workspace();
+                let url = s
+                    .state
+                    .active_tab()
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                let slug = match s.theme_preset {
+                    zynkn_core::ThemePreset::ObsidianOled => "oled",
+                    zynkn_core::ThemePreset::NordAurora => "nord",
+                    zynkn_core::ThemePreset::CatppuccinMocha => "catppuccin",
+                    zynkn_core::ThemePreset::SolarizedDaylight => "daylight",
+                    zynkn_core::ThemePreset::CyberViolet => "cyber",
+                    zynkn_core::ThemePreset::MidnightCosmic => "midnight",
+                };
+                (
+                    s.extensions.clone(),
+                    s.disabled_extensions.clone(),
+                    accent,
+                    s.theme_preset.palette(),
+                    url,
+                    slug,
+                )
+            });
+
+        let mut on_site = Vec::new();
+        let mut others = Vec::new();
+        for ext in exts {
+            let matches_here = !active_url.is_empty()
+                && ext
+                    .manifest
+                    .matches
+                    .iter()
+                    .any(|p| zynkn_engine::extensions::url_matches_pattern(&active_url, p));
+            if matches_here && (active_url.starts_with("http://") || active_url.starts_with("https://")) {
+                on_site.push(ext);
+            } else {
+                others.push(ext);
+            }
+        }
+        let total_exts = on_site.len() + others.len();
+        let bg_pop = if pal.is_light {
+            rgba((pal.bg_panel << 8) | 0xFC)
+        } else {
+            rgba((pal.bg_panel << 8) | 0xFA)
+        };
+        let sh_store = self.shell.clone();
         let sh_manage = self.shell.clone();
         let sh_close = self.shell.clone();
+
+        let render_row = |ext: zynkn_engine::extensions::LoadedExtension,
+                          is_here: bool,
+                          sh: WeakEntity<ZynknShell>| {
+            let eid = ext.manifest.id.clone();
+            let enabled = !disabled.contains(&eid);
+            let ext_color = icons::parse_hex_color(&ext.manifest.accent, accent);
+            let ico_svg = icons::ext_icon_data(&ext.manifest.icon);
+            let popup_url = ext.manifest.popup.as_ref().map(|rel| {
+                let norm = ext.dir.join(rel).to_string_lossy().replace('\\', "/");
+                format!(
+                    "file:///{norm}?theme={theme_slug}&accent=%23{:06x}",
+                    ext_color
+                )
+            });
+            let sh_tog = sh.clone();
+            let sh_open = sh.clone();
+            let eid_tog = eid.clone();
+            let name = ext.manifest.name.clone();
+            let name_open = name.clone();
+            let sub = if !ext.manifest.category.is_empty() {
+                ext.manifest.category.clone()
+            } else {
+                format!("v{}", ext.manifest.version)
+            };
+
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(7.0))
+                .rounded(px(10.0))
+                .bg(rgb(pal.bg_address_bar))
+                .border_1()
+                .border_color(rgb(pal.border_subtle))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(8.0))
+                        .bg(rgba((ext_color << 8) | if enabled { 0x2E } else { 0x16 }))
+                        .border_1()
+                        .border_color(rgba((ext_color << 8) | if enabled { 0x60 } else { 0x26 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icons::icon(ico_svg, 14.0, if enabled { ext_color } else { pal.text_dim })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if enabled {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_dim
+                                        }))
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .when(is_here && enabled, |d| {
+                                    d.child(
+                                        div()
+                                            .w(px(5.0))
+                                            .h(px(5.0))
+                                            .rounded_full()
+                                            .bg(rgb(0x34D399)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(pal.text_dim))
+                                .truncate()
+                                .child(sub),
+                        ),
+                )
+                .when(popup_url.is_some() && enabled, |el| {
+                    let pu = popup_url.unwrap_or_default();
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("ext-open-{eid}")))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_open.update(cx, |s, cx| {
+                                    s.extensions_popup_open = false;
+                                    s.open_extension_popup_panel(&name_open, &pu, cx);
+                                });
+                            })
+                            .h(px(23.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(rgba((ext_color << 8) | 0x26))
+                            .hover(|s| s.bg(rgba((ext_color << 8) | 0x46)))
+                            .border_1()
+                            .border_color(rgba((ext_color << 8) | 0x42))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(pal.text_primary))
+                            .cursor_pointer()
+                            .child("Abrir"),
+                    )
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("ext-tog-{eid}")))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let _ = sh_tog.update(cx, |s, cx| {
+                                s.toggle_extension(&eid_tog, cx);
+                            });
+                        })
+                        .w(px(30.0))
+                        .h(px(16.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(if enabled {
+                            rgb(ext_color)
+                        } else {
+                            rgb(pal.bg_pill_hover)
+                        })
+                        .p(px(2.0))
+                        .flex()
+                        .items_center()
+                        .when(enabled, |d| d.justify_end())
+                        .cursor_pointer()
+                        .child(div().w(px(12.0)).h(px(12.0)).rounded_full().bg(rgb(0xFFFFFF))),
+                )
+        };
 
         div()
             .size_full()
@@ -2799,17 +2987,19 @@ impl Render for ExtensionsPopup {
             .child(
                 div()
                     .size_full()
-                    .rounded(px(14.0))
-                    .bg(rgba(0x161820FC))
+                    .rounded(px(15.0))
+                    .bg(bg_pop)
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
-                    .p(px(10.0))
+                    .border_color(rgb(pal.border_strong))
+                    .p(px(11.0))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(9.0))
                     .overflow_hidden()
+                    // Header
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -2822,15 +3012,27 @@ impl Render for ExtensionsPopup {
                                     .child(
                                         div()
                                             .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(pal.text_primary))
+                                            .child("Extensiones"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded_full()
+                                            .bg(rgba((accent << 8) | 0x24))
+                                            .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child(format!("Extensiones ({})", exts.len())),
+                                            .text_color(rgb(accent))
+                                            .child(format!("{total_exts}")),
                                     ),
                             )
                             .child(popup_close_btn("ext-pop-close", sh_close, |s| {
                                 s.extensions_popup_open = false;
                             })),
                     )
+                    // Grouped scrollable list
                     .child(
                         div()
                             .id("ext-pop-list")
@@ -2839,144 +3041,106 @@ impl Render for ExtensionsPopup {
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .children(exts.into_iter().map(|ext| {
-                                let eid = ext.manifest.id.clone();
-                                let enabled = !disabled.contains(&eid);
-                                let has_popup = ext.manifest.popup.is_some();
-                                let popup_url = ext.manifest.popup.as_ref().map(|rel| {
-                                    let norm = ext.dir.join(rel).to_string_lossy().replace('\\', "/");
-                                    format!("file:///{norm}")
-                                });
-                                let sh_tog = self.shell.clone();
-                                let sh_open = self.shell.clone();
-                                let eid_tog = eid.clone();
-                                let name = ext.manifest.name.clone();
-                                let name_open = name.clone();
-                                div()
-                                    .w_full()
-                                    .p(px(8.0))
-                                    .rounded(px(9.0))
-                                    .bg(rgb(BG_PANEL))
-                                    .border_1()
-                                    .border_color(rgb(BORDER_SUBTLE))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(1.0))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(if enabled {
-                                                        TEXT_PRIMARY
-                                                    } else {
-                                                        TEXT_DIM
-                                                    }))
-                                                    .truncate()
-                                                    .child(name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_DIM))
-                                                    .truncate()
-                                                    .child(if ext.manifest.category.is_empty() {
-                                                        ext.manifest.version.clone()
-                                                    } else {
-                                                        ext.manifest.category.clone()
-                                                    }),
-                                            ),
-                                    )
-                                    .when(has_popup && enabled, |el| {
-                                        let pu = popup_url.unwrap_or_default();
-                                        el.child(
-                                            div()
-                                                .id(SharedString::from(format!("ext-open-{eid}")))
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    let _ = sh_open.update(cx, |s, cx| {
-                                                        s.extensions_popup_open = false;
-                                                        s.open_extension_popup_panel(
-                                                            &name_open,
-                                                            &pu,
-                                                            cx,
-                                                        );
-                                                    });
-                                                })
-                                                .h(px(22.0))
-                                                .px(px(8.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba((accent << 8) | 0x2E))
-                                                .hover(|s| s.bg(rgba((accent << 8) | 0x4E)))
-                                                .flex()
-                                                .items_center()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .cursor_pointer()
-                                                .child("Abrir"),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("ext-tog-{eid}")))
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                let _ = sh_tog.update(cx, |s, cx| {
-                                                    s.toggle_extension(&eid_tog, cx);
-                                                });
-                                            })
-                                            .w(px(30.0))
-                                            .h(px(16.0))
-                                            .flex_shrink_0()
-                                            .rounded_full()
-                                            .bg(if enabled {
-                                                rgb(accent)
-                                            } else {
-                                                rgb(BG_PILL)
-                                            })
-                                            .p(px(2.0))
-                                            .flex()
-                                            .items_center()
-                                            .when(enabled, |d| d.justify_end())
-                                            .cursor_pointer()
-                                            .child(
-                                                div()
-                                                    .w(px(12.0))
-                                                    .h(px(12.0))
-                                                    .rounded_full()
-                                                    .bg(rgb(0xFFFFFF)),
-                                            ),
-                                    )
-                            })),
+                            .when(!on_site.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px(px(3.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x34D399))
+                                        .child("Activas en este sitio"),
+                                )
+                                .children(
+                                    on_site
+                                        .into_iter()
+                                        .map(|e| render_row(e, true, self.shell.clone())),
+                                )
+                            })
+                            .when(!others.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px(px(3.0))
+                                        .pt(px(4.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(pal.text_dim))
+                                        .child(if total_exts == others.len() {
+                                            "Instaladas"
+                                        } else {
+                                            "Otras instaladas"
+                                        }),
+                                )
+                                .children(
+                                    others
+                                        .into_iter()
+                                        .map(|e| render_row(e, false, self.shell.clone())),
+                                )
+                            }),
                     )
+                    // Footer actions: Store + Manage
                     .child(
                         div()
-                            .id("ext-pop-manage")
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = sh_manage.update(cx, |s, cx| {
-                                    s.extensions_popup_open = false;
-                                    s.open_settings_section(
-                                        crate::settings_view::SettingsSection::Extensions,
-                                        cx,
-                                    );
-                                });
-                            })
-                            .h(px(28.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(BG_PILL))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex_shrink_0()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(rgb(pal.border_subtle))
                             .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .child("Gestionar extensiones y carpeta…"),
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("ext-pop-store")
+                                    .flex_1()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let _ = sh_store.update(cx, |s, cx| {
+                                            s.extensions_popup_open = false;
+                                            s.open_extensions_store(cx);
+                                        });
+                                    })
+                                    .h(px(30.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(accent))
+                                    .hover(|s| s.opacity(0.92))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if pal.is_light { 0xFFFFFF } else { 0x0B0C12 }))
+                                    .cursor_pointer()
+                                    .child(icons::icon(
+                                        icons::SPARKLES,
+                                        12.0,
+                                        if pal.is_light { 0xFFFFFF } else { 0x0B0C12 },
+                                    ))
+                                    .child("Tienda (20)"),
+                            )
+                            .child(
+                                div()
+                                    .id("ext-pop-manage")
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let _ = sh_manage.update(cx, |s, cx| {
+                                            s.extensions_popup_open = false;
+                                            s.ext_tab = 0;
+                                            s.open_settings_section(
+                                                crate::settings_view::SettingsSection::Extensions,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(pal.bg_pill))
+                                    .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_primary))
+                                    .cursor_pointer()
+                                    .child("Gestionar"),
+                            ),
                     ),
             )
             .into_any_element()

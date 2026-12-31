@@ -60,7 +60,39 @@ pub const USER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 pub const EYE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>"#;
 pub const EYE_OFF: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>"#;
 pub const ARROW_UP_CIRCLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg>"#;
+pub const UPLOAD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>"#;
 
 pub fn icon(data: &'static [u8], size_px: f32, color: u32) -> Svg {
     svg().data(data).size(px(size_px)).text_color(rgb(color))
+}
+
+/// Maps an extension manifest icon slug to a crisp vector SVG asset.
+pub fn ext_icon_data(slug: &str) -> &'static [u8] {
+    match slug {
+        "play" | "tv" | "pip" => PLAY,
+        "gauge" | "sliders" => SETTINGS,
+        "volume" => VOLUME_ON,
+        "camera" => IMAGE,
+        "note" | "book" => BOOKMARK,
+        "timer" => ROTATE_CCW,
+        "link" => LINK,
+        "search" => SEARCH,
+        "eye" => EYE,
+        "moon" => MOON,
+        "sun" | "type" => SPARKLES,
+        "shield" | "alert" => SHIELD,
+        "code" => CODE_DEVTOOLS,
+        "droplet" => STAR,
+        _ => PUZZLE,
+    }
+}
+
+/// Parses a `#RRGGBB` hex color string into `0xRRGGBB`.
+pub fn parse_hex_color(hex: &str, fallback: u32) -> u32 {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6 {
+        u32::from_str_radix(s, 16).unwrap_or(fallback)
+    } else {
+        fallback
+    }
 }

@@ -58,8 +58,27 @@ pub const TRACKER_DOMAINS: &[&str] = &[
     "webminepool.com",
     "ppoi.org",
     "authedmine.com",
+    // Extended EasyList-style ad networks & SSPs
+    "smartadserver.com",
+    "yieldmo.com",
+    "teads.tv",
+    "mgid.com",
+    "revcontent.com",
+    "bidswitch.net",
+    "33across.com",
+    "indexww.com",
+    "lijit.com",
+    "sharethrough.com",
+    "media.net",
+    "zedo.com",
+    "serving-sys.com",
+    "adroll.com",
     "malware-check.disconnect.me",
 ];
+
+/// Cosmetic ad-slot hiding injected natively when the ZynkN Shield is enabled.
+/// Replaces the legacy standalone `cosmetic-filter` extension so users keep a cleaner bar.
+pub const COSMETIC_SHIELD_CSS: &str = ".adsbygoogle,ins.adsbygoogle,[id^='google_ads_'],[id^='div-gpt-ad'],iframe[src*='doubleclick.net'],iframe[src*='googlesyndication.com'],.taboola-widget,.outbrain-widget,.mgid-box{display:none !important}";
 
 pub fn extract_domain_raw(url: &str) -> String {
     let rest = url

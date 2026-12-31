@@ -1367,35 +1367,120 @@ fn render_extensions(
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
     let ext_dir = shell.engine.extensions_dir();
+    let pal = shell.theme_preset.palette();
+    let theme_slug = shell.theme_slug();
+    let active_tab = shell.ext_tab;
+    let query = shell.ext_search.trim().to_lowercase();
+    let cur_cat = shell.ext_category.clone();
+    let catalog = zynkn_engine::extensions::catalog();
+    let installed_ids: std::collections::HashSet<String> = shell
+        .extensions
+        .iter()
+        .map(|e| e.manifest.id.clone())
+        .collect();
+    let ef = shell.ext_input_focus.clone();
+    let ef_url = shell.ext_input_focus.clone();
+
+    let tab_btn = |idx: u8, id: &'static str, label: String| {
+        let on = active_tab == idx;
+        div()
+            .id(id)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.ext_tab = idx;
+                cx.notify();
+            }))
+            .h(px(30.0))
+            .px(px(14.0))
+            .rounded(px(9.0))
+            .bg(if on {
+                rgb(accent)
+            } else {
+                rgb(pal.bg_pill)
+            })
+            .hover(|s| {
+                if on {
+                    s
+                } else {
+                    s.bg(rgb(pal.bg_pill_hover))
+                }
+            })
+            .flex()
+            .items_center()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(if on {
+                if pal.is_light { 0xFFFFFF } else { 0x0B0C12 }
+            } else {
+                pal.text_primary
+            }))
+            .cursor_pointer()
+            .child(label)
+    };
+
+    let filtered_installed: Vec<_> = shell
+        .extensions
+        .iter()
+        .filter(|e| {
+            let m = &e.manifest;
+            let cat_ok = cur_cat == "Todas" || m.category.eq_ignore_ascii_case(&cur_cat);
+            let q_ok = query.is_empty()
+                || m.name.to_lowercase().contains(&query)
+                || m.description.to_lowercase().contains(&query);
+            cat_ok && q_ok
+        })
+        .cloned()
+        .collect();
+
+    let filtered_catalog: Vec<_> = catalog
+        .into_iter()
+        .filter(|c| {
+            let m = &c.manifest;
+            let cat_ok = cur_cat == "Todas" || m.category.eq_ignore_ascii_case(&cur_cat);
+            let q_ok = query.is_empty()
+                || m.name.to_lowercase().contains(&query)
+                || m.description.to_lowercase().contains(&query);
+            cat_ok && q_ok
+        })
+        .collect();
+
     div()
         .flex()
         .flex_col()
         .gap(px(12.0))
+        // Top header bar: tabs + Open folder / Reload
         .child(
-            card()
+            div()
+                .w_full()
+                .rounded(px(13.0))
+                .bg(rgb(pal.bg_panel))
+                .border_1()
+                .border_color(rgb(pal.border_subtle))
+                .p(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
+                        .flex_wrap()
+                        .gap(px(8.0))
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child("Extensiones ZynkN (Manifest v1)"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
-                                        .child(format!("Carpeta: {}", ext_dir.display())),
-                                ),
+                                .gap(px(6.0))
+                                .child(tab_btn(
+                                    0,
+                                    "ext-tab-inst",
+                                    format!("Instaladas ({})", shell.extensions.len()),
+                                ))
+                                .child(tab_btn(1, "ext-tab-store", "Tienda (20)".to_string()))
+                                .child(tab_btn(
+                                    2,
+                                    "ext-tab-import",
+                                    "Importar .user.js".to_string(),
+                                )),
                         )
                         .child(
                             div()
@@ -1405,75 +1490,219 @@ fn render_extensions(
                                     div()
                                         .id("sext-open-dir")
                                         .on_click(cx.listener(|s, _, _, _| {
-                                            open_path_in_shell(&s.engine.extensions_dir().to_string_lossy());
+                                            open_path_in_shell(
+                                                &s.engine.extensions_dir().to_string_lossy(),
+                                            );
                                         }))
                                         .h(px(28.0))
                                         .px(px(10.0))
-                                        .rounded(px(7.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .rounded(px(8.0))
+                                        .bg(rgb(pal.bg_pill))
+                                        .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
                                         .flex()
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(pal.text_primary))
                                         .cursor_pointer()
-                                        .child(icons::icon(icons::FOLDER_OPEN, 12.5, TEXT_MUTED))
-                                        .child("Abrir carpeta"),
+                                        .child(icons::icon(icons::FOLDER_OPEN, 12.5, pal.text_muted))
+                                        .child("Carpeta"),
                                 )
                                 .child(
                                     div()
                                         .id("sext-reload")
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             s.extensions = s.engine.reload_extensions();
+                                            s.ext_status_msg =
+                                                Some(("Extensiones recargadas.".to_string(), true));
                                             cx.notify();
                                         }))
                                         .h(px(28.0))
                                         .px(px(10.0))
-                                        .rounded(px(7.0))
-                                        .bg(rgba((accent << 8) | 0x30))
-                                        .hover(|s| s.bg(rgba((accent << 8) | 0x50)))
+                                        .rounded(px(8.0))
+                                        .bg(rgba((accent << 8) | 0x26))
+                                        .hover(|s| s.bg(rgba((accent << 8) | 0x42)))
                                         .flex()
                                         .items_center()
                                         .gap(px(5.0))
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(pal.text_primary))
                                         .cursor_pointer()
                                         .child(icons::icon(icons::REFRESH, 12.5, accent))
                                         .child("Recargar"),
                                 ),
                         ),
-                ),
+                )
+                // Search + category chips (visible on Installed & Store tabs)
+                .when(active_tab != 2, |el| {
+                    let sv = shell.ext_search.clone();
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("sext-search")
+                                    .track_focus(&ef)
+                                    .on_key_down(cx.listener(ZynknShell::handle_ext_input_key))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |s, _, window, cx| {
+                                            s.ext_active_field = 0;
+                                            if let Some(a) = s.state.active_tab {
+                                                s.engine.set_browser_focus(a, false);
+                                            }
+                                            window.focus(&ef, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .h(px(32.0))
+                                    .px(px(10.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(pal.bg_address_bar))
+                                    .border_1()
+                                    .border_color(rgb(if shell.ext_active_field == 0 {
+                                        accent
+                                    } else {
+                                        pal.border_subtle
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .text_xs()
+                                    .text_color(rgb(if sv.is_empty() {
+                                        pal.text_dim
+                                    } else {
+                                        pal.text_primary
+                                    }))
+                                    .child(icons::icon(icons::SEARCH, 13.0, pal.text_dim))
+                                    .child(if sv.is_empty() {
+                                        "Buscar extensión por nombre o función…".to_string()
+                                    } else {
+                                        sv
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(zynkn_engine::extensions::CATEGORIES.iter().map(
+                                        |cat| {
+                                            let c_str = cat.to_string();
+                                            let active = cur_cat == *cat;
+                                            div()
+                                                .id(SharedString::from(format!("ext-cat-{cat}")))
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    s.ext_category = c_str.clone();
+                                                    cx.notify();
+                                                }))
+                                                .h(px(24.0))
+                                                .px(px(10.0))
+                                                .rounded_full()
+                                                .bg(if active {
+                                                    rgba((accent << 8) | 0x30)
+                                                } else {
+                                                    rgb(pal.bg_pill)
+                                                })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    rgb(accent)
+                                                } else {
+                                                    rgb(pal.border_subtle)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .text_xs()
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(rgb(if active {
+                                                    pal.text_primary
+                                                } else {
+                                                    pal.text_muted
+                                                }))
+                                                .cursor_pointer()
+                                                .child(*cat)
+                                        },
+                                    )),
+                            ),
+                    )
+                }),
         )
-        .children(shell.extensions.iter().map(|ext| {
-            let ext_id = ext.manifest.id.clone();
-            let enabled = !shell.disabled_extensions.contains(&ext_id);
-            let m = &ext.manifest;
-            card().child(
+        // Optional toast banner
+        .when_some(shell.ext_status_msg.clone(), |el, (msg, ok)| {
+            let col = if ok { 0x34D399 } else { 0xF87171 };
+            el.child(
                 div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(rgba((col << 8) | 0x20))
+                    .border_1()
+                    .border_color(rgba((col << 8) | 0x55))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(col))
+                    .child(msg),
+            )
+        })
+        // TAB 0: INSTALLED
+        .when(active_tab == 0, |el| {
+            el.children(filtered_installed.into_iter().map(|ext| {
+                let m = ext.manifest.clone();
+                let ext_id = m.id.clone();
+                let ext_id_del = m.id.clone();
+                let enabled = !shell.disabled_extensions.contains(&ext_id);
+                let ext_color = icons::parse_hex_color(&m.accent, accent);
+                let ico_svg = icons::ext_icon_data(&m.icon);
+                let popup_url = m.popup.as_ref().map(|rel| {
+                    let norm = ext.dir.join(rel).to_string_lossy().replace('\\', "/");
+                    format!("file:///{norm}?theme={theme_slug}&accent=%23{:06x}", ext_color)
+                });
+                let name_open = m.name.clone();
+                let scope = m.matches.first().cloned().unwrap_or_else(|| "<all_urls>".into());
+                div()
+                    .w_full()
+                    .rounded(px(13.0))
+                    .bg(rgb(pal.bg_panel))
+                    .border_1()
+                    .border_color(rgb(pal.border_subtle))
+                    .p(px(12.0))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(11.0))
                             .child(
                                 div()
-                                    .w(px(34.0))
-                                    .h(px(34.0))
-                                    .rounded(px(9.0))
-                                    .bg(rgba((accent << 8) | 0x26))
+                                    .w(px(38.0))
+                                    .h(px(38.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(10.0))
+                                    .bg(rgba((ext_color << 8) | 0x26))
+                                    .border_1()
+                                    .border_color(rgba((ext_color << 8) | 0x55))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icons::icon(icons::PUZZLE, 16.0, accent)),
+                                    .child(icons::icon(ico_svg, 17.0, ext_color)),
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
@@ -1481,68 +1710,397 @@ fn render_extensions(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(7.0))
+                                            .flex_wrap()
+                                            .gap(px(6.0))
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(pal.text_primary))
                                                     .child(m.name.clone()),
                                             )
+                                            .when(m.verified, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .py(px(1.0))
+                                                        .rounded_full()
+                                                        .bg(rgba(0x34D39924))
+                                                        .text_xs()
+                                                        .text_color(rgb(0x34D399))
+                                                        .child("Verificada"),
+                                                )
+                                            })
+                                            .when(m.is_userscript, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .py(px(1.0))
+                                                        .rounded_full()
+                                                        .bg(rgba(0x22D3EE24))
+                                                        .text_xs()
+                                                        .text_color(rgb(0x22D3EE))
+                                                        .child("Userscript"),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(rgb(TEXT_DIM))
-                                                    .child(format!("v{} · {}", m.version, m.author)),
+                                                    .text_color(rgb(pal.text_dim))
+                                                    .child(format!("v{} · {}", m.version, scope)),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(pal.text_muted))
                                             .child(m.description.clone()),
                                     ),
                             ),
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("sext-t-{}", m.id)))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if s.disabled_extensions.contains(&ext_id) {
-                                    s.disabled_extensions.remove(&ext_id);
-                                } else {
-                                    s.disabled_extensions.insert(ext_id.clone());
-                                }
-                                s.engine
-                                    .set_disabled_extensions(s.disabled_extensions.clone());
-                                cx.notify();
-                            }))
-                            .w(px(34.0))
-                            .h(px(18.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(if enabled {
-                                rgb(accent)
-                            } else {
-                                rgb(BG_PILL_HOVER)
-                            })
-                            .p(px(2.0))
                             .flex()
                             .items_center()
-                            .when(enabled, |el| el.justify_end())
-                            .cursor_pointer()
-                            .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(0xFFFFFF))),
+                            .gap(px(7.0))
+                            .when(popup_url.is_some() && enabled, |d| {
+                                let pu = popup_url.unwrap_or_default();
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("sext-open-{}", m.id)))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.open_extension_popup_panel(&name_open, &pu, cx);
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(9.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba((ext_color << 8) | 0x26))
+                                        .hover(|s| s.bg(rgba((ext_color << 8) | 0x46)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(pal.text_primary))
+                                        .cursor_pointer()
+                                        .child("Abrir popup"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sext-del-{}", m.id)))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.uninstall_ext(&ext_id_del, cx);
+                                    }))
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(pal.bg_pill))
+                                    .hover(|s| s.bg(rgba(0xEF444430)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::TRASH, 12.5, pal.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sext-t-{}", m.id)))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.toggle_extension(&ext_id, cx);
+                                    }))
+                                    .w(px(34.0))
+                                    .h(px(18.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(if enabled {
+                                        rgb(ext_color)
+                                    } else {
+                                        rgb(pal.bg_pill_hover)
+                                    })
+                                    .p(px(2.0))
+                                    .flex()
+                                    .items_center()
+                                    .when(enabled, |d| d.justify_end())
+                                    .cursor_pointer()
+                                    .child(
+                                        div()
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .rounded_full()
+                                            .bg(rgb(0xFFFFFF)),
+                                    ),
+                            ),
+                    )
+            }))
+        })
+        // TAB 1: STORE (20 Extensions!)
+        .when(active_tab == 1, |el| {
+            el.child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(10.0))
+                    .children(filtered_catalog.into_iter().map(|item| {
+                        let m = item.manifest;
+                        let eid = m.id.clone();
+                        let eid_del = m.id.clone();
+                        let is_installed = installed_ids.contains(&eid);
+                        let ext_color = icons::parse_hex_color(&m.accent, accent);
+                        let ico_svg = icons::ext_icon_data(&m.icon);
+                        div()
+                            .rounded(px(13.0))
+                            .bg(rgb(pal.bg_panel))
+                            .border_1()
+                            .border_color(if is_installed {
+                                rgba((ext_color << 8) | 0x55)
+                            } else {
+                                rgb(pal.border_subtle)
+                            })
+                            .p(px(13.0))
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .h(px(36.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(10.0))
+                                            .bg(rgba((ext_color << 8) | 0x26))
+                                            .border_1()
+                                            .border_color(rgba((ext_color << 8) | 0x52))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icons::icon(ico_svg, 16.0, ext_color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(pal.text_primary))
+                                                    .truncate()
+                                                    .child(m.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(pal.text_dim))
+                                                    .child(format!(
+                                                        "{} · v{} · Verificada",
+                                                        m.category, m.version
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .pt(px(2.0))
+                                                    .text_xs()
+                                                    .text_color(rgb(pal.text_muted))
+                                                    .child(m.description),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(pal.text_dim))
+                                            .child(if m.popup.is_some() {
+                                                "Incluye popup"
+                                            } else {
+                                                "Inyección ligera"
+                                            }),
+                                    )
+                                    .child(if is_installed {
+                                        div()
+                                            .id(SharedString::from(format!("store-un-{eid_del}")))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.uninstall_ext(&eid_del, cx);
+                                            }))
+                                            .h(px(26.0))
+                                            .px(px(11.0))
+                                            .rounded(px(7.0))
+                                            .bg(rgba(0x34D39924))
+                                            .hover(|s| s.bg(rgba(0xEF444432)))
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x34D399))
+                                            .cursor_pointer()
+                                            .child("Instalada ✓")
+                                    } else {
+                                        div()
+                                            .id(SharedString::from(format!("store-in-{eid}")))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.install_store_extension(&eid, cx);
+                                            }))
+                                            .h(px(26.0))
+                                            .px(px(12.0))
+                                            .rounded(px(7.0))
+                                            .bg(rgb(ext_color))
+                                            .hover(|s| s.opacity(0.9))
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x0B0C12))
+                                            .cursor_pointer()
+                                            .child("Instalar")
+                                    }),
+                            )
+                    })),
+            )
+        })
+        // TAB 2: IMPORT USERSCRIPTS (.user.js / .user.css)
+        .when(active_tab == 2, |el| {
+            let uv = shell.ext_import_url.clone();
+            el.child(
+                div()
+                    .w_full()
+                    .rounded(px(13.0))
+                    .bg(rgb(pal.bg_panel))
+                    .border_1()
+                    .border_color(rgb(pal.border_subtle))
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(pal.text_primary))
+                                    .child("Importar Userscripts (.user.js / .user.css)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_muted))
+                                    .child("Compatible con scripts de comunidad (GreasyFork / Stylus) con shim integrado GM_addStyle, GM_getValue y GM_setValue."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("ext-import-url")
+                                    .flex_1()
+                                    .track_focus(&ef_url)
+                                    .on_key_down(cx.listener(ZynknShell::handle_ext_input_key))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |s, _, window, cx| {
+                                            s.ext_active_field = 1;
+                                            if let Some(a) = s.state.active_tab {
+                                                s.engine.set_browser_focus(a, false);
+                                            }
+                                            window.focus(&ef_url, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .h(px(34.0))
+                                    .px(px(11.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(pal.bg_address_bar))
+                                    .border_1()
+                                    .border_color(rgb(if shell.ext_active_field == 1 {
+                                        accent
+                                    } else {
+                                        pal.border_subtle
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(rgb(if uv.is_empty() {
+                                        pal.text_dim
+                                    } else {
+                                        pal.text_primary
+                                    }))
+                                    .child(if uv.is_empty() {
+                                        "https://…/script.user.js  o  .user.css".to_string()
+                                    } else {
+                                        uv
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("ext-import-url-btn")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.import_userscript_url(cx);
+                                    }))
+                                    .h(px(34.0))
+                                    .px(px(14.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(accent))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if pal.is_light { 0xFFFFFF } else { 0x0B0C12 }))
+                                    .cursor_pointer()
+                                    .child("Instalar URL"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("ext-import-file")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.import_userscript_file_dialog(cx);
+                                    }))
+                                    .h(px(32.0))
+                                    .px(px(14.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(pal.bg_pill))
+                                    .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(pal.text_primary))
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::UPLOAD, 13.0, pal.text_muted))
+                                    .child("Elegir archivo local (.user.js / .user.css)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(pal.text_dim))
+                                    .child(format!("Carpeta: {}", ext_dir.display())),
+                            ),
                     ),
             )
-        }))
-        .child(
-            card().child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(TEXT_DIM))
-                    .child("Para crear o colaborar con una extensión: añade una carpeta con manifest.json (id, name, version, author, description, matches, css, js) en la carpeta de extensiones y pulsa Recargar. Las extensiones se ejecutan solo en orígenes http(s) coincidentes, nunca en file:// ni ajustes."),
-            ),
-        )
+        })
 }
 
 fn render_downloads(

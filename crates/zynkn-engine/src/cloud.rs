@@ -81,6 +81,20 @@ fn clean_base(base_url: &str) -> String {
 }
 
 /// Checks `GET <base_url>/health` on a ZynkN Sync server.
+/// Fetches a UTF-8 text resource (e.g. a `.user.js` or `.user.css` userscript) over HTTP(S)
+/// via WinHTTP with a strict 1 MB cap so browser CORS never blocks importing community scripts.
+pub fn fetch_url_text(url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        anyhow::bail!("Solo se permiten URLs http:// o https://");
+    }
+    let bytes = http_request("GET", trimmed, None, None)?;
+    if bytes.len() > 1_048_576 {
+        anyhow::bail!("El archivo supera el límite seguro de 1 MB");
+    }
+    String::from_utf8(bytes).context("El archivo no es texto UTF-8 válido")
+}
+
 pub fn check_server_health(base_url: &str) -> Result<ServerHealth> {
     let target = format!("{}/health", clean_base(base_url));
     let body = http_request("GET", &target, None, None)?;

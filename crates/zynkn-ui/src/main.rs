@@ -453,6 +453,13 @@ pub(crate) struct ZynknShell {
     pub(crate) downloads_dir: String,
     pub(crate) extensions: Vec<LoadedExtension>,
     pub(crate) disabled_extensions: HashSet<String>,
+    pub(crate) ext_tab: u8,
+    pub(crate) ext_search: String,
+    pub(crate) ext_category: String,
+    pub(crate) ext_import_url: String,
+    pub(crate) ext_input_focus: FocusHandle,
+    pub(crate) ext_active_field: usize,
+    pub(crate) ext_status_msg: Option<(String, bool)>,
     pub(crate) shield_enabled: bool,
     pub(crate) https_only_enabled: bool,
     pub(crate) blocked_requests: u64,
@@ -878,6 +885,13 @@ impl ZynknShell {
             downloads_dir,
             extensions,
             disabled_extensions,
+            ext_tab: 0,
+            ext_search: String::new(),
+            ext_category: "Todas".to_string(),
+            ext_import_url: String::new(),
+            ext_input_focus: cx.focus_handle(),
+            ext_active_field: 0,
+            ext_status_msg: None,
             shield_enabled,
             https_only_enabled,
             blocked_requests: 0,
@@ -2046,6 +2060,185 @@ impl ZynknShell {
         cx.notify();
     }
 
+    pub(crate) fn theme_slug(&self) -> &'static str {
+        match self.theme_preset {
+            ThemePreset::ObsidianOled => "oled",
+            ThemePreset::NordAurora => "nord",
+            ThemePreset::CatppuccinMocha => "catppuccin",
+            ThemePreset::SolarizedDaylight => "daylight",
+            ThemePreset::CyberViolet => "cyber",
+            ThemePreset::MidnightCosmic => "midnight",
+        }
+    }
+
+    pub(crate) fn open_extensions_store(&mut self, cx: &mut Context<Self>) {
+        self.ext_tab = 1;
+        self.ext_status_msg = None;
+        self.open_settings_section(SettingsSection::Extensions, cx);
+    }
+
+    pub(crate) fn install_store_extension(&mut self, id: &str, cx: &mut Context<Self>) {
+        let dir = self.engine.extensions_dir();
+        match zynkn_engine::extensions::install_catalog_extension(&dir, id) {
+            Ok(m) => {
+                self.disabled_extensions.remove(&m.id);
+                self.engine
+                    .set_disabled_extensions(self.disabled_extensions.clone());
+                self.extensions = self.engine.reload_extensions();
+                self.ext_status_msg = Some((format!("Instalada: {}", m.name), true));
+                self.session_dirty = true;
+            }
+            Err(e) => {
+                self.ext_status_msg = Some((e, false));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn uninstall_ext(&mut self, id: &str, cx: &mut Context<Self>) {
+        let dir = self.engine.extensions_dir();
+        match zynkn_engine::extensions::uninstall_extension(&dir, id) {
+            Ok(()) => {
+                self.disabled_extensions.remove(id);
+                self.engine
+                    .set_disabled_extensions(self.disabled_extensions.clone());
+                self.extensions = self.engine.reload_extensions();
+                self.ext_status_msg = Some(("Extensión eliminada.".to_string(), true));
+                self.session_dirty = true;
+            }
+            Err(e) => {
+                self.ext_status_msg = Some((e, false));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn handle_ext_input_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if key == "enter" {
+            if self.ext_active_field == 1 && !self.ext_import_url.trim().is_empty() {
+                self.import_userscript_url(cx);
+            }
+            return;
+        }
+        let target = if self.ext_active_field == 1 {
+            &mut self.ext_import_url
+        } else {
+            &mut self.ext_search
+        };
+        if key == "backspace" {
+            target.pop();
+        } else if let Some(ch) = &event.keystroke.key_char {
+            if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                target.push_str(ch);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn import_userscript_url(&mut self, cx: &mut Context<Self>) {
+        let url = self.ext_import_url.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        let dir = self.engine.extensions_dir();
+        self.ext_status_msg = Some(("Descargando script…".to_string(), true));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let body = zynkn_engine::cloud::fetch_url_text(&url)
+                        .map_err(|e| e.to_string())?;
+                    let hint = url.rsplit('/').next().unwrap_or("script.user.js");
+                    if url.to_ascii_lowercase().ends_with(".css") {
+                        zynkn_engine::extensions::install_usercss(&dir, hint, &body)
+                    } else {
+                        zynkn_engine::extensions::install_userscript(&dir, hint, &body)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(m) => {
+                        s.extensions = s.engine.reload_extensions();
+                        s.ext_import_url.clear();
+                        s.ext_status_msg =
+                            Some((format!("Userscript instalado: {}", m.name), true));
+                        s.ext_tab = 0;
+                        s.session_dirty = true;
+                    }
+                    Err(e) => {
+                        s.ext_status_msg = Some((e, false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn import_userscript_file_dialog(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let dir = self.engine.extensions_dir();
+            cx.spawn(async move |this, cx| {
+                let picked = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Userscripts y estilos (*.user.js;*.js;*.user.css;*.css)|*.user.js;*.js;*.user.css;*.css'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
+                        std::process::Command::new("powershell")
+                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script])
+                            .output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .await;
+                let Some(file_path) = picked else {
+                    return;
+                };
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let body = std::fs::read_to_string(&file_path).map_err(|e| e.to_string())?;
+                        let hint = std::path::Path::new(&file_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("script.user.js");
+                        if file_path.to_ascii_lowercase().ends_with(".css") {
+                            zynkn_engine::extensions::install_usercss(&dir, hint, &body)
+                        } else {
+                            zynkn_engine::extensions::install_userscript(&dir, hint, &body)
+                        }
+                    })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    match res {
+                        Ok(m) => {
+                            s.extensions = s.engine.reload_extensions();
+                            s.ext_status_msg = Some((format!("Importado: {}", m.name), true));
+                            s.ext_tab = 0;
+                            s.session_dirty = true;
+                        }
+                        Err(e) => s.ext_status_msg = Some((e, false)),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = cx;
+        }
+    }
+
     pub(crate) fn open_extension_popup_panel(
         &mut self,
         title: &str,
@@ -2053,8 +2246,14 @@ impl ZynknShell {
         cx: &mut Context<Self>,
     ) {
         self.close_side_panel(cx);
+        let themed_url = if popup_url.contains("theme=") {
+            popup_url.to_string()
+        } else {
+            let sep = if popup_url.contains('?') { '&' } else { '?' };
+            format!("{popup_url}{sep}theme={}", self.theme_slug())
+        };
         let ws = self.state.active_workspace;
-        let tid = self.state.create_tab(ws, None, title, popup_url);
+        let tid = self.state.create_tab(ws, None, title, &themed_url);
         self.side_panel_tabs.insert(tid);
         self.side_panel_tab = Some(tid);
         self.glance_active = false;
@@ -5215,7 +5414,12 @@ impl ZynknShell {
             return;
         }
         if lower == "zynkn://extensiones" || lower == "zynkn://extensions" {
+            self.ext_tab = 0;
             self.open_settings_section(SettingsSection::Extensions, cx);
+            return;
+        }
+        if lower == "zynkn://tienda" || lower == "zynkn://store" {
+            self.open_extensions_store(cx);
             return;
         }
         let resolved = if lower == "zynkn://inicio" || lower == "zynkn://home" {

@@ -41,7 +41,7 @@
 | **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
 | **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
 | **Ventanas completas (`Ctrl+N` / Tear-off)** | Arrastra cualquier pestaña fuera o pulsa `Ctrl+N` para abrir una **ventana ZynkN completa** compartiendo cookies y logins |
-| **Extensiones Manifest v2 con UI** | **11 extensiones incluidas** con botón **Puzzle** junto a la estrella y popups HTML/CSS/JS interactivos (*YouTube Zen*, *Velocidad de Vídeo*, *Audio Booster 200%*, *Twitch Theater+*, *Modo Lectura*, *Pomodoro*, *Notas*, *Brillo*, *OLED*, *Filtro Cosmético* y *Modo Lectura Sutil*) |
+| **Tienda de Extensiones + `.user.js`** | **20 extensiones en 5 categorías** (`5` preinstaladas + `15` en 1 clic desde `zynkn://tienda`), popups renovados adaptados a los 6 temas, botón **Puzzle** con iconos únicos, limpieza de inútiles y soporte **Userscripts (`.user.js` / `.user.css`)** |
 | **6 Paquetes de tema + Zoom + Dock** | *Midnight Cosmic*, *Obsidian OLED*, *Nord Aurora*, *Catppuccin Mocha*, *Daylight (Claro)* y *Cyber Violet*, lupa de zoom (`Ctrl++`/`-`/`0`), dock lateral con gestor propio y cierre real para ahorrar RAM |
 | **Privacidad y Red** | Escudo anti-rastreadores, **bloqueo de cookies de terceros**, **Forzar HTTPS**, **DNS sobre HTTPS (DoH)**, **Proxy SOCKS5/HTTP** y detector de **Cloudflare WARP** |
 | **Organizador de pestañas** | Agrupar por dominio automáticamente, cerrar duplicadas, dormir inactivas y soltar pestañas sobre carpetas vacías o colapsadas |
@@ -55,9 +55,8 @@
 | **Buscador elegible** | Elige entre **DuckDuckGo**, **Google**, **Brave**, **Bing**, **Startpage** o **Perplexity** desde Ajustes |
 | **Traductor *in-place*** | Traducción directa vía WinHTTP sin bloqueos CSP/CORS, progreso en vivo y auto-traducción por dominio |
 | **Tema web Auto / Oscuro / Claro** | Inyección inteligente por pestaña con protección contra doble inversión en imágenes y vídeo |
-| **Escudo de privacidad** | Bloqueo de rastreadores conocidos (contadores lock-free) + modo **Forzar HTTPS** |
+| **Escudo de privacidad y cosmético** | Bloqueo de rastreadores conocidos (contadores lock-free), reglas cosméticas nativas anti-anuncios/cookies y modo **Forzar HTTPS** |
 | **Dock lateral auto-ocultable** | Acceso rápido flotante a Instagram, WhatsApp, Twitch y tus sitios fijados como panel superpuesto |
-| **Extensiones Manifest v1** | Sistema local seguro con 3 extensiones incluidas y recarga instantánea desde Ajustes |
 | **Actualización desde la app** | Descarga verificada por **SHA-256** directamente desde **Ajustes → Actualizaciones** |
 
 ## Seguridad y contraseñas
@@ -110,9 +109,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 check -p zynkn-engine
 powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend webview2
 ```
 
-## Extensiones (Manifest v1)
+## Extensiones y Userscripts
 
-- `11` extensiones en `.zynkn-profile/extensions/` con soporte Manifest v2 (`"popup": "popup.html"` + puente seguro hacia la pestaña activa):
+- **20 extensiones verificadas** en 5 categorías (**`5` preinstaladas** + **`15` en 1 clic** desde **Ajustes → Extensiones → Tienda** o `zynkn://tienda`).
+- **Popups adaptados a los 6 temas** (incluido *Daylight*) con sistema de diseño compartido (`_shared/popup.css` + `_shared/popup.js`).
+- **Userscripts (`.user.js` / `.user.css`)**: importa scripts por URL o archivo local con shim `GM_addStyle`, `GM_getValue`, `GM_setValue` y `GM_deleteValue`.
 
 ```json
 {
@@ -120,10 +121,11 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend 
   "name": "Mi Extensión",
   "version": "1.0.0",
   "author": "TuNombre",
-  "description": "Personaliza CSS o JS en sitios coincidentes.",
+  "description": "Personaliza CSS, JS o un popup interactivo.",
   "matches": ["*://*.youtube.com/*"],
   "css": ["style.css"],
-  "js": ["content.js"]
+  "js": ["content.js"],
+  "popup": "popup.html"
 }
 ```
 
