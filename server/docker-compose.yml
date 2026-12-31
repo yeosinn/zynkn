@@ -66,6 +66,7 @@ services:
     volumes:
       - ./Caddyfile.web:/etc/caddy/Caddyfile:ro
       - ../website:/srv/www:ro
+      - ./downloads:/srv/downloads:ro
     networks:
       - internal
 
