@@ -2808,7 +2808,7 @@ impl Render for ExtensionsPopup {
                     s.extensions.clone(),
                     s.disabled_extensions.clone(),
                     accent,
-                    s.theme_preset.palette(),
+                    s.effective_palette(),
                     url,
                     slug,
                 )
@@ -3938,12 +3938,12 @@ impl Render for ToastPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         let (items, palette) = shell_entity.read_with(cx, |s, _| {
-            (s.toasts.clone(), s.theme_preset.palette())
+            (s.toasts.clone(), s.effective_palette())
         });
         if items.is_empty() {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         }
-        let is_light = palette.bg_root > 0x808080;
+        let is_light = palette.is_light;
         let card_bg = if is_light { 0xFFFFFFFA } else { (palette.bg_panel << 8) | 0xF5 };
         let card_border = if is_light { 0xCBD5E1 } else { palette.border_subtle };
         let txt_primary = palette.text_primary;
@@ -4656,6 +4656,24 @@ impl Render for ContextMenuPopup {
                     accent,
                     Box::new(move |s, _, cx| {
                         s.group_tabs_by_domain(cx);
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-pin".into(),
+                    icons::STAR,
+                    "Fijar / Desfijar pestaña".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, _, cx| {
+                        s.toggle_pin_tab(tid, cx);
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-mute".into(),
+                    icons::VOLUME_OFF,
+                    "Silenciar / Activar sonido".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, _, cx| {
+                        s.toggle_mute_tab(tid, cx);
                     }),
                 ))
                 .child(make_trow(

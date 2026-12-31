@@ -99,7 +99,7 @@ pub enum ThemePreset {
     CyberViolet,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemePalette {
     pub bg_root: u32,
     pub bg_tab_strip: u32,

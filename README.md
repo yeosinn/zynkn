@@ -41,6 +41,14 @@
 | **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
 | **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
 | **Ventanas completas (`Ctrl+N` / Tear-off)** | Arrastra cualquier pestaña fuera o pulsa `Ctrl+N` para abrir una **ventana ZynkN completa** compartiendo cookies y logins |
+| **Command Palette (`Ctrl+K`) & `Ctrl+F`** | Lanzador flotante universal (pestañas, marcadores, historial, temas y `>comandos`) y búsqueda en página no destructiva con contador `active/total` y `Aa` |
+| **Pestañas fijadas + Toast unificado** | Iconos fijos protegidos contra cierre accidental y auto-sleep; notificaciones nativas `ToastPopup` para descargas, capturas, PDF, extensiones y deshacer cierre |
+| **Incógnito real (`Ctrl+Shift+N`)** | Espacios **InPrivate** nativos en WebView2 excluidos de sesión, historial y AI Sidecar |
+| **`zynkn://sistema` + `Eco Mode` + Snapshots** | Diagnóstico en vivo (*Viva / Suspendida / Dormida / GPU / ProcessFailed*), ahorro agresivo (`TrySuspend` a `15 s`) y sesiones guardadas en 1 clic |
+| **Limpieza de datos + Permisos por sitio** | `Ctrl+Shift+Del` (`1 h / 24 h / Todo`) y reglas persistentes por dominio para cámara, micrófono, notificaciones, ubicación y portapapeles |
+| **AI Sidecar opcional (`0 MB` en reposo)** | Conecta **Ollama local** o **BYOK** (*Gemini, OpenAI, Anthropic*) con API keys cifradas en `ai_keys.dpapi` (bloqueado en Incógnito) |
+| **Captura PNG (`Ctrl+Shift+S`) & PDF (`Ctrl+P`)** | Capturas `CapturePreview` y exportación `PrintToPdf` nativas en WebView2 |
+| **Temas Custom JSON + `@connect` XHR** | Editor de paleta en vivo con importar/exportar `.json`, sincronización remota de catálogo `/v1/extensions` y `GM_xmlhttpRequest` limitado por `@connect` |
 | **Tienda de Extensiones + `.user.js`** | **20 extensiones en 5 categorías** (`5` preinstaladas + `15` en 1 clic desde `zynkn://tienda`), popups renovados adaptados a los 6 temas, botón **Puzzle** con iconos únicos, limpieza de inútiles y soporte **Userscripts (`.user.js` / `.user.css`)** |
 | **6 Paquetes de tema + Zoom + Dock** | *Midnight Cosmic*, *Obsidian OLED*, *Nord Aurora*, *Catppuccin Mocha*, *Daylight (Claro)* y *Cyber Violet*, lupa de zoom (`Ctrl++`/`-`/`0`), dock lateral con gestor propio y cierre real para ahorrar RAM |
 | **Privacidad y Red** | Escudo anti-rastreadores, **bloqueo de cookies de terceros**, **Forzar HTTPS**, **DNS sobre HTTPS (DoH)**, **Proxy SOCKS5/HTTP** y detector de **Cloudflare WARP** |
@@ -113,7 +121,7 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend 
 
 - **20 extensiones verificadas** en 5 categorías (**`5` preinstaladas** + **`15` en 1 clic** desde **Ajustes → Extensiones → Tienda** o `zynkn://tienda`).
 - **Popups adaptados a los 6 temas** (incluido *Daylight*) con sistema de diseño compartido (`_shared/popup.css` + `_shared/popup.js`).
-- **Userscripts (`.user.js` / `.user.css`)**: importa scripts por URL o archivo local con shim `GM_addStyle`, `GM_getValue`, `GM_setValue` y `GM_deleteValue`.
+- **Userscripts (`.user.js` / `.user.css`)**: importa scripts por URL o archivo local con shim `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue` y `GM_xmlhttpRequest` limitado por `@connect`.
 
 ```json
 {

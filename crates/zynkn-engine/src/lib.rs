@@ -191,6 +191,45 @@ pub enum EngineEvent {
         domain: String,
         detail: String,
     },
+    FindResult {
+        tab_id: TabId,
+        active: usize,
+        total: usize,
+    },
+    PageTextExtracted {
+        tab_id: TabId,
+        title: String,
+        url: String,
+        text: String,
+    },
+    CaptureCompleted {
+        tab_id: TabId,
+        path: String,
+        error: Option<String>,
+    },
+    PdfExportCompleted {
+        tab_id: TabId,
+        path: String,
+        error: Option<String>,
+    },
+    BrowsingDataCleared {
+        error: Option<String>,
+    },
+    UserscriptXhrRequest {
+        tab_id: TabId,
+        ext_id: String,
+        req_id: u64,
+        method: String,
+        url: String,
+        body: String,
+    },
+    ProcessFailedCountChanged {
+        count: u64,
+    },
+    PermissionSeen {
+        domain: String,
+        kind: String,
+    },
 }
 
 /// Converts a client-area point inside `parent` into physical screen coordinates.

@@ -33,6 +33,8 @@ pub struct ExtensionManifest {
     pub verified: bool,
     #[serde(default)]
     pub is_userscript: bool,
+    #[serde(default)]
+    pub connect: Vec<String>,
 }
 
 fn default_matches() -> Vec<String> {
@@ -70,6 +72,7 @@ pub struct UserscriptMeta {
     pub author: String,
     pub description: String,
     pub matches: Vec<String>,
+    pub connect: Vec<String>,
 }
 
 pub const CATEGORIES: &[&str] = &[
@@ -184,6 +187,7 @@ fn manifest_obj(
         accent: accent.to_string(),
         verified: true,
         is_userscript: false,
+        connect: vec![],
     }
 }
 
@@ -592,6 +596,7 @@ pub fn parse_userscript_header(source: &str) -> UserscriptMeta {
     let mut author = "Comunidad".to_string();
     let mut description = "Userscript importado.".to_string();
     let mut matches = Vec::new();
+    let mut connect = Vec::new();
     let mut in_header = false;
     for line in source.lines() {
         let t = line.trim();
@@ -619,6 +624,11 @@ pub fn parse_userscript_header(source: &str) -> UserscriptMeta {
             if !pat.is_empty() {
                 matches.push(pat.to_string());
             }
+        } else if let Some(val) = body.strip_prefix("@connect ") {
+            let host = val.trim();
+            if !host.is_empty() {
+                connect.push(host.to_string());
+            }
         }
     }
     if matches.is_empty() {
@@ -630,6 +640,7 @@ pub fn parse_userscript_header(source: &str) -> UserscriptMeta {
         author,
         description,
         matches,
+        connect,
     }
 }
 
@@ -669,7 +680,15 @@ pub fn install_userscript(
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
 
     let shim = format!(
-        "// ZynkN GM_* compatibility shim\nconst _zkP='__zk_gm_{id}_';\nfunction GM_addStyle(css){{const s=document.createElement('style');s.textContent=css;(document.head||document.documentElement).appendChild(s);return s;}}\nfunction GM_getValue(k,d){{try{{const v=localStorage.getItem(_zkP+k);return v===null?d:JSON.parse(v);}}catch(_){{return d;}}}}\nfunction GM_setValue(k,v){{try{{localStorage.setItem(_zkP+k,JSON.stringify(v));}}catch(_){{}}}}\nfunction GM_deleteValue(k){{try{{localStorage.removeItem(_zkP+k);}}catch(_){{}}}}\n\n"
+        "// ZynkN GM_* compatibility shim (includes @connect-guarded GM_xmlhttpRequest)\n\
+const _zkP='__zk_gm_{id}_';\n\
+window.__zkXhrCb=window.__zkXhrCb||{{}};window.__zkXhrSeq=window.__zkXhrSeq||1;\n\
+window.__zkXhrResolve=window.__zkXhrResolve||function(id,st,body,err){{const cb=window.__zkXhrCb[id];if(!cb)return;delete window.__zkXhrCb[id];if(err&&cb.onerror)cb.onerror({{error:err,status:st}});else if(cb.onload)cb.onload({{status:st,responseText:body,response:body}});}};\n\
+function GM_addStyle(css){{const s=document.createElement('style');s.textContent=css;(document.head||document.documentElement).appendChild(s);return s;}}\n\
+function GM_getValue(k,d){{try{{const v=localStorage.getItem(_zkP+k);return v===null?d:JSON.parse(v);}}catch(_){{return d;}}}}\n\
+function GM_setValue(k,v){{try{{localStorage.setItem(_zkP+k,JSON.stringify(v));}}catch(_){{}}}}\n\
+function GM_deleteValue(k){{try{{localStorage.removeItem(_zkP+k);}}catch(_){{}}}}\n\
+function GM_xmlhttpRequest(opt){{const rid=window.__zkXhrSeq++;window.__zkXhrCb[rid]=opt||{{}};try{{window.chrome?.webview?.postMessage('__ZYNKN_EXT_XHR__:'+JSON.stringify({{ext_id:'{id}',req_id:rid,method:(opt&&opt.method)||'GET',url:(opt&&opt.url)||'',body:(opt&&opt.data)||''}}));}}catch(e){{window.__zkXhrResolve(rid,0,'',String(e));}}}}\n\n"
     );
     let manifest = ExtensionManifest {
         id: id.clone(),
@@ -686,6 +705,7 @@ pub fn install_userscript(
         accent: "#22d3ee".to_string(),
         verified: false,
         is_userscript: true,
+        connect: meta.connect,
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     std::fs::write(folder.join("manifest.json"), json).map_err(|e| e.to_string())?;
@@ -722,6 +742,7 @@ pub fn install_usercss(
         accent: "#a78bfa".to_string(),
         verified: false,
         is_userscript: true,
+        connect: vec![],
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     std::fs::write(folder.join("manifest.json"), json).map_err(|e| e.to_string())?;

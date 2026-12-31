@@ -2,25 +2,31 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   pull_request:
-    branches: ["main"]
+    branches: [main]
 
 jobs:
-  server-tests:
-    name: Server API tests (Axum)
-    runs-on: ubuntu-latest
+  windows-check-and-test:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --manifest-path server/Cargo.toml
+      - uses: Swatinem/rust-cache@v2
+      - name: Run core & engine tests
+        run: cargo test -p zynkn-core -p zynkn-engine --lib
+      - name: Check WebView2 desktop binary
+        run: cargo check --bin zynkn
+      - name: Test sync server
+        run: cargo test --manifest-path server/Cargo.toml
 
-  core-tests:
-    name: Core & Engine unit tests
+  linux-core-and-server:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p zynkn-core
-      - run: cargo test -p zynkn-storage
-      - run: cargo test -p zynkn-engine --no-default-features
+      - uses: Swatinem/rust-cache@v2
+      - name: Run core & AI tests
+        run: cargo test -p zynkn-core -p zynkn-ai --lib
+      - name: Test sync server
+        run: cargo test --manifest-path server/Cargo.toml

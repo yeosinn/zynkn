@@ -95,6 +95,198 @@ pub fn fetch_url_text(url: &str) -> Result<String> {
     String::from_utf8(bytes).context("El archivo no es texto UTF-8 válido")
 }
 
+/// Checks if a URL host is allowed by a userscript's `@connect` allowlist.
+/// Blocks private/localhost hosts unless explicitly listed.
+pub fn is_connect_allowed(url: &str, allowlist: &[String]) -> bool {
+    let Ok((_, host, _, _)) = parse_url(url) else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    if allowlist.is_empty() {
+        return false;
+    }
+    let is_local = h == "localhost"
+        || h == "127.0.0.1"
+        || h.starts_with("192.168.")
+        || h.starts_with("10.")
+        || h.starts_with("172.16.");
+    allowlist.iter().any(|rule| {
+        let r = rule.trim().to_ascii_lowercase();
+        if r == "*" {
+            return !is_local;
+        }
+        h == r || h.ends_with(&format!(".{r}"))
+    })
+}
+
+/// Executes a sandboxed userscript `GM_xmlhttpRequest` via WinHTTP enforcing `@connect`.
+pub fn fetch_url_for_userscript(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    allowlist: &[String],
+) -> Result<(u32, String)> {
+    if !is_connect_allowed(url, allowlist) {
+        bail!("Dominio no permitido por @connect de este userscript");
+    }
+    let m = method.trim().to_ascii_uppercase();
+    if !matches!(m.as_str(), "GET" | "POST" | "HEAD") {
+        bail!("Método HTTP no permitido: {m}");
+    }
+    let payload = body.filter(|b| !b.is_empty()).map(|b| b.as_bytes());
+    let resp = http_request(&m, url, None, payload)?;
+    let capped = if resp.len() > 1_048_576 {
+        &resp[..1_048_576]
+    } else {
+        &resp
+    };
+    Ok((200, String::from_utf8_lossy(capped).into_owned()))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoteExtensionSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: String,
+}
+
+/// Queries `<base_url>/v1/extensions` to check for remote catalog updates cleanly.
+pub fn fetch_remote_extensions_catalog(base_url: &str) -> Result<Vec<RemoteExtensionSummary>> {
+    let target = format!("{}/v1/extensions", clean_base(base_url));
+    let body = http_request("GET", &target, None, None)?;
+    if let Ok(list) = serde_json::from_slice::<Vec<RemoteExtensionSummary>>(&body) {
+        return Ok(list);
+    }
+    let val: serde_json::Value = serde_json::from_slice(&body)?;
+    if let Some(arr) = val.get("extensions") {
+        return serde_json::from_value(arr.clone()).context("invalid extensions array");
+    }
+    Ok(Vec::new())
+}
+
+/// Lightweight BYOK / Ollama chat completion over WinHTTP (0 MB extra RAM when unused).
+pub fn call_ai_chat(
+    provider: &str,
+    endpoint_override: &str,
+    model: &str,
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    let trimmed_key = api_key.trim();
+    let trimmed_ep = endpoint_override.trim().trim_end_matches('/');
+
+    match prov.as_str() {
+        "ollama" => {
+            let base = if trimmed_ep.is_empty() {
+                "http://127.0.0.1:11434"
+            } else {
+                trimmed_ep
+            };
+            let url = format!("{base}/api/chat");
+            let m = if model.trim().is_empty() { "llama3.2" } else { model.trim() };
+            let payload = serde_json::json!({
+                "model": m,
+                "stream": false,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_prompt }
+                ]
+            });
+            let body = http_request_extra(&url, "POST", &[], Some(&serde_json::to_vec(&payload)?))?;
+            let val: serde_json::Value = serde_json::from_slice(&body)?;
+            val.pointer("/message/content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .context("Respuesta vacía de Ollama")
+        }
+        "gemini" => {
+            if trimmed_key.is_empty() {
+                bail!("Falta la API Key de Gemini (se guarda cifrada en ai_keys.dpapi)");
+            }
+            let m = if model.trim().is_empty() { "gemini-2.0-flash" } else { model.trim() };
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={trimmed_key}"
+            );
+            let payload = serde_json::json!({
+                "systemInstruction": { "parts": [{ "text": system_prompt }] },
+                "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }]
+            });
+            let body = http_request_extra(&url, "POST", &[], Some(&serde_json::to_vec(&payload)?))?;
+            let val: serde_json::Value = serde_json::from_slice(&body)?;
+            val.pointer("/candidates/0/content/parts/0/text")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .context("Respuesta vacía de Gemini")
+        }
+        "anthropic" => {
+            if trimmed_key.is_empty() {
+                bail!("Falta la API Key de Anthropic (se guarda cifrada en ai_keys.dpapi)");
+            }
+            let m = if model.trim().is_empty() { "claude-3-5-sonnet-latest" } else { model.trim() };
+            let payload = serde_json::json!({
+                "model": m,
+                "max_tokens": 900,
+                "system": system_prompt,
+                "messages": [{ "role": "user", "content": user_prompt }]
+            });
+            let headers = [
+                ("x-api-key", trimmed_key),
+                ("anthropic-version", "2023-06-01"),
+            ];
+            let body = http_request_extra(
+                "https://api.anthropic.com/v1/messages",
+                "POST",
+                &headers,
+                Some(&serde_json::to_vec(&payload)?),
+            )?;
+            let val: serde_json::Value = serde_json::from_slice(&body)?;
+            val.pointer("/content/0/text")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .context("Respuesta vacía de Anthropic")
+        }
+        _ => {
+            // OpenAI / OpenAI-compatible
+            let base = if trimmed_ep.is_empty() {
+                "https://api.openai.com/v1"
+            } else {
+                trimmed_ep
+            };
+            let url = format!("{base}/chat/completions");
+            let m = if model.trim().is_empty() { "gpt-4o-mini" } else { model.trim() };
+            let payload = serde_json::json!({
+                "model": m,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_prompt }
+                ]
+            });
+            let auth = if trimmed_key.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {trimmed_key}")
+            };
+            let mut headers = Vec::new();
+            if !auth.is_empty() {
+                headers.push(("Authorization", auth.as_str()));
+            }
+            let body = http_request_extra(&url, "POST", &headers, Some(&serde_json::to_vec(&payload)?))?;
+            let val: serde_json::Value = serde_json::from_slice(&body)?;
+            val.pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .context("Respuesta vacía del proveedor OpenAI-compatible")
+        }
+    }
+}
+
 pub fn check_server_health(base_url: &str) -> Result<ServerHealth> {
     let target = format!("{}/health", clean_base(base_url));
     let body = http_request("GET", &target, None, None)?;
@@ -400,6 +592,24 @@ fn http_request(
     bearer_token: Option<&str>,
     json_body: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
+    let auth = bearer_token
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("Bearer {t}"));
+    let mut extra = Vec::new();
+    if let Some(ref a) = auth {
+        extra.push(("Authorization", a.as_str()));
+    }
+    http_request_extra(url, method, &extra, json_body)
+}
+
+#[cfg(target_os = "windows")]
+fn http_request_extra(
+    url: &str,
+    method: &str,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
         WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
@@ -420,7 +630,7 @@ fn http_request(
 
     unsafe {
         let session = WinHttpOpen(
-            w!("ZynkN/0.1"),
+            w!("ZynkN/0.5"),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -429,7 +639,7 @@ fn http_request(
         if session.is_null() {
             bail!("WinHttpOpen failed");
         }
-        let _ = WinHttpSetTimeouts(session, 5000, 5000, 6000, 10000);
+        let _ = WinHttpSetTimeouts(session, 5000, 5000, 12000, 30000);
 
         let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), port, 0);
         if conn.is_null() {
@@ -461,9 +671,9 @@ fn http_request(
         if json_body.is_some() {
             header_str.push_str("Content-Type: application/json\r\n");
         }
-        if let Some(tok) = bearer_token {
-            if !tok.trim().is_empty() {
-                header_str.push_str(&format!("Authorization: Bearer {}\r\n", tok.trim()));
+        for (k, v) in extra_headers {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
+                header_str.push_str(&format!("{}: {}\r\n", k.trim(), v.trim()));
             }
         }
         if !header_str.is_empty() {
@@ -539,6 +749,16 @@ fn http_request(
     _method: &str,
     _url: &str,
     _bearer_token: Option<&str>,
+    _json_body: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    bail!("WinHTTP client is only available on Windows")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn http_request_extra(
+    _url: &str,
+    _method: &str,
+    _extra_headers: &[(&str, &str)],
     _json_body: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     bail!("WinHTTP client is only available on Windows")

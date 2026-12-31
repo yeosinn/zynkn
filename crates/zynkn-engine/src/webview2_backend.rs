@@ -7,7 +7,8 @@
 
 use crate::extensions::{LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions};
 use crate::shared::{
-    COSMETIC_SHIELD_CSS, GPU_HEALTH_PROBE_JS, PIP_JS, WV2_INIT_WATCHER_JS, build_theme_js,
+    CLEAR_FIND_JS, COSMETIC_SHIELD_CSS, EXTRACT_PAGE_TEXT_JS, GPU_HEALTH_PROBE_JS, PIP_JS,
+    PermissionDecision, SitePermissionsConfig, WV2_INIT_WATCHER_JS, build_find_js, build_theme_js,
     build_translate_start_js, default_downloads_dir, extract_domain_raw, is_oauth_popup_url,
     is_tracker_url, sanitize_domain, should_upgrade_https, unique_download_path,
 };
@@ -20,31 +21,40 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_BROWSING_DATA_KINDS, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_COLOR, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_19,
-    ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
+    ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15,
+    ICoreWebView2_19, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
+    ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
+    ICoreWebView2Profile2,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
-    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
-    FaviconChangedEventHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
+    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContextMenuRequestedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, PrintToPdfCompletedHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
 };
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HGLOBAL, HWND, POINT, RECT};
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, IStream, STATFLAG_NONAME, STATSTG,
 };
@@ -75,6 +85,7 @@ struct SharedState {
     closing_tabs: HashSet<TabId>,
     detached_tabs: HashSet<TabId>,
     suspended_tabs: HashSet<TabId>,
+    incognito_tabs: HashSet<TabId>,
     tab_volumes: HashMap<TabId, f32>,
     tab_muted: HashMap<TabId, bool>,
     tab_themes: HashMap<TabId, PageThemeMode>,
@@ -96,6 +107,8 @@ struct SharedState {
     https_only_enabled: Arc<AtomicBool>,
     block_third_party_cookies: Arc<AtomicBool>,
     blocked_requests: Arc<AtomicU64>,
+    process_failed_count: Arc<AtomicU64>,
+    site_permissions: Arc<Mutex<SitePermissionsConfig>>,
     boot_hardware_accel: bool,
     app_icon_png: Option<Vec<u8>>,
 }
@@ -133,6 +146,7 @@ impl WebView2Engine {
         );
 
         let net_cfg = crate::NetworkPrivacyConfig::load(cache_dir);
+        let site_perms = SitePermissionsConfig::load(cache_dir);
         let env = create_shared_environment(&user_data_dir, &net_cfg)?;
         let (event_tx, event_rx) = mpsc::channel();
         Ok(Self {
@@ -143,6 +157,7 @@ impl WebView2Engine {
                 closing_tabs: HashSet::new(),
                 detached_tabs: HashSet::new(),
                 suspended_tabs: HashSet::new(),
+                incognito_tabs: HashSet::new(),
                 tab_volumes: HashMap::new(),
                 tab_muted: HashMap::new(),
                 tab_themes: HashMap::new(),
@@ -166,6 +181,8 @@ impl WebView2Engine {
                     net_cfg.block_third_party_cookies,
                 )),
                 blocked_requests: Arc::new(AtomicU64::new(0)),
+                process_failed_count: Arc::new(AtomicU64::new(0)),
+                site_permissions: Arc::new(Mutex::new(site_perms)),
                 boot_hardware_accel: net_cfg.hardware_acceleration,
                 app_icon_png: None,
             })),
@@ -417,6 +434,7 @@ impl WebView2Engine {
                 closing_tabs: HashSet::new(),
                 detached_tabs: HashSet::new(),
                 suspended_tabs: HashSet::new(),
+                incognito_tabs: HashSet::new(),
                 tab_volumes: HashMap::new(),
                 tab_muted: HashMap::new(),
                 tab_themes: HashMap::new(),
@@ -438,6 +456,8 @@ impl WebView2Engine {
                 https_only_enabled: s.https_only_enabled.clone(),
                 block_third_party_cookies: s.block_third_party_cookies.clone(),
                 blocked_requests: s.blocked_requests.clone(),
+                process_failed_count: s.process_failed_count.clone(),
+                site_permissions: s.site_permissions.clone(),
                 boot_hardware_accel: s.boot_hardware_accel,
                 app_icon_png: s.app_icon_png.clone(),
             })),
@@ -539,6 +559,209 @@ impl WebView2Engine {
                 }
             }
         }
+    }
+
+    pub fn set_tab_incognito(&self, tab_id: TabId, incognito: bool) {
+        if let Ok(mut s) = self.shared.lock() {
+            if incognito {
+                s.incognito_tabs.insert(tab_id);
+            } else {
+                s.incognito_tabs.remove(&tab_id);
+            }
+        }
+    }
+
+    pub fn find_in_page(&self, tab_id: TabId, query: &str, case_sensitive: bool, delta: i32) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, &build_find_js(query, case_sensitive, delta));
+        }
+    }
+
+    pub fn clear_find_highlights(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, CLEAR_FIND_JS);
+        }
+    }
+
+    pub fn extract_page_text(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, EXTRACT_PAGE_TEXT_JS);
+        }
+    }
+
+    pub fn capture_page_png(&self, tab_id: TabId, dest: PathBuf) {
+        let Some(wv) = self.webview_for(tab_id) else {
+            return;
+        };
+        let Ok(stream) = (unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }) else {
+            let _ = self.event_tx.send(EngineEvent::CaptureCompleted {
+                tab_id,
+                path: String::new(),
+                error: Some("No se pudo crear stream en memoria".to_string()),
+            });
+            return;
+        };
+        let tx = self.event_tx.clone();
+        let stream_for_read = stream.clone();
+        let h = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+            if hr.is_err() {
+                let _ = tx.send(EngineEvent::CaptureCompleted {
+                    tab_id,
+                    path: String::new(),
+                    error: Some(format!("Error al capturar pantalla: {hr:?}")),
+                });
+                return Ok(());
+            }
+            if let Some(bytes) = read_com_stream(&stream_for_read) {
+                if let Some(parent) = dest.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(&dest, &bytes) {
+                    Ok(()) => {
+                        let _ = tx.send(EngineEvent::CaptureCompleted {
+                            tab_id,
+                            path: dest.to_string_lossy().into_owned(),
+                            error: None,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(EngineEvent::CaptureCompleted {
+                            tab_id,
+                            path: String::new(),
+                            error: Some(e.to_string()),
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &h);
+        }
+    }
+
+    pub fn export_page_pdf(&self, tab_id: TabId, dest: PathBuf) {
+        let Some(wv) = self.webview_for(tab_id) else {
+            return;
+        };
+        let Ok(wv7) = wv.cast::<ICoreWebView2_7>() else {
+            let _ = self.event_tx.send(EngineEvent::PdfExportCompleted {
+                tab_id,
+                path: String::new(),
+                error: Some("Exportación PDF no disponible en este runtime WebView2".to_string()),
+            });
+            return;
+        };
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let dest_str = dest.to_string_lossy().into_owned();
+        let tx = self.event_tx.clone();
+        let dest_ret = dest_str.clone();
+        let h = PrintToPdfCompletedHandler::create(Box::new(move |hr, ok| {
+            let error = if hr.is_err() || !ok {
+                Some("No se pudo exportar la página a PDF".to_string())
+            } else {
+                None
+            };
+            let _ = tx.send(EngineEvent::PdfExportCompleted {
+                tab_id,
+                path: if error.is_none() { dest_ret.clone() } else { String::new() },
+                error,
+            });
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv7.PrintToPdf(&HSTRING::from(dest_str.as_str()), None, &h);
+        }
+    }
+
+    /// Clears WebView2 browsing data (`kind_mask` matches `COREWEBVIEW2_BROWSING_DATA_KINDS`).
+    /// `hours_back == 0` clears everything.
+    pub fn clear_browsing_data(&self, kind_mask: u32, hours_back: u32) {
+        let wv_opt = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.values().next().map(|e| e.webview.clone()));
+        let Some(wv) = wv_opt else {
+            let _ = self.event_tx.send(EngineEvent::BrowsingDataCleared {
+                error: Some("Abre al menos una pestaña para limpiar datos del motor".to_string()),
+            });
+            return;
+        };
+        let profile = wv
+            .cast::<ICoreWebView2_13>()
+            .ok()
+            .and_then(|w13| unsafe { w13.Profile().ok() })
+            .and_then(|p| p.cast::<ICoreWebView2Profile2>().ok());
+        let Some(prof2) = profile else {
+            let _ = self.event_tx.send(EngineEvent::BrowsingDataCleared {
+                error: Some("ICoreWebView2Profile2 no disponible".to_string()),
+            });
+            return;
+        };
+        let tx = self.event_tx.clone();
+        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |hr| {
+            let error = if hr.is_err() {
+                Some(format!("Error limpiando datos: {hr:?}"))
+            } else {
+                None
+            };
+            let _ = tx.send(EngineEvent::BrowsingDataCleared { error });
+            Ok(())
+        }));
+        unsafe {
+            if hours_back == 0 {
+                let _ = prof2.ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS(kind_mask as i32), &h);
+            } else {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
+                let start = (now_secs - (hours_back as f64) * 3600.0).max(0.0);
+                let _ = prof2.ClearBrowsingDataInTimeRange(
+                    COREWEBVIEW2_BROWSING_DATA_KINDS(kind_mask as i32),
+                    start,
+                    now_secs + 60.0,
+                    &h,
+                );
+            }
+        }
+    }
+
+    pub fn set_site_permissions(&self, cfg: SitePermissionsConfig) {
+        if let Ok(s) = self.shared.lock() {
+            if let Ok(mut guard) = s.site_permissions.lock() {
+                *guard = cfg;
+            }
+        }
+    }
+
+    pub fn reply_userscript_xhr(
+        &self,
+        tab_id: TabId,
+        req_id: u64,
+        status: u32,
+        body: &str,
+        error: Option<&str>,
+    ) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            let body_json = serde_json::to_string(body).unwrap_or_else(|_| "\"\"".to_string());
+            let err_json = match error {
+                Some(e) => serde_json::to_string(e).unwrap_or_else(|_| "\"err\"".to_string()),
+                None => "null".to_string(),
+            };
+            let js = format!("window.__zkXhrResolve&&window.__zkXhrResolve({req_id},{status},{body_json},{err_json});");
+            exec_js(&wv, &js);
+        }
+    }
+
+    pub fn process_failed_count(&self) -> u64 {
+        self.shared
+            .lock()
+            .map(|s| s.process_failed_count.load(Ordering::Relaxed))
+            .unwrap_or(0)
     }
 
     pub fn execute_js(&self, tab_id: TabId, js: &str) {
@@ -1142,6 +1365,10 @@ fn create_tab_controller(
     };
     let host_hwnd = overlay_host.unwrap_or(parent_hwnd);
     let url_owned = initial_url.to_string();
+    let is_incognito = shared
+        .lock()
+        .map(|s| s.incognito_tabs.contains(&tab_id))
+        .unwrap_or(false);
 
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, ctrl| {
         if hr.is_err() {
@@ -1256,6 +1483,17 @@ fn create_tab_controller(
         Ok(())
     }));
 
+    if is_incognito {
+        if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
+            if let Ok(opts) = unsafe { env10.CreateCoreWebView2ControllerOptions() } {
+                unsafe {
+                    let _ = opts.SetIsInPrivateModeEnabled(true);
+                    let _ = env10.CreateCoreWebView2ControllerWithOptions(host_hwnd, &opts, &handler);
+                }
+                return;
+            }
+        }
+    }
     unsafe {
         let _ = env.CreateCoreWebView2Controller(host_hwnd, &handler);
     }
@@ -1485,6 +1723,42 @@ fn wire_webview_events(
                         json: payload.to_string(),
                     });
                 }
+            } else if let Some(xhr_json) = text.strip_prefix("__ZYNKN_EXT_XHR__:") {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(xhr_json) {
+                    let ext_id = val.get("ext_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let req_id = val.get("req_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let method = val.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_string();
+                    let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let body = val.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if !ext_id.is_empty() && req_id > 0 && !url.is_empty() {
+                        let _ = tx.send(EngineEvent::UserscriptXhrRequest {
+                            tab_id,
+                            ext_id,
+                            req_id,
+                            method,
+                            url,
+                            body,
+                        });
+                    }
+                }
+            } else if let Some(find_msg) = text.strip_prefix("__ZYNKN_FIND__:") {
+                if let Some((a, t)) = find_msg.split_once('|') {
+                    let active = a.parse::<usize>().unwrap_or(0);
+                    let total = t.parse::<usize>().unwrap_or(0);
+                    let _ = tx.send(EngineEvent::FindResult { tab_id, active, total });
+                }
+            } else if let Some(pt_json) = text.strip_prefix("__ZYNKN_PAGE_TEXT__:") {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(pt_json) {
+                    let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let body = val.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let _ = tx.send(EngineEvent::PageTextExtracted {
+                        tab_id,
+                        title,
+                        url,
+                        text: body,
+                    });
+                }
             } else if let Some(warn_msg) = text.strip_prefix("__ZYNKN_GPU_WARN__:") {
                 let mut parts = warn_msg.splitn(3, '|');
                 let kind = parts.next().unwrap_or("").trim().to_string();
@@ -1569,6 +1843,13 @@ fn wire_webview_events(
                 0x49 if ctrl && shift => Some("devtools"),
                 0x52 if ctrl => Some("reload"),
                 0x4C if ctrl => Some("focus_omnibox"),
+                0x4B if ctrl => Some("command_palette"),
+                0x46 if ctrl => Some("find_in_page"),
+                0x50 if ctrl => Some("export_pdf"),
+                0x53 if ctrl && shift => Some("capture_png"),
+                0x4E if ctrl && shift => Some("new_incognito"),
+                0x41 if ctrl && shift => Some("ai_sidecar"),
+                0x2E if ctrl && shift => Some("clear_data"),
                 0x44 if alt => Some("focus_omnibox"),
                 0x54 if ctrl && shift => Some("reopen_tab"),
                 0x54 if ctrl => Some("new_tab"),
@@ -1745,6 +2026,7 @@ fn wire_webview_events(
     // ProcessFailed -> detect GPU crashes / hung renderers (especially when GPU accel is off!)
     {
         let tx = event_tx.clone();
+        let sh = shared.clone();
         let h = ProcessFailedEventHandler::create(Box::new(move |wv, args| {
             let Some(args) = args else { return Ok(()) };
             let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -1758,6 +2040,10 @@ fn wire_webview_events(
             } else {
                 return Ok(());
             };
+            if let Ok(s) = sh.lock() {
+                let c = s.process_failed_count.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = tx.send(EngineEvent::ProcessFailedCountChanged { count: c });
+            }
             let dom = wv
                 .and_then(|w| {
                     let mut u = PWSTR::null();
@@ -1773,6 +2059,55 @@ fn wire_webview_events(
             Ok(())
         }));
         unsafe { let _ = webview.add_ProcessFailed(&h, &mut token); }
+    }
+
+    // PermissionRequested -> enforce persistent per-domain site permissions
+    {
+        let tx = event_tx.clone();
+        let sh = shared.clone();
+        let h = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            let url = if unsafe { args.Uri(&mut uri) }.is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            let dom = extract_domain_raw(&url);
+            let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND::default();
+            let _ = unsafe { args.PermissionKind(&mut kind) };
+            let kind_str = if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+                "camera"
+            } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                "microphone"
+            } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+                "notifications"
+            } else if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+                "geolocation"
+            } else if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+                "clipboard"
+            } else {
+                return Ok(());
+            };
+            if !dom.is_empty() {
+                let _ = tx.send(EngineEvent::PermissionSeen {
+                    domain: dom.clone(),
+                    kind: kind_str.to_string(),
+                });
+                let decision = sh.lock().ok().and_then(|s| {
+                    s.site_permissions.lock().ok().and_then(|p| p.get(&dom, kind_str))
+                });
+                if let Some(d) = decision {
+                    let st = match d {
+                        PermissionDecision::Allow => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                        PermissionDecision::Deny => COREWEBVIEW2_PERMISSION_STATE_DENY,
+                    };
+                    unsafe { let _ = args.SetState(st); }
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_PermissionRequested(&h, &mut token); }
     }
 
     // Native audio playing state changed

@@ -161,6 +161,159 @@ pub const GPU_HEALTH_PROBE_JS: &str = r#"(function(){
   setTimeout(() => requestAnimationFrame(tick), 3000);
 })();"#;
 
+/// Non-destructive Find-in-Page using the CSS Custom Highlight API (preserves React/Next.js DOMs)
+/// with automatic `scrollIntoView` and match counter reported back via `postMessage`.
+pub fn build_find_js(query: &str, case_sensitive: bool, delta: i32) -> String {
+    let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(){{
+  const q = {q_json};
+  const cs = {case_sensitive};
+  const delta = {delta};
+  const post = (a, t) => {{ try {{ window.chrome?.webview?.postMessage('__ZYNKN_FIND__:' + a + '|' + t); }} catch(_){{}} }};
+  const clear = () => {{
+    try {{
+      CSS.highlights?.delete('__zk_find');
+      CSS.highlights?.delete('__zk_find_cur');
+    }} catch(_) {{}}
+    window.__zkFind = null;
+  }};
+  if (!q) {{ clear(); post(0, 0); return; }}
+  let st = window.__zkFind;
+  if (!st || st.q !== q || st.cs !== cs) {{
+    clear();
+    const ranges = [];
+    const needle = cs ? q : q.toLowerCase();
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {{
+      acceptNode(n) {{
+        const p = n.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        const tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
+        if (p.offsetParent === null && getComputedStyle(p).position !== 'fixed') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }}
+    }});
+    let node;
+    while ((node = walker.nextNode()) && ranges.length < 500) {{
+      const txt = node.nodeValue || '';
+      const hay = cs ? txt : txt.toLowerCase();
+      let from = 0;
+      while (true) {{
+        const idx = hay.indexOf(needle, from);
+        if (idx === -1) break;
+        const r = document.createRange();
+        r.setStart(node, idx);
+        r.setEnd(node, idx + q.length);
+        ranges.push(r);
+        from = idx + Math.max(1, needle.length);
+        if (ranges.length >= 500) break;
+      }}
+    }}
+    if (!document.getElementById('__zk_find_style')) {{
+      const s = document.createElement('style');
+      s.id = '__zk_find_style';
+      s.textContent = '::highlight(__zk_find){{background:rgba(250,204,21,0.42);color:#0f172a;}}::highlight(__zk_find_cur){{background:#f97316;color:#fff;}}';
+      document.head?.appendChild(s);
+    }}
+    st = {{ q, cs, ranges, idx: ranges.length ? 0 : -1 }};
+    window.__zkFind = st;
+  }} else if (st.ranges.length > 0 && delta !== 0) {{
+    st.idx = (st.idx + delta + st.ranges.length) % st.ranges.length;
+  }}
+  if (st.ranges.length === 0) {{
+    if (window.find) {{
+      const ok = window.find(q, cs, delta < 0, true, false, false, false);
+      post(ok ? 1 : 0, ok ? 1 : 0);
+    }} else {{ post(0, 0); }}
+    return;
+  }}
+  if (window.CSS && CSS.highlights && typeof Highlight !== 'undefined') {{
+    CSS.highlights.set('__zk_find', new Highlight(...st.ranges));
+    CSS.highlights.set('__zk_find_cur', new Highlight(st.ranges[st.idx]));
+  }}
+  try {{
+    const r = st.ranges[st.idx];
+    const el = r.startContainer.parentElement;
+    if (el) el.scrollIntoView({{ block: 'center', behavior: 'smooth' }});
+  }} catch(_) {{}}
+  post(st.idx + 1, st.ranges.length);
+}})();"#
+    )
+}
+
+pub const CLEAR_FIND_JS: &str = r#"(function(){try{CSS.highlights?.delete('__zk_find');CSS.highlights?.delete('__zk_find_cur');}catch(_){}window.__zkFind=null;})();"#;
+
+/// Clean visible text extractor for the optional ZynkN AI Sidecar (capped to 12 KB).
+pub const EXTRACT_PAGE_TEXT_JS: &str = r#"(function(){
+  try {
+    const title = document.title || '';
+    const url = location.href || '';
+    const root = document.querySelector('main, article') || document.body;
+    const raw = (root ? root.innerText : '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 12000);
+    window.chrome?.webview?.postMessage('__ZYNKN_PAGE_TEXT__:' + JSON.stringify({ title, url, text: raw }));
+  } catch (_) {}
+})();"#;
+
+/// Persistent per-domain browser permissions (`Permitir` / `Bloquear` / `Preguntar`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+}
+
+impl PermissionDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Allow => "Permitir",
+            Self::Deny => "Bloquear",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct SitePermissionsConfig {
+    /// Key: `"<domain>|<kind>"` where kind is `camera`, `microphone`, `notifications`, `geolocation`, `clipboard`.
+    pub rules: std::collections::BTreeMap<String, PermissionDecision>,
+}
+
+impl SitePermissionsConfig {
+    pub fn path(profile_dir: &Path) -> PathBuf {
+        profile_dir.join("site_permissions.json")
+    }
+
+    pub fn load(profile_dir: &Path) -> Self {
+        std::fs::read_to_string(Self::path(profile_dir))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, profile_dir: &Path) {
+        let _ = std::fs::create_dir_all(profile_dir);
+        if let Ok(raw) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(Self::path(profile_dir), raw);
+        }
+    }
+
+    pub fn get(&self, domain: &str, kind: &str) -> Option<PermissionDecision> {
+        let key = format!("{}|{}", domain.to_lowercase(), kind.to_lowercase());
+        self.rules.get(&key).copied()
+    }
+
+    pub fn set(&mut self, domain: &str, kind: &str, decision: Option<PermissionDecision>) {
+        let key = format!("{}|{}", domain.to_lowercase(), kind.to_lowercase());
+        match decision {
+            Some(d) => {
+                self.rules.insert(key, d);
+            }
+            None => {
+                self.rules.remove(&key);
+            }
+        }
+    }
+}
+
 pub fn extract_domain_raw(url: &str) -> String {
     let rest = url
         .strip_prefix("https://")

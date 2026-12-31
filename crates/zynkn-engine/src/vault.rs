@@ -8,6 +8,33 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const VAULT_FILE: &str = "vault.dpapi";
+const AI_KEYS_FILE: &str = "ai_keys.dpapi";
+
+/// Loads encrypted BYOK AI provider keys from `<profile_dir>/ai_keys.dpapi`.
+pub fn load_ai_keys(profile_dir: &Path) -> HashMap<String, String> {
+    let Ok(encrypted) = std::fs::read(profile_dir.join(AI_KEYS_FILE)) else {
+        return HashMap::new();
+    };
+    if encrypted.is_empty() {
+        return HashMap::new();
+    }
+    dpapi_unprotect(&encrypted)
+        .ok()
+        .and_then(|plain| serde_json::from_slice(&plain).ok())
+        .unwrap_or_default()
+}
+
+/// Encrypts and writes BYOK AI provider keys atomically using OS DPAPI.
+pub fn save_ai_keys(profile_dir: &Path, keys: &HashMap<String, String>) -> Result<()> {
+    std::fs::create_dir_all(profile_dir)?;
+    let plain = serde_json::to_vec(keys)?;
+    let encrypted = dpapi_protect(&plain)?;
+    let path = profile_dir.join(AI_KEYS_FILE);
+    let tmp = path.with_extension("dpapi.tmp");
+    std::fs::write(&tmp, &encrypted)?;
+    let _ = std::fs::rename(&tmp, &path);
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultEntry {

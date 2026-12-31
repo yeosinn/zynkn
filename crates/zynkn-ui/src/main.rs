@@ -10,11 +10,17 @@
 //! - Interactive starry Comet-style onboarding (`welcome.html`)
 //! - Per-tab Dark/Light/Auto page theme & one-click page translation
 
+mod command_palette;
 mod detached_window;
 mod icons;
 mod popups;
 mod settings_view;
+mod system_view;
 
+use command_palette::{
+    CMD_PALETTE_HEIGHT, CMD_PALETTE_WIDTH, CommandPalettePopup, FIND_POPUP_HEIGHT,
+    FIND_POPUP_WIDTH, FindPopup, PaletteAction,
+};
 use detached_window::DetachedBrowserWindow;
 
 use gpui::{
@@ -169,6 +175,8 @@ struct AllPopupPlans {
     sph: PopupPlan,
     tip: PopupPlan,
     toast: PopupPlan,
+    cmd: PopupPlan,
+    find: PopupPlan,
 }
 
 #[derive(Clone, Copy)]
@@ -189,6 +197,15 @@ enum PopupKind {
     Sph,
     Tip,
     Toast,
+    Cmd,
+    Find,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SessionSnapshot {
+    pub(crate) name: String,
+    pub(crate) created_at: String,
+    pub(crate) tabs: Vec<(String, String, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +220,9 @@ pub(crate) enum ToastAction {
     RestartNow,
     EnableGpuAndRestart,
     ReloadTab(TabId),
+    UndoCloseTab,
+    OpenPath(String),
+    OpenUpdates,
 }
 
 impl ToastAction {
@@ -211,6 +231,9 @@ impl ToastAction {
             Self::RestartNow => "Reiniciar ahora",
             Self::EnableGpuAndRestart => "Reactivar GPU y reiniciar",
             Self::ReloadTab(_) => "Recargar pestaña",
+            Self::UndoCloseTab => "Deshacer",
+            Self::OpenPath(_) => "Abrir archivo",
+            Self::OpenUpdates => "Ver actualización",
         }
     }
 }
@@ -571,6 +594,8 @@ pub(crate) struct ZynknShell {
     sph_popup: PopupSlot,
     tip_popup: PopupSlot,
     toast_popup: PopupSlot,
+    cmd_popup: PopupSlot,
+    find_popup: PopupSlot,
     popup_plans: AllPopupPlans,
     boot_hardware_accel: bool,
     pending_restart: bool,
@@ -578,7 +603,49 @@ pub(crate) struct ZynknShell {
     next_toast_id: u64,
     gpu_warned_keys: HashSet<String>,
     tab_hidden_since: HashMap<TabId, Instant>,
-    suspended_tabs: HashSet<TabId>,
+    pub(crate) suspended_tabs: HashSet<TabId>,
+    // v0.5.0 flagship features
+    pub(crate) cmd_palette_open: bool,
+    pub(crate) cmd_query: String,
+    pub(crate) cmd_selected: usize,
+    pub(crate) cmd_focus: FocusHandle,
+    pub(crate) find_open: bool,
+    pub(crate) find_query: String,
+    pub(crate) find_case_sensitive: bool,
+    pub(crate) find_active: usize,
+    pub(crate) find_total: usize,
+    pub(crate) find_focus: FocusHandle,
+    pub(crate) eco_mode: bool,
+    pub(crate) split_ratio: f32,
+    pub(crate) process_failed_count: u64,
+    pub(crate) site_permissions: zynkn_engine::shared::SitePermissionsConfig,
+    pub(crate) seen_permissions: Vec<(String, String)>,
+    pub(crate) clear_hours: u32,
+    pub(crate) clear_mask_cookies: bool,
+    pub(crate) clear_mask_cache: bool,
+    pub(crate) clear_mask_storage: bool,
+    pub(crate) clear_mask_history: bool,
+    pub(crate) session_snapshots: Vec<SessionSnapshot>,
+    pub(crate) snapshot_name_input: String,
+    pub(crate) active_sys_field: u8,
+    pub(crate) settings_input_focus: bool,
+    pub(crate) ai_provider: String,
+    pub(crate) ai_model: String,
+    pub(crate) ai_endpoint: String,
+    pub(crate) ai_api_key_input: String,
+    pub(crate) ai_keys_saved: HashMap<String, String>,
+    pub(crate) ai_prompt_input: String,
+    pub(crate) ai_response: String,
+    pub(crate) ai_busy: bool,
+    pub(crate) ai_status: Option<(String, bool)>,
+    pub(crate) ai_pending_mode: Option<String>,
+    pub(crate) custom_theme: Option<ThemePalette>,
+    pub(crate) custom_bg_root_in: String,
+    pub(crate) custom_bg_panel_in: String,
+    pub(crate) custom_accent_in: String,
+    pub(crate) custom_text_in: String,
+    pub(crate) custom_theme_field: u8,
+    pub(crate) custom_accent_override: Option<u32>,
     pub(crate) last_vp_w: f32,
     pub(crate) last_vp_h: f32,
     current_tab_w: f32,
@@ -646,6 +713,26 @@ impl ZynknShell {
     ) -> Self {
         let is_secondary_window = secondary_initial.is_some();
         let boot_hardware_accel = engine.boot_hardware_acceleration();
+        let prof_for_v05 = resolve_profile_dir();
+        let site_permissions = zynkn_engine::shared::SitePermissionsConfig::load(&prof_for_v05);
+        engine.set_site_permissions(site_permissions.clone());
+        let ai_keys_saved = zynkn_engine::vault::load_ai_keys(&prof_for_v05);
+        let session_snapshots: Vec<SessionSnapshot> = std::fs::read_to_string(prof_for_v05.join("session_snapshots.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let custom_theme_file: Option<(ThemePalette, Option<u32>)> = std::fs::read_to_string(prof_for_v05.join("custom_theme.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| {
+                let pal: ThemePalette = serde_json::from_value(v.get("palette")?.clone()).ok()?;
+                let acc = v.get("accent").and_then(|a| a.as_u64()).map(|a| a as u32);
+                Some((pal, acc))
+            });
+        let (custom_theme, custom_accent_override) = match custom_theme_file {
+            Some((p, a)) => (Some(p), a),
+            None => (None, None),
+        };
         OPEN_SHELL_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (
             mut state,
@@ -1013,6 +1100,8 @@ impl ZynknShell {
             sph_popup: PopupSlot::new(),
             tip_popup: PopupSlot::new(),
             toast_popup: PopupSlot::new(),
+            cmd_popup: PopupSlot::new(),
+            find_popup: PopupSlot::new(),
             popup_plans: AllPopupPlans::default(),
             boot_hardware_accel,
             pending_restart: false,
@@ -1021,6 +1110,47 @@ impl ZynknShell {
             gpu_warned_keys: HashSet::new(),
             tab_hidden_since: HashMap::new(),
             suspended_tabs: HashSet::new(),
+            cmd_palette_open: false,
+            cmd_query: String::new(),
+            cmd_selected: 0,
+            cmd_focus: cx.focus_handle(),
+            find_open: false,
+            find_query: String::new(),
+            find_case_sensitive: false,
+            find_active: 0,
+            find_total: 0,
+            find_focus: cx.focus_handle(),
+            eco_mode: false,
+            split_ratio: 0.5,
+            process_failed_count: 0,
+            site_permissions,
+            seen_permissions: Vec::new(),
+            clear_hours: 1,
+            clear_mask_cookies: false,
+            clear_mask_cache: true,
+            clear_mask_storage: false,
+            clear_mask_history: false,
+            session_snapshots,
+            snapshot_name_input: String::new(),
+            active_sys_field: 0,
+            settings_input_focus: false,
+            ai_provider: "ollama".to_string(),
+            ai_model: "llama3.2".to_string(),
+            ai_endpoint: "http://127.0.0.1:11434".to_string(),
+            ai_api_key_input: String::new(),
+            ai_keys_saved,
+            ai_prompt_input: String::new(),
+            ai_response: String::new(),
+            ai_busy: false,
+            ai_status: None,
+            ai_pending_mode: None,
+            custom_theme,
+            custom_bg_root_in: format!("#{:06x}", custom_theme.map(|p| p.bg_root).unwrap_or(0x0E0F12)),
+            custom_bg_panel_in: format!("#{:06x}", custom_theme.map(|p| p.bg_panel).unwrap_or(0x16181D)),
+            custom_accent_in: format!("#{:06x}", custom_accent_override.unwrap_or(0x8B7CFF)),
+            custom_text_in: format!("#{:06x}", custom_theme.map(|p| p.text_primary).unwrap_or(0xF3F4F6)),
+            custom_theme_field: 0,
+            custom_accent_override,
             last_vp_w: 1360.0,
             last_vp_h: 840.0,
             current_tab_w: 164.0,
@@ -1087,6 +1217,8 @@ impl ZynknShell {
                             shell.sph_popup.hwnd,
                             shell.tip_popup.hwnd,
                             shell.toast_popup.hwnd,
+                            shell.cmd_popup.hwnd,
+                            shell.find_popup.hwnd,
                         ]
                         .into_iter()
                         .flatten()
@@ -1375,14 +1507,16 @@ impl ZynknShell {
                                 continue;
                             }
                             if tab.status == TabStatus::Sleeping
+                                || tab.pinned
                                 || tab.is_playing_audio
                                 || !shell.engine.has_live_browser(tab.id)
                             {
                                 shell.tab_hidden_since.remove(&tab.id);
                                 continue;
                             }
+                            let suspend_secs = if shell.eco_mode { 15 } else { 45 };
                             let since = *shell.tab_hidden_since.entry(tab.id).or_insert(now);
-                            if now.duration_since(since) >= Duration::from_secs(45)
+                            if now.duration_since(since) >= Duration::from_secs(suspend_secs)
                                 && !shell.suspended_tabs.contains(&tab.id)
                             {
                                 to_suspend.push(tab.id);
@@ -1410,7 +1544,9 @@ impl ZynknShell {
                         | ((shell.context_menu.is_some() as u32) << 9)
                         | ((shell.tab_context_menu.is_some() as u32) << 10)
                         | ((shell.hovered_tab.is_some() as u32) << 11)
-                        | ((!shell.toasts.is_empty() as u32) << 13);
+                        | ((!shell.toasts.is_empty() as u32) << 13)
+                        | ((shell.cmd_palette_open as u32) << 14)
+                        | ((shell.find_open as u32) << 15);
                     let popup_changed = popup_mask != last_popup_mask;
                     last_popup_mask = popup_mask;
                     let media_tick = shell.media_popup_open
@@ -1839,6 +1975,606 @@ impl ZynknShell {
         self.toast_popup.hwnd = Some(hwnd);
         self.toast_popup.opening = false;
     }
+    pub(crate) fn register_cmd_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.cmd_popup.hwnd = Some(hwnd);
+        self.cmd_popup.opening = false;
+    }
+    pub(crate) fn register_find_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.find_popup.hwnd = Some(hwnd);
+        self.find_popup.opening = false;
+    }
+
+    pub(crate) fn effective_palette(&self) -> ThemePalette {
+        self.custom_theme.unwrap_or_else(|| self.theme_preset.palette())
+    }
+
+    pub(crate) fn active_accent_hex(&self) -> u32 {
+        if let Some(a) = self.custom_accent_override {
+            return a;
+        }
+        self.current_workspace().2
+    }
+
+    pub(crate) fn is_active_workspace_incognito(&self) -> bool {
+        self.current_workspace().3
+    }
+
+    pub(crate) fn open_command_palette(&mut self, cx: &mut Context<Self>) {
+        let open = !self.cmd_palette_open;
+        self.close_all_popups_except(open.then_some(PopupKind::Cmd));
+        self.cmd_palette_open = open;
+        if open {
+            self.cmd_query.clear();
+            self.cmd_selected = 0;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_command_palette(&mut self, cx: &mut Context<Self>) {
+        self.cmd_palette_open = false;
+        self.cmd_query.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn execute_palette_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
+        self.cmd_palette_open = false;
+        self.cmd_query.clear();
+        match action {
+            PaletteAction::SwitchTab(ws, tid) => {
+                self.state.active_workspace = ws;
+                let _ = self.state.select_tab(tid);
+                self.settings_page = None;
+                if let Some(tab) = self.state.active_tab() {
+                    self.omnibox_text = self.display_url_for_omnibox(&tab.url);
+                }
+            }
+            PaletteAction::Navigate(url) => {
+                self.settings_page = None;
+                self.open_url_in_new_tab(&url, cx);
+            }
+            PaletteAction::Command(cmd) => match cmd {
+                "open_system" => self.open_settings_section(SettingsSection::System, cx),
+                "open_store" => self.open_extensions_store(cx),
+                "open_appearance" => self.open_settings_section(SettingsSection::Appearance, cx),
+                "sleep_inactive" => self.sleep_all_inactive_tabs(cx),
+                "toggle_pin" => {
+                    if let Some(id) = self.state.active_tab {
+                        self.toggle_pin_tab(id, cx);
+                    }
+                }
+                "toggle_mute" => {
+                    if let Some(id) = self.state.active_tab {
+                        self.toggle_mute_tab(id, cx);
+                    }
+                }
+                "toggle_eco" => self.toggle_eco_mode(cx),
+                _ => {
+                    self.pending_shortcut_action = Some(cmd.to_string());
+                }
+            },
+            PaletteAction::SetTheme(preset) => {
+                self.theme_preset = preset;
+                self.custom_theme = None;
+                self.custom_accent_override = None;
+                self.session_dirty = true;
+                self.push_toast(
+                    ToastSeverity::Info,
+                    "Tema aplicado",
+                    preset.label(),
+                    None,
+                    Some(Duration::from_secs(3)),
+                    cx,
+                );
+            }
+            PaletteAction::OpenExtPopup(id) => {
+                if let Some(ext) = self.extensions.iter().find(|e| e.manifest.id == id).cloned() {
+                    if let Some(rel) = ext.manifest.popup {
+                        let norm = ext.dir.join(rel).to_string_lossy().replace('\\', "/");
+                        self.open_extension_popup_panel(&ext.manifest.name, &format!("file:///{norm}"), cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.find_open = true;
+        self.close_all_popups_except(Some(PopupKind::Find));
+        if !self.find_query.is_empty() {
+            self.run_find_query(0, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_active = 0;
+        self.find_total = 0;
+        if let Some(tid) = self.state.active_tab {
+            self.engine.clear_find_highlights(tid);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn run_find_query(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some(tid) = self.state.active_tab {
+            self.engine
+                .find_in_page(tid, &self.find_query, self.find_case_sensitive, delta);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_find(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.run_find_query(delta, cx);
+    }
+
+    pub(crate) fn toggle_pin_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let mut pinned_now = false;
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.pinned = !tab.pinned;
+            pinned_now = tab.pinned;
+        }
+        self.session_dirty = true;
+        self.push_toast(
+            ToastSeverity::Info,
+            if pinned_now { "Pestaña fijada" } else { "Pestaña desfijada" },
+            if pinned_now { "Protegida contra cierre accidental y auto-sleep." } else { "Ya puede cerrarse o suspenderse normalmente." },
+            None,
+            Some(Duration::from_secs(3)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_mute_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let mut muted_now = false;
+        let mut vol = 1.0f32;
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.is_muted = !tab.is_muted;
+            muted_now = tab.is_muted;
+            vol = tab.volume;
+        }
+        self.engine.set_tab_audio(tab_id, vol, muted_now);
+        cx.notify();
+    }
+
+    pub(crate) fn new_incognito_workspace(&mut self, cx: &mut Context<Self>) {
+        let ws = self.state.create_workspace("Incógnito", GroupColor::Iris, true);
+        self.state.active_workspace = ws;
+        let tid = self.state.create_tab(ws, None, "Nueva pestaña (Incógnito)", "https://duckduckgo.com/");
+        self.engine.set_tab_incognito(tid, true);
+        let _ = self.state.select_tab(tid);
+        self.settings_page = None;
+        self.omnibox_text = "https://duckduckgo.com/".to_string();
+        self.push_toast(
+            ToastSeverity::Info,
+            "Espacio Incógnito (InPrivate)",
+            "Las cookies, caché e historial de estas pestañas no se guardan.",
+            None,
+            Some(Duration::from_secs(5)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn capture_active_png(&mut self, cx: &mut Context<Self>) {
+        let Some(tid) = self.state.active_tab else { return };
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let dest = PathBuf::from(&self.downloads_dir).join(format!("zynkn-captura-{ts}.png"));
+        self.engine.capture_page_png(tid, dest);
+        cx.notify();
+    }
+
+    pub(crate) fn export_active_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(tid) = self.state.active_tab else { return };
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let dest = PathBuf::from(&self.downloads_dir).join(format!("zynkn-pagina-{ts}.pdf"));
+        self.engine.export_page_pdf(tid, dest);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_eco_mode(&mut self, cx: &mut Context<Self>) {
+        self.eco_mode = !self.eco_mode;
+        if self.eco_mode {
+            self.max_live_bg_tabs = self.max_live_bg_tabs.min(3);
+            self.auto_sleep_enabled = true;
+        }
+        self.push_toast(
+            ToastSeverity::Info,
+            if self.eco_mode { "Eco Mode activado" } else { "Eco Mode desactivado" },
+            if self.eco_mode { "TrySuspend() en 15 s y máximo 3 pestañas vivas en fondo." } else { "Tiempos estándar restaurados (45 s)." },
+            None,
+            Some(Duration::from_secs(4)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn sleep_inactive_tabs(&mut self, cx: &mut Context<Self>) {
+        self.sleep_all_inactive_tabs(cx);
+    }
+
+    pub(crate) fn copy_system_diagnostic(&mut self, cx: &mut Context<Self>) {
+        let ui_mb = self.state.perf.ui_process_ram_mb;
+        let tot_mb = self.state.perf.total_process_tree_ram_mb;
+        let report = format!(
+            "ZynkN v{}\nOS: {}\nMotor: {}\nGPU WebView2 al arrancar: {}\nEco Mode: {}\nUI RAM priv: {:.1} MB\nTree RAM priv: {:.1} MB ({} procs)\nTabs totales: {} | Suspendidas: {}\nBloqueos Escudo: {}\nFallos ProcessFailed: {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            zynkn_engine::active_engine_label(),
+            self.boot_hardware_accel,
+            self.eco_mode,
+            ui_mb,
+            tot_mb,
+            self.state.perf.process_count,
+            self.state.tabs.len(),
+            self.suspended_tabs.len(),
+            self.blocked_requests,
+            self.process_failed_count,
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(report));
+        self.push_toast(
+            ToastSeverity::Info,
+            "Diagnóstico copiado",
+            "Informe técnico listo en el portapapeles.",
+            None,
+            Some(Duration::from_secs(4)),
+            cx,
+        );
+    }
+
+    pub(crate) fn save_current_snapshot(&mut self, cx: &mut Context<Self>) {
+        let name = if self.snapshot_name_input.trim().is_empty() {
+            self.current_workspace().1
+        } else {
+            self.snapshot_name_input.trim().to_string()
+        };
+        let ws = self.state.active_workspace;
+        let tabs: Vec<(String, String, bool)> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws && t.url.starts_with("http"))
+            .map(|t| (t.title.clone(), t.url.clone(), t.pinned))
+            .collect();
+        if tabs.is_empty() {
+            self.push_toast(ToastSeverity::Warning, "Snapshot vacío", "Abre al menos una web http(s) en este espacio.", None, Some(Duration::from_secs(4)), cx);
+            return;
+        }
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        self.session_snapshots.insert(0, SessionSnapshot { name: name.clone(), created_at: format!("TS {ts}"), tabs });
+        self.snapshot_name_input.clear();
+        if let Ok(raw) = serde_json::to_string_pretty(&self.session_snapshots) {
+            let _ = std::fs::write(resolve_profile_dir().join("session_snapshots.json"), raw);
+        }
+        self.push_toast(ToastSeverity::Info, "Snapshot guardado", name, None, Some(Duration::from_secs(4)), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn restore_snapshot(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(sn) = self.session_snapshots.get(idx).cloned() else { return };
+        let ws = self.state.create_workspace(&sn.name, GroupColor::Cyan, false);
+        self.state.active_workspace = ws;
+        let mut first = None;
+        for (title, url, pinned) in sn.tabs {
+            let tid = self.state.create_tab(ws, None, &title, &url);
+            if let Some(t) = self.state.tabs.iter_mut().find(|t| t.id == tid) {
+                t.pinned = pinned;
+            }
+            if first.is_none() {
+                first = Some(tid);
+            }
+        }
+        if let Some(fid) = first {
+            let _ = self.state.select_tab(fid);
+        }
+        self.settings_page = None;
+        self.session_dirty = true;
+        cx.notify();
+    }
+
+    pub(crate) fn delete_snapshot(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.session_snapshots.len() {
+            self.session_snapshots.remove(idx);
+            if let Ok(raw) = serde_json::to_string_pretty(&self.session_snapshots) {
+                let _ = std::fs::write(resolve_profile_dir().join("session_snapshots.json"), raw);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn save_ai_api_key(&mut self, cx: &mut Context<Self>) {
+        let key = self.ai_api_key_input.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        self.ai_keys_saved.insert(self.ai_provider.clone(), key);
+        self.ai_api_key_input.clear();
+        match zynkn_engine::vault::save_ai_keys(&resolve_profile_dir(), &self.ai_keys_saved) {
+            Ok(()) => {
+                self.ai_status = Some(("Clave cifrada y guardada en ai_keys.dpapi".into(), true));
+            }
+            Err(e) => {
+                self.ai_status = Some((format!("Error DPAPI: {e}"), false));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn run_ai_page_action(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if self.is_active_workspace_incognito() {
+            self.ai_status = Some(("Bloqueado en espacios Incógnito".into(), false));
+            cx.notify();
+            return;
+        }
+        let Some(tid) = self.state.active_tab else { return };
+        self.ai_busy = true;
+        self.ai_status = Some(("Extrayendo contenido visible…".into(), true));
+        self.ai_pending_mode = Some(mode.to_string());
+        self.engine.extract_page_text(tid);
+        cx.notify();
+    }
+
+    pub(crate) fn run_ai_compare_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.is_active_workspace_incognito() {
+            self.ai_status = Some(("Bloqueado en espacios Incógnito".into(), false));
+            cx.notify();
+            return;
+        }
+        let ws = self.state.active_workspace;
+        let summary_input: String = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws)
+            .map(|t| format!("- {} ({})", t.title, t.url))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.spawn_ai_request(
+            "Resume y agrupa brevemente en español estas pestañas abiertas del espacio actual.",
+            summary_input,
+            cx,
+        );
+    }
+
+    fn spawn_ai_request(&mut self, sys_prompt: &'static str, user_prompt: String, cx: &mut Context<Self>) {
+        let prov = self.ai_provider.clone();
+        let ep = self.ai_endpoint.clone();
+        let model = self.ai_model.clone();
+        let api_key = self.ai_keys_saved.get(&prov).cloned().unwrap_or_default();
+        self.ai_busy = true;
+        self.ai_status = Some((format!("Consultando {prov} ({model})…"), true));
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    zynkn_engine::cloud::call_ai_chat(&prov, &ep, &model, &api_key, sys_prompt, &user_prompt)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.ai_busy = false;
+                match res {
+                    Ok(txt) => {
+                        s.ai_response = txt;
+                        s.ai_status = Some(("Respuesta completada".into(), true));
+                    }
+                    Err(e) => {
+                        s.ai_status = Some((format!("{e}"), false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn execute_clear_browsing_data(&mut self, cx: &mut Context<Self>) {
+        let mut mask = 0u32;
+        if self.clear_mask_cookies { mask |= 1 << 6; } // COOKIES
+        if self.clear_mask_cache { mask |= 1 << 4; }   // DISK_CACHE
+        if self.clear_mask_storage { mask |= 1 << 1; } // ALL_DOM_STORAGE
+        if self.clear_mask_history {
+            mask |= 1 << 7; // BROWSING_HISTORY
+            self.history_items.clear();
+            self.session_dirty = true;
+        }
+        if mask == 0 {
+            self.push_toast(ToastSeverity::Warning, "Selecciona qué borrar", "Marca al menos Cookies, Caché, localStorage o Historial.", None, Some(Duration::from_secs(4)), cx);
+            return;
+        }
+        self.engine.clear_browsing_data(mask, self.clear_hours);
+        cx.notify();
+    }
+
+    pub(crate) fn set_site_perm(
+        &mut self,
+        domain: &str,
+        kind: &str,
+        decision: Option<zynkn_engine::shared::PermissionDecision>,
+        cx: &mut Context<Self>,
+    ) {
+        self.site_permissions.set(domain, kind, decision);
+        self.site_permissions.save(&resolve_profile_dir());
+        self.engine.set_site_permissions(self.site_permissions.clone());
+        cx.notify();
+    }
+
+    pub(crate) fn apply_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let base = self.theme_preset.palette();
+        let bg_root = icons::parse_hex_color(&self.custom_bg_root_in, base.bg_root);
+        let bg_panel = icons::parse_hex_color(&self.custom_bg_panel_in, base.bg_panel);
+        let acc = icons::parse_hex_color(&self.custom_accent_in, 0x8B7CFF);
+        let text_primary = icons::parse_hex_color(&self.custom_text_in, base.text_primary);
+        let r = (bg_root >> 16) & 0xFF;
+        let g = (bg_root >> 8) & 0xFF;
+        let b = bg_root & 0xFF;
+        let is_light = (r * 299 + g * 587 + b * 114) / 1000 > 140;
+        let pal = ThemePalette {
+            bg_root,
+            bg_tab_strip: bg_panel,
+            bg_address_bar: bg_panel,
+            bg_bookmarks: bg_panel,
+            bg_panel,
+            bg_pill: if is_light { 0xE2E8F0 } else { 0x252834 },
+            bg_pill_hover: if is_light { 0xCBD5E1 } else { 0x323646 },
+            border_subtle: if is_light { 0xCBD5E1 } else { 0x2D3140 },
+            border_strong: if is_light { 0x94A3B8 } else { 0x3F4458 },
+            text_primary,
+            text_muted: if is_light { 0x475569 } else { 0xA1A7B8 },
+            text_dim: if is_light { 0x64748B } else { 0x6F7689 },
+            is_light,
+        };
+        self.custom_theme = Some(pal);
+        self.custom_accent_override = Some(acc);
+        let payload = serde_json::json!({ "palette": pal, "accent": acc });
+        if let Ok(raw) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(resolve_profile_dir().join("custom_theme.json"), raw);
+        }
+        self.push_toast(ToastSeverity::Info, "Tema personalizado aplicado", "Guardado en custom_theme.json.", None, Some(Duration::from_secs(3)), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn export_custom_theme_json(&mut self, cx: &mut Context<Self>) {
+        let pal = self.effective_palette();
+        let acc = self.active_accent_hex();
+        let payload = serde_json::json!({ "palette": pal, "accent": acc });
+        let dest = PathBuf::from(&self.downloads_dir).join("zynkn-tema-custom.json");
+        if let Ok(raw) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(&dest, raw);
+            self.push_toast(
+                ToastSeverity::Info,
+                "Tema exportado",
+                dest.to_string_lossy().into_owned(),
+                Some(ToastAction::OpenPath(dest.to_string_lossy().into_owned())),
+                Some(Duration::from_secs(6)),
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn import_custom_theme_json(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            cx.spawn(async move |this, cx| {
+                let path = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let ps = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'JSON (*.json)|*.json'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
+                        std::process::Command::new("powershell")
+                            .args(["-NoProfile", "-Command", ps])
+                            .output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .unwrap_or_default()
+                    })
+                    .await;
+                if path.is_empty() {
+                    return;
+                }
+                let _ = this.update(cx, |s, cx| {
+                    if let Ok(raw) = std::fs::read_to_string(&path) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            if let Some(pal) = v.get("palette").and_then(|p| serde_json::from_value::<ThemePalette>(p.clone()).ok()) {
+                                let acc = v.get("accent").and_then(|a| a.as_u64()).map(|a| a as u32);
+                                s.custom_theme = Some(pal);
+                                s.custom_accent_override = acc;
+                                s.custom_bg_root_in = format!("#{:06x}", pal.bg_root);
+                                s.custom_bg_panel_in = format!("#{:06x}", pal.bg_panel);
+                                s.custom_text_in = format!("#{:06x}", pal.text_primary);
+                                if let Some(a) = acc { s.custom_accent_in = format!("#{:06x}", a); }
+                                let _ = std::fs::write(resolve_profile_dir().join("custom_theme.json"), raw);
+                                s.push_toast(ToastSeverity::Info, "Tema importado", "Aplicado en vivo.", None, Some(Duration::from_secs(4)), cx);
+                                cx.notify();
+                            }
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn reset_custom_theme(&mut self, cx: &mut Context<Self>) {
+        self.custom_theme = None;
+        self.custom_accent_override = None;
+        let _ = std::fs::remove_file(resolve_profile_dir().join("custom_theme.json"));
+        cx.notify();
+    }
+
+    pub(crate) fn sync_remote_extensions_catalog(&mut self, cx: &mut Context<Self>) {
+        let base = self.sync_server_url.clone();
+        self.ext_status_msg = Some(("Consultando catálogo remoto…".into(), true));
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::fetch_remote_extensions_catalog(&base) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(list) => {
+                        let n = list.len();
+                        s.ext_status_msg = Some((format!("Catálogo sincronizado ({n} en servidor + 20 locales verificadas)."), true));
+                    }
+                    Err(_) => {
+                        s.ext_status_msg = Some(("Sin conexión al servidor remoto: usando catálogo local verificado (20 apps).".into(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn handle_sys_ai_theme_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let target: Option<&mut String> = match self.settings_page {
+            Some(SettingsSection::System) if self.active_sys_field == 1 => Some(&mut self.snapshot_name_input),
+            Some(SettingsSection::Ai) => match self.active_sys_field {
+                2 => Some(&mut self.ai_model),
+                3 => Some(&mut self.ai_endpoint),
+                4 => Some(&mut self.ai_api_key_input),
+                5 => Some(&mut self.ai_prompt_input),
+                _ => None,
+            },
+            Some(SettingsSection::Appearance) => match self.custom_theme_field {
+                1 => Some(&mut self.custom_bg_root_in),
+                2 => Some(&mut self.custom_bg_panel_in),
+                3 => Some(&mut self.custom_accent_in),
+                4 => Some(&mut self.custom_text_in),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(buf) = target else { return false };
+        let key = ev.keystroke.key.as_str();
+        if key == "backspace" {
+            buf.pop();
+            cx.notify();
+            return true;
+        }
+        if key == "enter" {
+            match self.settings_page {
+                Some(SettingsSection::System) => self.save_current_snapshot(cx),
+                Some(SettingsSection::Ai) if self.active_sys_field == 5 => self.run_ai_page_action("ask", cx),
+                Some(SettingsSection::Ai) if self.active_sys_field == 4 => self.save_ai_api_key(cx),
+                Some(SettingsSection::Appearance) => self.apply_custom_theme(cx),
+                _ => {}
+            }
+            return true;
+        }
+        if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt {
+            if let Some(ch) = &ev.keystroke.key_char {
+                if ch.chars().all(|c| !c.is_control()) {
+                    buf.push_str(ch);
+                    cx.notify();
+                    return true;
+                }
+            }
+        }
+        false
+    }
 
     pub(crate) fn needs_gpu_restart(&self) -> bool {
         self.network_cfg.hardware_acceleration != self.boot_hardware_accel
@@ -1893,6 +2629,21 @@ impl ZynknShell {
             Some(ToastAction::ReloadTab(tid)) => {
                 self.engine.reload(tid);
                 cx.notify();
+            }
+            Some(ToastAction::UndoCloseTab) => {
+                if let Some((ws, title, url)) = self.closed_tabs_stack.pop() {
+                    let tid = self.state.create_tab(ws, None, &title, &url);
+                    self.state.active_workspace = ws;
+                    let _ = self.state.select_tab(tid);
+                    self.omnibox_text = self.display_url_for_omnibox(&url);
+                    cx.notify();
+                }
+            }
+            Some(ToastAction::OpenPath(p)) => {
+                let _ = std::process::Command::new("explorer").arg(format!("/select,{p}")).spawn();
+            }
+            Some(ToastAction::OpenUpdates) => {
+                self.open_settings_section(SettingsSection::Updates, cx);
             }
             None => cx.notify(),
         }
@@ -2248,7 +2999,7 @@ impl ZynknShell {
     }
 
     pub(crate) fn palette(&self) -> ThemePalette {
-        self.theme_preset.palette()
+        self.effective_palette()
     }
 
     pub(crate) fn close_side_panel(&mut self, cx: &mut Context<Self>) {
@@ -2297,6 +3048,14 @@ impl ZynknShell {
                 self.extensions = self.engine.reload_extensions();
                 self.ext_status_msg = Some((format!("Instalada: {}", m.name), true));
                 self.session_dirty = true;
+                self.push_toast(
+                    ToastSeverity::Info,
+                    "Extensión instalada",
+                    format!("{} lista en el botón Puzzle.", m.name),
+                    None,
+                    Some(Duration::from_secs(4)),
+                    cx,
+                );
             }
             Err(e) => {
                 self.ext_status_msg = Some((e, false));
@@ -3722,6 +4481,15 @@ impl ZynknShell {
             self.omnibox_editing = false;
             self.omnibox_dragging = false;
         }
+        if !is(PopupKind::Cmd) {
+            self.cmd_palette_open = false;
+        }
+        if !is(PopupKind::Find) && self.find_open {
+            self.find_open = false;
+            if let Some(tid) = self.state.active_tab {
+                self.engine.clear_find_highlights(tid);
+            }
+        }
     }
 
     pub(crate) fn current_accent_color(&self) -> GroupColor {
@@ -3811,8 +4579,31 @@ impl ZynknShell {
     }
 
     fn build_saved_session(&self) -> SavedSession {
+        // Strictly exclude Incógnito (InPrivate) workspaces & tabs from persisted session.json!
+        let mut clean_state = self.state.clone();
+        let incog_ws: HashSet<WorkspaceId> = clean_state
+            .workspaces
+            .iter()
+            .filter(|w| w.incognito)
+            .map(|w| w.id)
+            .collect();
+        if !incog_ws.is_empty() {
+            clean_state.workspaces.retain(|w| !incog_ws.contains(&w.id));
+            clean_state.groups.retain(|g| !incog_ws.contains(&g.workspace_id));
+            clean_state.tabs.retain(|t| !incog_ws.contains(&t.workspace_id));
+            if incog_ws.contains(&clean_state.active_workspace) {
+                if let Some(first_ws) = clean_state.workspaces.first() {
+                    clean_state.active_workspace = first_ws.id;
+                }
+            }
+            if let Some(act) = clean_state.active_tab {
+                if !clean_state.tabs.iter().any(|t| t.id == act) {
+                    clean_state.active_tab = clean_state.tabs.first().map(|t| t.id);
+                }
+            }
+        }
         SavedSession {
-            state: self.state.clone(),
+            state: clean_state,
             auto_sleep_enabled: self.auto_sleep_enabled,
             max_live_bg_tabs: self.max_live_bg_tabs,
             bookmarks_open: self.bookmarks_open,
@@ -4234,10 +5025,18 @@ impl ZynknShell {
 
     fn toggle_split_view(&mut self, cx: &mut Context<Self>) {
         if self.split_tab.is_some() {
-            self.split_tab = None;
+            if (self.split_ratio - 0.5).abs() < 0.05 {
+                self.split_ratio = 0.65;
+            } else if (self.split_ratio - 0.65).abs() < 0.05 {
+                self.split_ratio = 0.35;
+            } else {
+                self.split_tab = None;
+                self.split_ratio = 0.5;
+            }
             cx.notify();
             return;
         }
+        self.split_ratio = 0.5;
         let active = self.state.active_tab;
         let ws = self.state.active_workspace;
         let candidate = self
@@ -4659,10 +5458,27 @@ impl ZynknShell {
                     }
                 }
                 EngineEvent::DownloadUpdated(info) => {
+                    let completed_now = info.is_complete
+                        && !self
+                            .downloads
+                            .iter()
+                            .any(|d| d.id == info.id && d.is_complete);
+                    let f_name = info.file_name.clone();
+                    let f_path = info.full_path.clone();
                     if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == info.id) {
                         *existing = info;
                     } else {
                         self.downloads.push(info);
+                    }
+                    if completed_now {
+                        self.push_toast(
+                            ToastSeverity::Info,
+                            "Descarga completada",
+                            f_name,
+                            Some(ToastAction::OpenPath(f_path)),
+                            Some(Duration::from_secs(7)),
+                            cx,
+                        );
                     }
                 }
                 EngineEvent::ShortcutTriggered { action } => {
@@ -4700,6 +5516,101 @@ impl ZynknShell {
                     self.state.perf.blocked_requests = total_blocked;
                 }
                 EngineEvent::TabClosed { .. } => {}
+                EngineEvent::FindResult { tab_id, active, total } => {
+                    if self.state.active_tab == Some(tab_id) {
+                        self.find_active = active;
+                        self.find_total = total;
+                    }
+                }
+                EngineEvent::PageTextExtracted { title, url, text, .. } => {
+                    if let Some(mode) = self.ai_pending_mode.take() {
+                        let sys = match mode.as_str() {
+                            "explain" => "Explica de forma clara y en viñetas los conceptos clave de esta página en español.",
+                            "ask" => "Responde en español basándote en el texto visible de esta página web.",
+                            _ => "Haz un resumen claro, estructurado y breve en español de esta página web.",
+                        };
+                        let user = if mode == "ask" && !self.ai_prompt_input.trim().is_empty() {
+                            format!("Pregunta: {}\n\nTítulo: {title}\nURL: {url}\n\n{text}", self.ai_prompt_input.trim())
+                        } else {
+                            format!("Título: {title}\nURL: {url}\n\n{text}")
+                        };
+                        self.spawn_ai_request(sys, user, cx);
+                    }
+                }
+                EngineEvent::CaptureCompleted { path, error, .. } => {
+                    if let Some(err) = error {
+                        self.push_toast(ToastSeverity::Warning, "Error al capturar", err, None, Some(Duration::from_secs(5)), cx);
+                    } else {
+                        self.push_toast(
+                            ToastSeverity::Info,
+                            "Captura PNG guardada",
+                            path.clone(),
+                            Some(ToastAction::OpenPath(path)),
+                            Some(Duration::from_secs(7)),
+                            cx,
+                        );
+                    }
+                }
+                EngineEvent::PdfExportCompleted { path, error, .. } => {
+                    if let Some(err) = error {
+                        self.push_toast(ToastSeverity::Warning, "Error exportando PDF", err, None, Some(Duration::from_secs(5)), cx);
+                    } else {
+                        self.push_toast(
+                            ToastSeverity::Info,
+                            "PDF exportado",
+                            path.clone(),
+                            Some(ToastAction::OpenPath(path)),
+                            Some(Duration::from_secs(7)),
+                            cx,
+                        );
+                    }
+                }
+                EngineEvent::BrowsingDataCleared { error } => {
+                    if let Some(err) = error {
+                        self.push_toast(ToastSeverity::Warning, "Error limpiando datos", err, None, Some(Duration::from_secs(5)), cx);
+                    } else {
+                        self.push_toast(ToastSeverity::Info, "Datos borrados", "Se limpiaron los datos seleccionados en WebView2.", None, Some(Duration::from_secs(4)), cx);
+                    }
+                }
+                EngineEvent::UserscriptXhrRequest { tab_id, ext_id, req_id, method, url, body } => {
+                    let allowlist = self
+                        .extensions
+                        .iter()
+                        .find(|e| e.manifest.id == ext_id)
+                        .map(|e| e.manifest.connect.clone())
+                        .unwrap_or_default();
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                zynkn_engine::cloud::fetch_url_for_userscript(
+                                    &method,
+                                    &url,
+                                    Some(&body),
+                                    &allowlist,
+                                )
+                            })
+                            .await;
+                        let _ = this.update(cx, |s, _| match res {
+                            Ok((status, text)) => {
+                                s.engine.reply_userscript_xhr(tab_id, req_id, status, &text, None);
+                            }
+                            Err(err) => {
+                                let msg = err.to_string();
+                                s.engine.reply_userscript_xhr(tab_id, req_id, 0, "", Some(&msg));
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                EngineEvent::ProcessFailedCountChanged { count } => {
+                    self.process_failed_count = count;
+                }
+                EngineEvent::PermissionSeen { domain, kind } => {
+                    if !self.seen_permissions.iter().any(|(d, k)| d == &domain && k == &kind) {
+                        self.seen_permissions.push((domain, kind));
+                    }
+                }
                 EngineEvent::GpuHealthWarning {
                     tab_id,
                     kind,
@@ -5054,7 +5965,8 @@ impl ZynknShell {
             });
 
         if let Some(sec) = secondary_opt {
-            let half = ((vp_w - SPLIT_DIVIDER_PX) * 0.5).max(1.0);
+            let ratio = self.split_ratio.clamp(0.25, 0.75);
+            let half = ((vp_w - SPLIT_DIVIDER_PX) * ratio).max(1.0);
             let left_w = (half * scale).round().max(1.0) as i32;
             let right_x = ((half + SPLIT_DIVIDER_PX) * scale).round() as i32;
             let right_w = ((vp_w - half - SPLIT_DIVIDER_PX) * scale).round().max(1.0) as i32;
@@ -5388,6 +6300,22 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
+        let cmd = if !minimized && self.cmd_palette_open {
+            let lx = ((vp_w - CMD_PALETTE_WIDTH) * 0.5).max(12.0);
+            let ly = (chrome_h + 36.0).min((vp_h - CMD_PALETTE_HEIGHT - 16.0).max(12.0));
+            make_plan(lx, ly, CMD_PALETTE_WIDTH, CMD_PALETTE_HEIGHT)
+        } else {
+            PopupPlan::default()
+        };
+
+        let find = if !minimized && self.find_open {
+            let lx = (vp_w - FIND_POPUP_WIDTH - 18.0).max(12.0);
+            let ly = (chrome_h + 8.0).max(8.0);
+            make_plan(lx, ly, FIND_POPUP_WIDTH, FIND_POPUP_HEIGHT)
+        } else {
+            PopupPlan::default()
+        };
+
         self.popup_plans = AllPopupPlans {
             sug,
             med,
@@ -5405,6 +6333,8 @@ impl ZynknShell {
             sph,
             tip,
             toast,
+            cmd,
+            find,
         };
     }
 
@@ -5699,6 +6629,14 @@ impl ZynknShell {
             self.open_extensions_store(cx);
             return;
         }
+        if lower == "zynkn://sistema" || lower == "zynkn://system" {
+            self.open_settings_section(SettingsSection::System, cx);
+            return;
+        }
+        if lower == "zynkn://ia" || lower == "zynkn://ai" {
+            self.open_settings_section(SettingsSection::Ai, cx);
+            return;
+        }
         let resolved = if lower == "zynkn://inicio" || lower == "zynkn://home" {
             format_welcome_url(
                 &self.welcome_url,
@@ -5788,13 +6726,30 @@ impl ZynknShell {
     }
 
     fn close_tab(&mut self, tab_id: TabId, _window: &Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.state.tabs.iter().find(|t| t.id == tab_id) {
-            self.closed_tabs_stack
-                .push((t.workspace_id, t.title.clone(), t.url.clone()));
-            if self.closed_tabs_stack.len() > 25 {
-                self.closed_tabs_stack.remove(0);
-            }
+        if self.state.tabs.iter().any(|t| t.id == tab_id && t.pinned) {
+            self.push_toast(
+                ToastSeverity::Info,
+                "Pestaña fijada",
+                "Desfíjala desde el menú contextual antes de cerrarla.",
+                None,
+                Some(Duration::from_secs(3)),
+                cx,
+            );
+            return;
         }
+        let closed_title = if let Some(t) = self.state.tabs.iter().find(|t| t.id == tab_id) {
+            let ws_incog = self.state.workspaces.iter().any(|w| w.id == t.workspace_id && w.incognito);
+            if !ws_incog {
+                self.closed_tabs_stack
+                    .push((t.workspace_id, t.title.clone(), t.url.clone()));
+                if self.closed_tabs_stack.len() > 25 {
+                    self.closed_tabs_stack.remove(0);
+                }
+            }
+            (!ws_incog).then(|| t.title.clone())
+        } else {
+            None
+        };
         self.engine.close_tab(tab_id);
         self.mru_tabs.retain(|&id| id != tab_id);
         self.tab_thumbnails.remove(&tab_id);
@@ -5817,6 +6772,16 @@ impl ZynknShell {
             self.omnibox_text.clear();
             self.omnibox_anchor = 0;
             self.omnibox_cursor = 0;
+        }
+        if let Some(ct) = closed_title {
+            self.push_toast(
+                ToastSeverity::Info,
+                "Pestaña cerrada",
+                ct,
+                Some(ToastAction::UndoCloseTab),
+                Some(Duration::from_secs(5)),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -5924,6 +6889,13 @@ impl ZynknShell {
                 }
             }
             "focus_omnibox" => self.focus_omnibox_select_all(window, cx),
+            "command_palette" => self.open_command_palette(cx),
+            "find_in_page" => self.open_find(cx),
+            "capture_png" => self.capture_active_png(cx),
+            "export_pdf" => self.export_active_pdf(cx),
+            "new_incognito" => self.new_incognito_workspace(cx),
+            "ai_sidecar" => self.open_settings_section(SettingsSection::Ai, cx),
+            "clear_data" => self.open_settings_section(SettingsSection::Privacy, cx),
             "reopen_tab" => self.reopen_last_closed_tab(window, cx),
             "new_tab" => self.new_tab(window, cx),
             "close_tab" => {
@@ -6002,12 +6974,23 @@ impl ZynknShell {
         let key = event.keystroke.key.as_str();
 
         if key == "escape" {
+            if self.cmd_palette_open {
+                self.close_command_palette(cx);
+                return;
+            }
+            if self.find_open {
+                self.close_find(cx);
+                return;
+            }
             if self.glance_active {
                 self.close_side_panel(cx);
             }
             self.close_all_popups_except(None);
             self.context_menu_opened_at = None;
             cx.notify();
+            return;
+        }
+        if !ctrl && !alt && self.handle_sys_ai_theme_key(event, cx) {
             return;
         }
         let action: Option<&str> = if key.eq_ignore_ascii_case("f12")
@@ -6018,6 +7001,20 @@ impl ZynknShell {
             Some("reload")
         } else if (ctrl && key.eq_ignore_ascii_case("l")) || (alt && key.eq_ignore_ascii_case("d")) {
             Some("focus_omnibox")
+        } else if ctrl && key.eq_ignore_ascii_case("k") {
+            Some("command_palette")
+        } else if ctrl && key.eq_ignore_ascii_case("f") {
+            Some("find_in_page")
+        } else if ctrl && key.eq_ignore_ascii_case("p") {
+            Some("export_pdf")
+        } else if ctrl && shift && key.eq_ignore_ascii_case("s") {
+            Some("capture_png")
+        } else if ctrl && shift && key.eq_ignore_ascii_case("n") {
+            Some("new_incognito")
+        } else if ctrl && shift && key.eq_ignore_ascii_case("a") {
+            Some("ai_sidecar")
+        } else if ctrl && shift && (key == "delete" || key == "backspace") {
+            Some("clear_data")
         } else if ctrl && shift && key.eq_ignore_ascii_case("t") {
             Some("reopen_tab")
         } else if ctrl && key.eq_ignore_ascii_case("t") {
@@ -6253,6 +7250,8 @@ impl ZynknShell {
             &mut self.sph_popup,
             &mut self.tip_popup,
             &mut self.toast_popup,
+            &mut self.cmd_popup,
+            &mut self.find_popup,
         ] {
             slot.visible = false;
             slot.last_plan = PopupPlan::default();
@@ -6305,6 +7304,8 @@ impl ZynknShell {
                             &mut shell.sph_popup,
                             &mut shell.tip_popup,
                             &mut shell.toast_popup,
+                            &mut shell.cmd_popup,
+                            &mut shell.find_popup,
                         ]
                         .into_iter()
                         .filter_map(|slot| slot.handle.take())
@@ -6761,6 +7762,7 @@ impl Render for ZynknShell {
                                                     self.split_tab == Some(tab.id),
                                                     g_color,
                                                     true,
+                                                    tab.pinned,
                                                     tab_w,
                                                     drag_off,
                                                     fav,
@@ -6817,6 +7819,7 @@ impl Render for ZynknShell {
                                         self.split_tab == Some(tab.id),
                                         accent,
                                         false,
+                                        tab.pinned,
                                         tab_w,
                                         drag_off,
                                         fav,
@@ -7789,6 +8792,8 @@ fn collect_popup_ops(
         (PopupKind::Sph, s.sph_popup.hwnd, s.sph_popup.opening, s.sph_popup.visible, s.sph_popup.last_plan),
         (PopupKind::Tip, s.tip_popup.hwnd, s.tip_popup.opening, s.tip_popup.visible, s.tip_popup.last_plan),
         (PopupKind::Toast, s.toast_popup.hwnd, s.toast_popup.opening, s.toast_popup.visible, s.toast_popup.last_plan),
+        (PopupKind::Cmd, s.cmd_popup.hwnd, s.cmd_popup.opening, s.cmd_popup.visible, s.cmd_popup.last_plan),
+        (PopupKind::Find, s.find_popup.hwnd, s.find_popup.opening, s.find_popup.visible, s.find_popup.last_plan),
     ];
 
     let mut win32_ops = Vec::new();
@@ -7813,6 +8818,8 @@ fn collect_popup_ops(
             PopupKind::Sph => plans.sph,
             PopupKind::Tip => plans.tip,
             PopupKind::Toast => plans.toast,
+            PopupKind::Cmd => plans.cmd,
+            PopupKind::Find => plans.find,
         };
         if plan.visible {
             if let Some(hwnd) = hwnd {
@@ -7848,7 +8855,7 @@ fn spawn_popup_by_kind(
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
         titlebar: None,
-        focus: false,
+        focus: matches!(kind, PopupKind::Cmd | PopupKind::Find),
         show: true,
         kind: WindowKind::PopUp,
         is_movable: false,
@@ -7874,6 +8881,8 @@ fn spawn_popup_by_kind(
         PopupKind::Sph => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SidePanelHeaderPopup::new(w))),
         PopupKind::Tip => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TooltipPopup::new(w))),
         PopupKind::Toast => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ToastPopup::new(w))),
+        PopupKind::Cmd => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| CommandPalettePopup::new(w))),
+        PopupKind::Find => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| FindPopup::new(w))),
     }
 }
 
@@ -7895,6 +8904,8 @@ fn slot_mut(s: &mut ZynknShell, kind: PopupKind) -> &mut PopupSlot {
         PopupKind::Sph => &mut s.sph_popup,
         PopupKind::Tip => &mut s.tip_popup,
         PopupKind::Toast => &mut s.toast_popup,
+        PopupKind::Cmd => &mut s.cmd_popup,
+        PopupKind::Find => &mut s.find_popup,
     }
 }
 
@@ -8073,13 +9084,15 @@ fn render_tab_pill(
     is_split_secondary: bool,
     group_color: u32,
     in_group: bool,
+    is_pinned: bool,
     tab_w: f32,
     drag_offset: Option<(f32, f32, bool)>,
     favicon: Option<Arc<Image>>,
     cx: &mut Context<ZynknShell>,
 ) -> gpui::Div {
-    let show_close = is_active || tab_w >= 82.0;
-    let compact = tab_w < 84.0;
+    let show_close = !is_pinned && (is_active || tab_w >= 82.0);
+    let eff_w = if is_pinned { 34.0 } else { tab_w };
+    let compact = is_pinned || tab_w < 84.0;
     let is_dragging = drag_offset.is_some();
     let (dx, dy, tear_ready) = drag_offset.unwrap_or((0.0, 0.0, false));
     let dot_color = match status {
@@ -8151,8 +9164,9 @@ fn render_tab_pill(
                 .top(px((dy * 0.25).clamp(-5.0, 12.0)))
         })
         .h(px(if in_group { 25.0 } else { 29.0 }))
-        .w(px(tab_w))
-        .px(px(if compact { 6.0 } else { 8.0 }))
+        .w(px(eff_w))
+        .px(px(if is_pinned { 0.0 } else if compact { 6.0 } else { 8.0 }))
+        .when(is_pinned, |el| el.justify_center())
         .rounded(px(8.0))
         .bg(if is_dragging {
             rgba((group_color << 8) | 0x42)
@@ -8183,22 +9197,24 @@ fn render_tab_pill(
         } else {
             favicon_element(favicon, 13.0, dot_color)
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_xs()
-                .font_weight(if is_active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(text_color))
-                .child(title),
-        )
+        .when(!is_pinned, |el| {
+            el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .font_weight(if is_active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(text_color))
+                    .child(title),
+            )
+        })
         .when((is_playing_audio || is_muted) && tab_w >= 72.0, |el| {
             el.child(
                 div()

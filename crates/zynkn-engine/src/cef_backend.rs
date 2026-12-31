@@ -850,6 +850,28 @@ impl CefEngine {
 
     pub fn resume_tab(&self, _tab_id: TabId) {}
 
+    pub fn set_tab_incognito(&self, _tab_id: TabId, _incognito: bool) {}
+
+    pub fn find_in_page(&self, _tab_id: TabId, _query: &str, _case_sensitive: bool, _delta: i32) {}
+
+    pub fn clear_find_highlights(&self, _tab_id: TabId) {}
+
+    pub fn extract_page_text(&self, _tab_id: TabId) {}
+
+    pub fn capture_page_png(&self, _tab_id: TabId, _dest: PathBuf) {}
+
+    pub fn export_page_pdf(&self, _tab_id: TabId, _dest: PathBuf) {}
+
+    pub fn clear_browsing_data(&self, _kind_mask: u32, _hours_back: u32) {}
+
+    pub fn set_site_permissions(&self, _cfg: crate::shared::SitePermissionsConfig) {}
+
+    pub fn reply_userscript_xhr(&self, _tab_id: TabId, _req_id: u64, _status: u32, _body: &str, _error: Option<&str>) {}
+
+    pub fn process_failed_count(&self) -> u64 {
+        0
+    }
+
     pub fn execute_js(&self, tab_id: TabId, js: &str) {
         let Some(browser) = self.browser_for(tab_id) else {
             return;

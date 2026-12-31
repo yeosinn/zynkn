@@ -21,6 +21,8 @@ pub(crate) enum SettingsSection {
     Dock,
     Import,
     Sync,
+    System,
+    Ai,
     Updates,
 }
 
@@ -35,6 +37,8 @@ impl SettingsSection {
         Self::Import,
         Self::Extensions,
         Self::Downloads,
+        Self::System,
+        Self::Ai,
         Self::Updates,
     ];
 
@@ -49,6 +53,8 @@ impl SettingsSection {
             Self::Extensions => "Extensiones",
             Self::Downloads => "Descargas",
             Self::Sync => "Account Hub",
+            Self::System => "Sistema / Eco",
+            Self::Ai => "AI Sidecar",
             Self::Updates => "Actualizaciones",
         }
     }
@@ -64,6 +70,8 @@ impl SettingsSection {
             Self::Extensions => icons::PUZZLE,
             Self::Downloads => icons::DOWNLOAD,
             Self::Sync => icons::USER,
+            Self::System => icons::GAUGE,
+            Self::Ai => icons::SPARKLES,
             Self::Updates => icons::ARROW_UP_CIRCLE,
         }
     }
@@ -230,6 +238,8 @@ pub(crate) fn render_settings_page(
         SettingsSection::Extensions => render_extensions(shell, accent, cx).into_any_element(),
         SettingsSection::Downloads => render_downloads(shell, accent, cx).into_any_element(),
         SettingsSection::Sync => render_sync(shell, accent, cx).into_any_element(),
+        SettingsSection::System => crate::system_view::render_system_dashboard(shell, accent, cx).into_any_element(),
+        SettingsSection::Ai => crate::system_view::render_ai_sidecar(shell, accent, cx).into_any_element(),
         SettingsSection::Updates => render_updates(shell, accent, cx).into_any_element(),
     };
 
@@ -634,6 +644,7 @@ fn render_appearance(
                                 .id(SharedString::from(format!("theme-{}", preset.label())))
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.theme_preset = preset;
+                                    s.custom_theme = None;
                                     s.session_dirty = true;
                                     cx.notify();
                                 }))
@@ -780,6 +791,7 @@ fn render_appearance(
                     },
                 )),
         )
+        .child(crate::system_view::render_custom_theme_card(shell, accent, cx))
 }
 
 fn render_privacy(
@@ -1090,6 +1102,7 @@ fn render_privacy(
                         ),
                 ),
         )
+        .child(crate::system_view::render_privacy_tools_card(shell, accent, cx))
         .child(
             card()
                 .child(
@@ -1428,7 +1441,7 @@ fn render_extensions(
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
     let ext_dir = shell.engine.extensions_dir();
-    let pal = shell.theme_preset.palette();
+    let pal = shell.effective_palette();
     let theme_slug = shell.theme_slug();
     let active_tab = shell.ext_tab;
     let query = shell.ext_search.trim().to_lowercase();
@@ -1592,6 +1605,26 @@ fn render_extensions(
                                         .cursor_pointer()
                                         .child(icons::icon(icons::REFRESH, 12.5, accent))
                                         .child("Recargar"),
+                                )
+                                .child(
+                                    div()
+                                        .id("sext-sync-remote")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.sync_remote_extensions_catalog(cx);
+                                        }))
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgb(pal.bg_pill))
+                                        .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_xs()
+                                        .text_color(rgb(pal.text_primary))
+                                        .cursor_pointer()
+                                        .child(icons::icon(icons::CLOUD, 12.5, accent))
+                                        .child("Sincronizar catálogo"),
                                 ),
                         ),
                 )
