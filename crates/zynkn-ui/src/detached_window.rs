@@ -17,7 +17,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 use zynkn_core::{PageThemeMode, TabId, normalize_omnibox_input};
-use zynkn_engine::cef_backend::{DetachedBrowser, DetachedLauncher};
+use zynkn_engine::{DetachedBrowser, DetachedLauncher};
 use zynkn_engine::{
     EngineEvent, NativeParentHandle, SurfaceBounds, apply_window_icon_png, focus_host_window,
 };

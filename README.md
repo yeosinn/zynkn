@@ -7,14 +7,14 @@
 
   <h1>ZynkN</h1>
 
-  <p><strong>Navegador de escritorio nativo en Rust a 120 FPS con Chromium/CEF 158, bajo consumo de RAM, bóveda DPAPI y ZynkN Cloud.</strong></p>
+  <p><strong>Navegador de escritorio nativo en Rust a 120 FPS con Edge WebView2 (Windows), soporte H.264/AAC/Widevine DRM, bajo consumo de RAM, bóveda DPAPI y ZynkN Cloud.</strong></p>
 
   <p>
     <a href="https://n.zynkapp.es/"><img src="https://img.shields.io/badge/web-n.zynkapp.es-8B7CFF?style=flat-square" alt="Web" /></a>
     <a href="https://github.com/yeosinn/zynkn/releases/latest"><img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform" /></a>
     <img src="https://img.shields.io/badge/Rust-2024-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
     <img src="https://img.shields.io/badge/UI-GPUI%200.3%20(D3D11)-8B7CFF?style=flat-square" alt="GPUI" />
-    <img src="https://img.shields.io/badge/Engine-CEF%20158-22D3EE?style=flat-square" alt="CEF 158" />
+    <img src="https://img.shields.io/badge/Engine-WebView2%20%7C%20CEF%20158-22D3EE?style=flat-square" alt="WebView2 | CEF 158" />
     <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-lightgrey?style=flat-square" alt="License" />
   </p>
 
@@ -32,13 +32,15 @@
 
 ## ¿Qué es ZynkN?
 
-**ZynkN** combina una interfaz GPU nativa construida con **`GPUI` (Direct3D 11 a 120 FPS)** con el motor real **Chromium vía `cef-rs` (`CEF 158`)**. En lugar de cargar una instancia completa de navegador solo para dibujar la barra de pestañas, toda la capa visual se renderiza desde Rust con overlays flotantes nativos y consumo mínimo de memoria.
+**ZynkN** combina una interfaz GPU nativa construida con **`GPUI` (Direct3D 11 a 120 FPS)** con **Microsoft Edge WebView2** por defecto en Windows (**H.264 / AAC para Twitch, X e Instagram, Widevine DRM para Netflix/Spotify, parches automáticos e instalador ligero**), conservando **`cef-backend` (`CEF 158`)** detrás de una feature de Cargo para **Linux** y respaldo.
 
 ## Características
 
 | Módulo | Qué incluye |
 | :--- | :--- |
-| **Grupos cápsula & Auto-sleep** | Grupos colapsables con color por espacio, cierre real del proceso Chromium en pestañas inactivas e indicador de RAM liberada |
+| **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
+| **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
+| **Grupos cápsula & Auto-sleep** | Grupos colapsables con color por espacio, liberación real de pestañas inactivas e indicador de RAM |
 | **Pestañas adaptativas & Tear-off** | Arrastra pestañas para reordenar o sácalas fuera de la barra para abrir una ventana ZynkN independiente |
 | **Account Hub & Sync** | Inicia sesión o regístrate con tu cuenta de **ZynkN Cloud** (`n.zynkapp.es`) para sincronizar pestañas, espacios y marcadores |
 | **Gestor de contraseñas cifrado** | Bóveda local protegida con **Windows DPAPI**, generador CSPRNG de 20 caracteres y auditoría de claves débiles o reutilizadas |
@@ -65,12 +67,14 @@ Consulta [SECURITY.md](SECURITY.md) para reportar vulnerabilidades de forma resp
 
 Mediciones reales registradas en local (**Windows 11 x64 · RTX 4060 · build `dev` sin optimizar**):
 
-| Métrica | Resultado |
-| :--- | :--- |
-| Arranque hasta primera pestaña | **`510 ms`** |
-| RAM privada del proceso UI (`GPUI`) | **`42.2 MB`** |
-| Árbol completo inicial (página de inicio, 7 procesos) | **`78.0 MB`** |
-| Cierre limpio (`WM_CLOSE` → `cef::shutdown()`) | **`359 ms`** (`0` procesos residuales) |
+| Métrica | CEF (`v0.1.4`) | WebView2 (`v0.2.0`) |
+| :--- | :--- | :--- |
+| Arranque hasta primera pestaña | `510 ms` | **`870 ms`** (con Onboarding v2 + tráiler 1080p) |
+| RAM privada del proceso UI (`GPUI`) | `42.3 MB` | **`22.5 MB`** |
+| Árbol completo inicial (reposo) | `77.1 MB` | **`69.9 MB`** (`~213 MB` decodificando tráiler 1080p) |
+| Cierre limpio (`WM_CLOSE`) | `356 ms` (`0` residuales) | **`118 ms`** (`0` residuales) |
+| Tamaño del instalador | `171.7 MB` | **`11.9 MB`** (con tráiler 1080p offline) |
+| Streaming Twitch / Widevine DRM | No (`Error #4000`) | **Sí (H.264 / AAC / Widevine)** |
 
 ## Instalación
 
@@ -83,19 +87,20 @@ Descarga la última versión para Windows 10/11 x64 desde **[GitHub Releases](ht
 
 ### Requisitos (Windows x64)
 - Rust (`rustup`, edición 2024)
-- Visual Studio Build Tools (MSVC + Windows SDK con `rc.exe`) + CMake + Ninja
-- CEF 158 extraído en `F:\dev\cef` (`CEF_PATH`)
+- Visual Studio Build Tools (MSVC + Windows SDK con `rc.exe`)
+- Microsoft Edge WebView2 Runtime (incluido en Windows 11 y Windows 10 actualizado)
+- *(Opcional, solo para `--features cef-backend` / Linux)* CMake + Ninja + CEF 158 en `F:\dev\cef` (`CEF_PATH`)
 
 ```powershell
-# 1. Comprobar entorno
-powershell -ExecutionPolicy Bypass -File .\scripts\check-env.ps1
-
-# 2. Compilar y ejecutar en dev
-powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 build --bin zynkn
+# 1. Compilar y ejecutar con WebView2 (por defecto en Windows)
+cargo build --bin zynkn
 .\target\debug\zynkn.exe
 
-# 3. Generar instalador, portable ZIP, SHA256SUMS y latest.json
-powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1
+# 2. Compilar con respaldo CEF 158 (opcional)
+powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 check -p zynkn-engine --no-default-features --features cef-backend
+
+# 3. Generar instalador WebView2, portable ZIP, SHA256SUMS y latest.json
+powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend webview2
 ```
 
 ## Extensiones (Manifest v1)

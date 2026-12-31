@@ -1,0 +1,740 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bienvenido a ZynkN</title>
+<style>
+  :root {
+    --accent: #e06c8a;
+    --accent-2: #8b7cff;
+    --accent-rgb: 224, 108, 138;
+    --bg: #07080d;
+    --surface: rgba(18, 20, 30, 0.72);
+    --surface-strong: rgba(24, 27, 40, 0.88);
+    --border: rgba(255, 255, 255, 0.11);
+    --border-hi: rgba(255, 255, 255, 0.24);
+    --text: #f4f6fb;
+    --muted: #a1abc0;
+    --dim: #6e7891;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background:
+      radial-gradient(circle at 80% 14%, rgba(var(--accent-rgb), 0.16), transparent 44%),
+      radial-gradient(circle at 18% 84%, rgba(139, 124, 255, 0.18), transparent 48%),
+      radial-gradient(circle at 50% 45%, #0d1020 0%, #06070c 74%);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    user-select: none;
+    transition: background 0.35s ease;
+  }
+  canvas#stars {
+    position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none;
+  }
+  .frame {
+    position: relative; z-index: 2;
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: space-between;
+    padding: 22px 28px 20px;
+  }
+  .topbar {
+    width: 100%; max-width: 960px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-weight: 680; font-size: 15px; letter-spacing: -0.02em;
+  }
+  .brand-badge {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, #181a28, #0b0d14);
+    border: 1px solid rgba(255,255,255,0.16);
+    display: grid; place-items: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45), 0 0 22px rgba(var(--accent-rgb), 0.24);
+  }
+  .steps-pill {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 8px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    backdrop-filter: blur(16px);
+  }
+  .step-dot {
+    height: 7px; width: 7px; border-radius: 999px;
+    background: rgba(255,255,255,0.18);
+    border: none; cursor: pointer;
+    transition: width 0.26s cubic-bezier(.22,1,.36,1), background 0.26s ease;
+  }
+  .step-dot.done { background: rgba(var(--accent-rgb), 0.55); }
+  .step-dot.active { width: 26px; background: var(--accent); }
+  .skip-btn {
+    background: transparent; border: 1px solid var(--border);
+    color: var(--muted); font-size: 12.5px; font-weight: 500;
+    padding: 7px 14px; border-radius: 999px; cursor: pointer;
+    transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+  }
+  .skip-btn:hover { color: var(--text); border-color: var(--border-hi); background: rgba(255,255,255,0.06); }
+
+  .stage {
+    position: relative;
+    width: 100%; max-width: 960px; flex: 1;
+    display: flex; align-items: center; justify-content: center;
+    min-height: 0;
+  }
+  .panel {
+    width: 100%;
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    transition: opacity 0.34s cubic-bezier(.22,1,.36,1), transform 0.34s cubic-bezier(.22,1,.36,1);
+    max-height: 100%;
+  }
+  .panel.hidden {
+    opacity: 0; transform: translateY(16px) scale(0.985);
+    pointer-events: none; position: absolute; visibility: hidden;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 12px; border-radius: 999px;
+    background: rgba(var(--accent-rgb), 0.12);
+    border: 1px solid rgba(var(--accent-rgb), 0.32);
+    font-size: 11.5px; letter-spacing: 0.03em; color: #f6dbe3;
+    margin-bottom: 12px;
+  }
+  h1 {
+    font-size: clamp(26px, 3.6vw, 42px);
+    font-weight: 700; letter-spacing: -0.03em; line-height: 1.08;
+    background: linear-gradient(180deg, #ffffff 0%, #cfd6e8 100%);
+    -webkit-background-clip: text; color: transparent;
+    margin-bottom: 8px;
+  }
+  .lead {
+    font-size: 14px; color: var(--muted); max-width: 580px; line-height: 1.5;
+    margin-bottom: 18px;
+  }
+
+  /* Step 1 Trailer frame */
+  .video-shell {
+    position: relative;
+    height: min(46vh, 410px);
+    aspect-ratio: 16 / 9;
+    max-width: 92%;
+    border-radius: 18px;
+    overflow: hidden;
+    background: #05060a;
+    border: 1px solid rgba(255,255,255,0.16);
+    box-shadow: 0 24px 70px rgba(0,0,0,0.62), 0 0 60px rgba(var(--accent-rgb), 0.18), 0 0 110px rgba(139,124,255,0.12);
+  }
+  .video-shell video {
+    width: 100%; height: 100%; object-fit: contain; display: block;
+    background: #05060a;
+  }
+  .video-fallback {
+    position: absolute; inset: 0;
+    display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    background: radial-gradient(circle at 50% 45%, rgba(var(--accent-rgb), 0.2), rgba(7,8,13,0.96));
+    padding: 20px; text-align: center;
+  }
+  .video-fallback.show { display: flex; }
+  .video-badge {
+    position: absolute; top: 12px; left: 12px;
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 10px; border-radius: 999px;
+    background: rgba(8,10,16,0.72); border: 1px solid rgba(255,255,255,0.14);
+    backdrop-filter: blur(12px);
+    font-size: 11px; color: #e5e9f4;
+  }
+  .live-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+  }
+  .mute-btn {
+    position: absolute; top: 12px; right: 12px;
+    padding: 5px 11px; border-radius: 999px;
+    background: rgba(8,10,16,0.76); border: 1px solid rgba(255,255,255,0.16);
+    color: #fff; font-size: 11.5px; cursor: pointer; backdrop-filter: blur(12px);
+    transition: background 0.16s ease;
+  }
+  .mute-btn:hover { background: rgba(255,255,255,0.16); }
+
+  /* Step 2 Personalize */
+  .config-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+    width: 100%; max-width: 780px; text-align: left;
+  }
+  @media (max-width: 760px) { .config-grid { grid-template-columns: 1fr; } }
+  .box {
+    padding: 18px; border-radius: 16px;
+    background: var(--surface); border: 1px solid var(--border);
+    backdrop-filter: blur(18px);
+  }
+  .box.wide { grid-column: 1 / -1; }
+  .box-title { font-size: 13px; font-weight: 640; color: var(--text); margin-bottom: 4px; }
+  .box-sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 10px; }
+  .swatch {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 13px; border-radius: 12px;
+    background: rgba(255,255,255,0.045); border: 1px solid var(--border);
+    color: var(--text); font-size: 12.5px; cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+  .swatch:hover { transform: translateY(-1px); background: rgba(255,255,255,0.09); }
+  .swatch.selected {
+    border-color: var(--sw);
+    background: rgba(255,255,255,0.10);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--sw) 34%, transparent);
+  }
+  .swatch-dot { width: 12px; height: 12px; border-radius: 99px; background: var(--sw); }
+
+  .engines { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .eng-btn {
+    padding: 9px 10px; border-radius: 11px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+    color: var(--muted); font-size: 12.5px; font-weight: 540; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .eng-btn:hover { color: var(--text); background: rgba(255,255,255,0.09); }
+  .eng-btn.selected {
+    color: var(--text);
+    border-color: var(--accent);
+    background: rgba(var(--accent-rgb), 0.16);
+  }
+
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .switch {
+    position: relative; width: 44px; height: 24px; flex-shrink: 0;
+    border-radius: 999px; border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.1); cursor: pointer;
+    transition: background 0.2s ease, border-color 0.2s ease;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px; border-radius: 50%;
+    background: #fff;
+    transition: transform 0.2s cubic-bezier(.22,1,.36,1);
+  }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { transform: translateX(20px); }
+
+  /* Step 3 Features */
+  .feat-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+    width: 100%; max-width: 860px; text-align: left;
+  }
+  @media (max-width: 780px) { .feat-grid { grid-template-columns: 1fr 1fr; } }
+  .fcard {
+    padding: 16px; border-radius: 16px;
+    background: var(--surface); border: 1px solid var(--border);
+    backdrop-filter: blur(16px);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    transition: transform 0.16s ease, border-color 0.16s ease;
+  }
+  .fcard:hover { transform: translateY(-2px); border-color: var(--border-hi); }
+  .fcard.wide { grid-column: span 2; }
+  .fcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .fico {
+    width: 32px; height: 32px; border-radius: 10px;
+    display: grid; place-items: center; font-size: 15px;
+    background: rgba(var(--accent-rgb), 0.16); color: #fff;
+  }
+  .fcard h3 { font-size: 13.5px; font-weight: 640; color: var(--text); margin-bottom: 4px; }
+  .fcard p { font-size: 12px; color: var(--muted); line-height: 1.48; }
+  .kbd {
+    display: inline-block; padding: 2px 6px; border-radius: 5px;
+    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14);
+    font-size: 10.5px; color: #e2e8f0;
+  }
+
+  /* Step 4 Account */
+  .account-card {
+    width: 100%; max-width: 580px;
+    padding: 26px 28px; border-radius: 20px;
+    background: var(--surface-strong); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(22px);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.48);
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  .perks {
+    width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: center;
+  }
+  .perk {
+    padding: 12px 10px; border-radius: 12px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+  }
+  .perk strong { display: block; color: var(--text); font-size: 12.5px; margin-bottom: 3px; }
+
+  /* Step 5 Ready */
+  .quick-grid {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+    max-width: 680px; margin: 10px 0 8px;
+  }
+  .qchip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 10px 16px; border-radius: 13px;
+    background: var(--surface); border: 1px solid var(--border);
+    color: var(--text); font-size: 13px; font-weight: 530; cursor: pointer;
+    transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+  }
+  .qchip:hover { transform: translateY(-2px); border-color: var(--accent); background: rgba(255,255,255,0.1); }
+  .qdot { width: 9px; height: 9px; border-radius: 99px; }
+
+  /* Footer nav */
+  .bottombar {
+    width: 100%; max-width: 960px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding-top: 10px;
+  }
+  .btn-group { display: flex; gap: 10px; align-items: center; }
+  .btn {
+    height: 40px; padding: 0 20px; border-radius: 12px;
+    font-size: 13px; font-weight: 620; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px;
+    transition: transform 0.14s ease, filter 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  }
+  .btn-ghost {
+    background: rgba(255,255,255,0.055); border: 1px solid var(--border); color: var(--text);
+  }
+  .btn-ghost:hover { background: rgba(255,255,255,0.11); border-color: var(--border-hi); }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+    border: none; color: #090a10;
+    box-shadow: 0 10px 28px rgba(var(--accent-rgb), 0.28);
+  }
+  .btn-primary:hover { transform: translateY(-1px); filter: brightness(1.08); }
+  .btn-white {
+    background: #ffffff; border: none; color: #090a10;
+  }
+  .btn-white:hover { transform: translateY(-1px); filter: brightness(0.95); }
+  .hint-text { font-size: 11.5px; color: var(--dim); }
+</style>
+</head>
+<body>
+<canvas id="stars"></canvas>
+
+<div class="frame">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">
+        <svg width="20" height="20" viewBox="0 0 64 64" fill="none">
+          <path d="M14 18H49V25L27 42H49V49H14V42L36 25H14V18Z" fill="#FFFFFF"/>
+          <path d="M51 6L52.8 11.2L58 13L52.8 14.8L51 20L49.2 14.8L44 13L49.2 11.2L51 6Z" fill="#FFF5DC"/>
+        </svg>
+      </div>
+      <span>ZynkN <span style="color:var(--dim);font-weight:500;">v0.2.0</span></span>
+    </div>
+
+    <div class="steps-pill" id="stepDots" aria-label="Progreso"></div>
+
+    <button class="skip-btn" id="btnSkip" type="button">Saltar</button>
+  </header>
+
+  <main class="stage">
+    <!-- Step 1: Welcome + Trailer -->
+    <section class="panel" data-step="0">
+      <div class="eyebrow"><span id="engineBadge">Motor WebView2 · H.264 / Widevine DRM · 120 FPS</span></div>
+      <h1>Bienvenido a ZynkN.</h1>
+      <p class="lead">Un navegador nativo en Rust diseñado para consumir menos RAM, reproducir Twitch y streaming sin límites, y mantener todo tu espacio bajo control.</p>
+
+      <div class="video-shell">
+        <video id="promoVideo" autoplay muted playsinline controls preload="auto"></video>
+        <div class="video-badge"><span class="live-dot"></span><span>Tráiler oficial</span></div>
+        <button class="mute-btn" id="btnMute" type="button">Activar sonido</button>
+        <div class="video-fallback" id="videoFallback">
+          <strong style="font-size:16px;">ZynkN v0.2.0</strong>
+          <span style="font-size:13px;color:var(--muted);">El tráiler local no está disponible en este perfil. Puedes verlo online en n.zynkapp.es.</span>
+          <button class="btn btn-ghost" id="btnOpenOnlineTrailer" type="button" style="height:34px;font-size:12px;">Abrir tráiler online</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: Personalize -->
+    <section class="panel hidden" data-step="1">
+      <div class="eyebrow">Paso 2 · Personalización en vivo</div>
+      <h1>Hazlo tuyo en segundos.</h1>
+      <p class="lead">Cada cambio se aplica al instante en tu ventana y se guarda automáticamente en tu sesión.</p>
+
+      <div class="config-grid">
+        <div class="box wide">
+          <div class="box-title">Color de acento</div>
+          <div class="box-sub">Se aplica a tu espacio activo, botones y detalles de la barra.</div>
+          <div class="swatches" id="swatchList">
+            <button class="swatch" data-accent="rose" style="--sw:#e06c8a"><span class="swatch-dot"></span>Rosa</button>
+            <button class="swatch" data-accent="indigo" style="--sw:#8b7cff"><span class="swatch-dot"></span>Índigo</button>
+            <button class="swatch" data-accent="cyan" style="--sw:#22d3ee"><span class="swatch-dot"></span>Cian</button>
+            <button class="swatch" data-accent="emerald" style="--sw:#34d399"><span class="swatch-dot"></span>Esmeralda</button>
+            <button class="swatch" data-accent="amber" style="--sw:#fbbf24"><span class="swatch-dot"></span>Ámbar</button>
+          </div>
+        </div>
+
+        <div class="box">
+          <div class="box-title">Motor de búsqueda</div>
+          <div class="box-sub">Usado al escribir desde la barra o nueva pestaña.</div>
+          <div class="engines" id="engineList">
+            <button class="eng-btn" data-engine="duckduckgo">DuckDuckGo</button>
+            <button class="eng-btn" data-engine="google">Google</button>
+            <button class="eng-btn" data-engine="brave">Brave</button>
+            <button class="eng-btn" data-engine="bing">Bing</button>
+            <button class="eng-btn" data-engine="startpage">Startpage</button>
+            <button class="eng-btn" data-engine="perplexity">Perplexity</button>
+          </div>
+        </div>
+
+        <div class="box" style="display:flex;flex-direction:column;justify-content:center;">
+          <div class="toggle-row">
+            <div>
+              <div class="box-title">Modo Compacto</div>
+              <div class="box-sub" style="margin-bottom:0;">Oculta la barra superior automáticamente para ganar pantalla. Actívalo o desactívalo cuando quieras con <span class="kbd">Ctrl+Shift+C</span>.</div>
+            </div>
+            <button class="switch" id="swCompact" type="button" aria-label="Modo Compacto"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 3: Privacy & Superpowers -->
+    <section class="panel hidden" data-step="2">
+      <div class="eyebrow">Paso 3 · Privacidad y rendimiento</div>
+      <h1>Rápido por dentro. Seguro por defecto.</h1>
+      <p class="lead">Ajusta las protecciones base ahora o cámbialas cuando quieras desde <strong>Ajustes → Privacidad</strong>.</p>
+
+      <div class="feat-grid">
+        <div class="fcard">
+          <div>
+            <div class="fcard-head">
+              <div class="fico">🛡</div>
+              <button class="switch" id="swShield" type="button" aria-label="Escudo anti-rastreadores"></button>
+            </div>
+            <h3>Escudo anti-rastreadores</h3>
+            <p>Bloquea dominios de tracking antes de conectar, con contadores en tiempo real y cero impacto en velocidad.</p>
+          </div>
+        </div>
+
+        <div class="fcard">
+          <div>
+            <div class="fcard-head">
+              <div class="fico">🔒</div>
+              <button class="switch" id="swHttps" type="button" aria-label="HTTPS automático"></button>
+            </div>
+            <h3>HTTPS automático</h3>
+            <p>Actualiza conexiones <code>http://</code> públicas a <code>https://</code> antes de cargarlas, respetando <code>localhost</code>.</p>
+          </div>
+        </div>
+
+        <div class="fcard">
+          <div>
+            <div class="fcard-head">
+              <div class="fico">☾</div>
+              <button class="switch" id="swSleep" type="button" aria-label="Auto-sleep de pestañas"></button>
+            </div>
+            <h3>Auto-sleep real de RAM</h3>
+            <p>Libera de verdad el proceso de las pestañas inactivas para mantener el consumo bajo aunque tengas decenas abiertas.</p>
+          </div>
+        </div>
+
+        <div class="fcard">
+          <div>
+            <div class="fico" style="margin-bottom:8px;">✦</div>
+            <h3>Vista Glance</h3>
+            <p>Pulsa <span class="kbd">Alt + Clic</span> sobre cualquier enlace para previsualizarlo en una tarjeta flotante sin perder tu pestaña actual.</p>
+          </div>
+        </div>
+
+        <div class="fcard wide">
+          <div>
+            <div class="fico" style="margin-bottom:8px;">🔑</div>
+            <h3>Bóveda de contraseñas local (DPAPI)</h3>
+            <p>Tus contraseñas se cifran en tu propio equipo con las claves del sistema operativo (Windows DPAPI) y nunca salen en texto plano. Además incluye generador seguro CSPRNG y auditoría de reutilización.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 4: Account Hub -->
+    <section class="panel hidden" data-step="3">
+      <div class="eyebrow">Paso 4 · Opcional</div>
+      <h1>Sincroniza con Account Hub.</h1>
+      <p class="lead">ZynkN funciona 100 % sin cuenta. Si te apetece sincronizar tus marcadores y espacios entre PCs, puedes conectarte ahora o más tarde.</p>
+
+      <div class="account-card">
+        <div class="perks">
+          <div class="perk"><strong>Marcadores y grupos</strong>Siempre al día en todos tus equipos.</div>
+          <div class="perk"><strong>Argon2id + HTTPS</strong>Cifrado moderno en <code>n.zynkapp.es</code>.</div>
+          <div class="perk"><strong>Sin telemetría</strong>Cero tracking ni perfiles publicitarios.</div>
+        </div>
+        <div class="btn-group" style="margin-top:6px;">
+          <button class="btn btn-primary" id="btnOpenSync" type="button">Iniciar sesión / Crear cuenta</button>
+          <button class="btn btn-ghost" id="btnNoAccount" type="button">Continuar sin cuenta</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 5: Ready -->
+    <section class="panel hidden" data-step="4">
+      <div class="eyebrow">Todo listo ✦</div>
+      <h1>Empieza a navegar sin límites.</h1>
+      <p class="lead">Tu configuración ya está guardada. Abre uno de tus sitios favoritos (ahora con H.264, AAC y Widevine DRM) o entra a la pantalla de inicio.</p>
+
+      <div class="quick-grid">
+        <button class="qchip" data-url="https://www.twitch.tv/"><span class="qdot" style="background:#9146ff"></span>Twitch</button>
+        <button class="qchip" data-url="https://www.youtube.com/"><span class="qdot" style="background:#ff4e45"></span>YouTube</button>
+        <button class="qchip" data-url="https://github.com/"><span class="qdot" style="background:#c9d1d9"></span>GitHub</button>
+        <button class="qchip" data-url="https://www.netflix.com/"><span class="qdot" style="background:#e50914"></span>Netflix</button>
+        <button class="qchip" data-url="https://chatgpt.com/"><span class="qdot" style="background:#10a37f"></span>ChatGPT</button>
+        <button class="qchip" data-url="https://x.com/"><span class="qdot" style="background:#e2e8f0"></span>X</button>
+        <button class="qchip" data-url="https://www.rust-lang.org/"><span class="qdot" style="background:#fbbf24"></span>Rust</button>
+      </div>
+      <p class="hint-text" style="margin-top:10px;">Puedes volver a abrir este asistente cuando quieras desde <strong>Ajustes (Z) → Onboarding</strong>.</p>
+    </section>
+  </main>
+
+  <footer class="bottombar">
+    <div class="hint-text" id="footerHint"><span class="kbd">Ctrl+L</span> Buscar &nbsp;·&nbsp; <span class="kbd">Ctrl+Shift+C</span> Compacto &nbsp;·&nbsp; <span class="kbd">F12</span> DevTools</div>
+    <div class="btn-group">
+      <button class="btn btn-ghost" id="btnPrev" type="button" style="visibility:hidden;">← Atrás</button>
+      <button class="btn btn-primary" id="btnNext" type="button">Siguiente →</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function() {
+  const params = new URLSearchParams(location.search);
+  const ACCENTS = {
+    rose: ['#e06c8a', '224,108,138'],
+    indigo: ['#8b7cff', '139,124,255'],
+    cyan: ['#22d3ee', '34,211,238'],
+    emerald: ['#34d399', '52,211,153'],
+    amber: ['#fbbf24', '251,191,36'],
+  };
+
+  function sendToHost(payload) {
+    const msg = '__ZYNKN_ONB__:' + JSON.stringify(payload);
+    try {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(msg);
+      } else {
+        console.debug(msg);
+      }
+    } catch (_) {}
+  }
+
+  function applyAccent(name) {
+    const pair = ACCENTS[name] || ACCENTS.rose;
+    document.documentElement.style.setProperty('--accent', pair[0]);
+    document.documentElement.style.setProperty('--accent-rgb', pair[1]);
+    document.querySelectorAll('.swatch').forEach(el => {
+      el.classList.toggle('selected', el.dataset.accent === name);
+    });
+  }
+
+  const state = {
+    accent: params.get('accent') || 'rose',
+    search: params.get('search') || 'duckduckgo',
+    compact: params.get('compact') === '1',
+    shield: params.get('shield') !== '0',
+    https: params.get('https') === '1',
+    sleep: params.get('sleep') !== '0',
+    engine: params.get('engine') || 'WebView2',
+    video: params.get('video') || 'zynkn-promo.mp4',
+  };
+
+  document.getElementById('engineBadge').textContent =
+    state.engine.toLowerCase().includes('webview2')
+      ? 'Motor WebView2 · H.264 / Widevine DRM · 120 FPS'
+      : `Motor ${state.engine} · 120 FPS`;
+
+  // Setup trailer video
+  const video = document.getElementById('promoVideo');
+  const fallback = document.getElementById('videoFallback');
+  const muteBtn = document.getElementById('btnMute');
+  video.src = state.video;
+  video.addEventListener('error', () => {
+    fallback.classList.add('show');
+    muteBtn.style.display = 'none';
+  });
+  muteBtn.addEventListener('click', () => {
+    video.muted = !video.muted;
+    muteBtn.textContent = video.muted ? 'Activar sonido' : 'Silenciar';
+    if (!video.paused) return;
+    video.play().catch(() => {});
+  });
+  document.getElementById('btnOpenOnlineTrailer').addEventListener('click', () => {
+    sendToHost({ type: 'open_url', url: 'https://n.zynkapp.es/assets/zynkn-promo.mp4?v=3' });
+  });
+
+  // Apply initial visual state
+  applyAccent(state.accent);
+  document.querySelectorAll('.eng-btn').forEach(el => {
+    el.classList.toggle('selected', el.dataset.engine === state.search);
+  });
+  const swCompact = document.getElementById('swCompact');
+  const swShield = document.getElementById('swShield');
+  const swHttps = document.getElementById('swHttps');
+  const swSleep = document.getElementById('swSleep');
+  swCompact.classList.toggle('on', state.compact);
+  swShield.classList.toggle('on', state.shield);
+  swHttps.classList.toggle('on', state.https);
+  swSleep.classList.toggle('on', state.sleep);
+
+  // Preference interactions
+  document.querySelectorAll('.swatch').forEach(el => {
+    el.addEventListener('click', () => {
+      state.accent = el.dataset.accent;
+      applyAccent(state.accent);
+      sendToHost({ type: 'accent', value: state.accent });
+    });
+  });
+  document.querySelectorAll('.eng-btn').forEach(el => {
+    el.addEventListener('click', () => {
+      state.search = el.dataset.engine;
+      document.querySelectorAll('.eng-btn').forEach(b => b.classList.toggle('selected', b === el));
+      sendToHost({ type: 'search_engine', value: state.search });
+    });
+  });
+  function bindSwitch(el, key, msgType) {
+    el.addEventListener('click', () => {
+      state[key] = !state[key];
+      el.classList.toggle('on', state[key]);
+      sendToHost({ type: msgType, value: state[key] });
+    });
+  }
+  bindSwitch(swCompact, 'compact', 'compact_mode');
+  bindSwitch(swShield, 'shield', 'shield_enabled');
+  bindSwitch(swHttps, 'https', 'https_only');
+  bindSwitch(swSleep, 'sleep', 'auto_sleep');
+
+  // Stepper
+  const panels = [...document.querySelectorAll('.panel')];
+  const dotsWrap = document.getElementById('stepDots');
+  const btnPrev = document.getElementById('btnPrev');
+  const btnNext = document.getElementById('btnNext');
+  const btnSkip = document.getElementById('btnSkip');
+  let step = 0;
+
+  panels.forEach((_, idx) => {
+    const d = document.createElement('button');
+    d.className = 'step-dot';
+    d.type = 'button';
+    d.addEventListener('click', () => go(idx));
+    dotsWrap.appendChild(d);
+  });
+
+  function go(nextIdx) {
+    step = Math.max(0, Math.min(panels.length - 1, nextIdx));
+    if (step !== 0 && !video.paused) {
+      video.pause();
+    }
+    panels.forEach((p, i) => p.classList.toggle('hidden', i !== step));
+    [...dotsWrap.children].forEach((d, i) => {
+      d.classList.toggle('active', i === step);
+      d.classList.toggle('done', i < step);
+    });
+    btnPrev.style.visibility = step === 0 ? 'hidden' : 'visible';
+    if (step === panels.length - 1) {
+      btnNext.textContent = 'Empezar a navegar →';
+      btnNext.className = 'btn btn-white';
+      btnSkip.style.visibility = 'hidden';
+    } else if (step === 0) {
+      btnNext.textContent = 'Empezar configuración →';
+      btnNext.className = 'btn btn-primary';
+      btnSkip.style.visibility = 'visible';
+    } else {
+      btnNext.textContent = 'Siguiente →';
+      btnNext.className = 'btn btn-primary';
+      btnSkip.style.visibility = 'visible';
+    }
+  }
+
+  btnPrev.addEventListener('click', () => go(step - 1));
+  btnNext.addEventListener('click', () => {
+    if (step === panels.length - 1) {
+      sendToHost({ type: 'finish' });
+    } else {
+      go(step + 1);
+    }
+  });
+  btnSkip.addEventListener('click', () => sendToHost({ type: 'finish' }));
+  document.getElementById('btnOpenSync').addEventListener('click', () => sendToHost({ type: 'open_sync' }));
+  document.getElementById('btnNoAccount').addEventListener('click', () => go(4));
+  document.querySelectorAll('.qchip').forEach(btn => {
+    btn.addEventListener('click', () => sendToHost({ type: 'finish', url: btn.dataset.url }));
+  });
+  go(0);
+
+  // Subtle starfield + shooting stars (no planets!)
+  const canvas = document.getElementById('stars');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
+  const stars = [], comets = [];
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function initStars() {
+    stars.length = 0;
+    const count = Math.min(180, Math.floor((W * H) / 8000));
+    const tints = ['#ffffff', '#fff5dc', '#dbe8ff', '#ffd9e6'];
+    for (let i = 0; i < count; i++) {
+      const layer = Math.random() < 0.14 ? 2 : (Math.random() < 0.45 ? 1 : 0);
+      stars.push({
+        x: Math.random() * W, y: Math.random() * H,
+        r: layer === 2 ? Math.random() * 1.4 + 1.0 : Math.random() * 0.8 + 0.3,
+        a: Math.random() * 0.6 + 0.2,
+        phase: Math.random() * Math.PI * 2,
+        speed: Math.random() * 0.8 + 0.3,
+        vx: (Math.random() - 0.5) * (0.04 + layer * 0.04),
+        vy: (Math.random() - 0.5) * (0.04 + layer * 0.04),
+        color: tints[i % tints.length],
+      });
+    }
+  }
+  function spawnComet() {
+    const angle = Math.PI * 0.64 + Math.random() * 0.26;
+    const sp = 7 + Math.random() * 4;
+    comets.push({
+      x: Math.random() * W * 0.7 + W * 0.2, y: -15,
+      vx: Math.cos(angle) * sp, vy: Math.sin(angle) * sp,
+      len: 85 + Math.random() * 75, life: 1.0,
+    });
+  }
+  let last = performance.now(), timer = 2.6;
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    ctx.clearRect(0, 0, W, H);
+    for (const s of stars) {
+      s.x += s.vx; s.y += s.vy;
+      if (s.x < -8) s.x = W + 8; if (s.x > W + 8) s.x = -8;
+      if (s.y < -8) s.y = H + 8; if (s.y > H + 8) s.y = -8;
+      ctx.globalAlpha = s.a * (0.62 + 0.38 * Math.sin(now * 0.0016 * s.speed + s.phase));
+      ctx.fillStyle = s.color;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    timer -= dt;
+    if (timer <= 0) { spawnComet(); timer = 3.8 + Math.random() * 4.5; }
+    for (let i = comets.length - 1; i >= 0; i--) {
+      const c = comets[i]; c.x += c.vx; c.y += c.vy; c.life -= dt * 0.68;
+      const d = Math.hypot(c.vx, c.vy);
+      const tx = c.x - (c.vx / d) * c.len, ty = c.y - (c.vy / d) * c.len;
+      const g = ctx.createLinearGradient(c.x, c.y, tx, ty);
+      g.addColorStop(0, `rgba(255,244,220,${Math.max(0, c.life * 0.85)})`);
+      g.addColorStop(1, 'rgba(255,244,220,0)');
+      ctx.strokeStyle = g; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(tx, ty); ctx.stroke();
+      if (c.life <= 0 || c.y > H + 100 || c.x < -100) comets.splice(i, 1);
+    }
+    requestAnimationFrame(frame);
+  }
+  window.addEventListener('resize', () => { resize(); initStars(); });
+  resize(); initStars(); spawnComet(); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

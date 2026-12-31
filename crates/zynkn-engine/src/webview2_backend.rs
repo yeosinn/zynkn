@@ -1,0 +1,1789 @@
+//! Microsoft Edge WebView2 backend for ZynkN on Windows.
+//! Gives native H.264 / AAC / HEVC / AV1 / Widevine DRM playback (Twitch, X, Instagram,
+//! Netflix, Spotify), hardware GPU decoding, automatic security updates, and a ~12-18 MB
+//! installer while sharing a single `CoreWebView2Environment` across all tabs and windows.
+
+#![cfg(target_os = "windows")]
+
+use crate::extensions::{LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions};
+use crate::shared::{
+    PIP_JS, WV2_INIT_WATCHER_JS, build_theme_js, build_translate_start_js, default_downloads_dir,
+    extract_domain_raw, is_oauth_popup_url, is_tracker_url, sanitize_domain, should_upgrade_https,
+    unique_download_path,
+};
+use crate::{ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, SurfaceBounds};
+use anyhow::{Context, Result};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_4, ICoreWebView2_8,
+    ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_19,
+    ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
+};
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
+    FaviconChangedEventHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, IStream, STATFLAG_NONAME, STATSTG,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, HWND_TOP, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_VISIBLE,
+};
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
+use zynkn_core::{PageThemeMode, TabId};
+
+static NEXT_DL_ID: AtomicU32 = AtomicU32::new(1);
+
+struct TabEntry {
+    controller: ICoreWebView2Controller,
+    webview: ICoreWebView2,
+    overlay_host: Option<HWND>,
+}
+
+// WebView2 COM pointers are only ever touched on the STA UI thread.
+unsafe impl Send for TabEntry {}
+
+struct SharedState {
+    env: Option<ICoreWebView2Environment>,
+    tabs: HashMap<TabId, TabEntry>,
+    creating_tabs: HashSet<TabId>,
+    closing_tabs: HashSet<TabId>,
+    detached_tabs: HashSet<TabId>,
+    tab_volumes: HashMap<TabId, f32>,
+    tab_muted: HashMap<TabId, bool>,
+    tab_themes: HashMap<TabId, PageThemeMode>,
+    favicon_cache_dir: PathBuf,
+    fetched_favicon_domains: HashSet<String>,
+    pending_visible: Option<TabId>,
+    pending_split: Option<(TabId, SurfaceBounds)>,
+    pending_overlay: Option<(TabId, SurfaceBounds)>,
+    pending_bounds: SurfaceBounds,
+    shutting_down: bool,
+    canceled_downloads: Arc<Mutex<HashSet<u32>>>,
+    dl_last_emit: Arc<Mutex<HashMap<u32, Instant>>>,
+    downloads_dir: PathBuf,
+    extensions_dir: PathBuf,
+    extensions: Vec<LoadedExtension>,
+    disabled_extensions: HashSet<String>,
+    shield_enabled: Arc<AtomicBool>,
+    https_only_enabled: Arc<AtomicBool>,
+    blocked_requests: Arc<AtomicU64>,
+    app_icon_png: Option<Vec<u8>>,
+}
+
+unsafe impl Send for SharedState {}
+
+pub struct WebView2Engine {
+    shared: Arc<Mutex<SharedState>>,
+    event_tx: Sender<EngineEvent>,
+    event_rx: Receiver<EngineEvent>,
+    active_tab: Option<TabId>,
+    last_bounds: SurfaceBounds,
+    last_secondary_tab: Option<TabId>,
+    last_secondary_bounds: Option<SurfaceBounds>,
+    last_overlay_tab: Option<TabId>,
+    last_overlay_bounds: Option<SurfaceBounds>,
+    shut_down: bool,
+}
+
+impl WebView2Engine {
+    pub fn initialize(cache_dir: &Path) -> Result<Self> {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        std::fs::create_dir_all(cache_dir)
+            .with_context(|| format!("failed to create profile dir {}", cache_dir.display()))?;
+        let user_data_dir = cache_dir.join("WebView2");
+        let _ = std::fs::create_dir_all(&user_data_dir);
+        let favicon_cache_dir = cache_dir.join("favicons");
+        let _ = std::fs::create_dir_all(&favicon_cache_dir);
+        let extensions_dir = ensure_extensions_dir(cache_dir);
+        let extensions = load_extensions(&extensions_dir);
+        tracing::info!(
+            "WebView2 backend initialized ({} ZynkN extension(s) from {})",
+            extensions.len(),
+            extensions_dir.display()
+        );
+
+        let env = create_shared_environment(&user_data_dir)?;
+        let (event_tx, event_rx) = mpsc::channel();
+        Ok(Self {
+            shared: Arc::new(Mutex::new(SharedState {
+                env: Some(env),
+                tabs: HashMap::new(),
+                creating_tabs: HashSet::new(),
+                closing_tabs: HashSet::new(),
+                detached_tabs: HashSet::new(),
+                tab_volumes: HashMap::new(),
+                tab_muted: HashMap::new(),
+                tab_themes: HashMap::new(),
+                favicon_cache_dir,
+                fetched_favicon_domains: HashSet::new(),
+                pending_visible: None,
+                pending_split: None,
+                pending_overlay: None,
+                pending_bounds: SurfaceBounds::new(0, 112, 1360, 728),
+                shutting_down: false,
+                canceled_downloads: Arc::new(Mutex::new(HashSet::new())),
+                dl_last_emit: Arc::new(Mutex::new(HashMap::new())),
+                downloads_dir: default_downloads_dir(),
+                extensions_dir,
+                extensions,
+                disabled_extensions: HashSet::new(),
+                shield_enabled: Arc::new(AtomicBool::new(true)),
+                https_only_enabled: Arc::new(AtomicBool::new(false)),
+                blocked_requests: Arc::new(AtomicU64::new(0)),
+                app_icon_png: None,
+            })),
+            event_tx,
+            event_rx,
+            active_tab: None,
+            last_bounds: SurfaceBounds::new(0, 112, 1360, 728),
+            last_secondary_tab: None,
+            last_secondary_bounds: None,
+            last_overlay_tab: None,
+            last_overlay_bounds: None,
+            shut_down: false,
+        })
+    }
+
+    pub fn drain_events(&self) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn has_live_browser(&self, tab_id: TabId) -> bool {
+        self.shared
+            .lock()
+            .map(|s| {
+                !s.closing_tabs.contains(&tab_id)
+                    && (s.tabs.contains_key(&tab_id) || s.creating_tabs.contains(&tab_id))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn activate_tab(
+        &mut self,
+        tab_id: TabId,
+        parent: NativeParentHandle,
+        bounds: SurfaceBounds,
+        url: &str,
+    ) {
+        if self.active_tab != Some(tab_id) {
+            if let Some(prev) = self.active_tab {
+                self.capture_tab_snapshot(prev);
+                self.set_tab_visibility(prev, false, self.last_bounds, false);
+            }
+            self.active_tab = Some(tab_id);
+        }
+        self.last_bounds = bounds;
+        let need_create = if let Ok(mut s) = self.shared.lock() {
+            s.pending_visible = Some(tab_id);
+            s.pending_bounds = bounds;
+            if s.tabs.contains_key(&tab_id) {
+                false
+            } else {
+                s.creating_tabs.insert(tab_id)
+            }
+        } else {
+            false
+        };
+        if need_create {
+            create_tab_controller(
+                self.shared.clone(),
+                self.event_tx.clone(),
+                tab_id,
+                parent,
+                bounds,
+                url,
+                false,
+            );
+        } else {
+            self.set_tab_visibility(tab_id, true, bounds, false);
+        }
+    }
+
+    pub fn set_app_icon_png(&mut self, png_bytes: Vec<u8>) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.app_icon_png = Some(png_bytes);
+        }
+    }
+
+    pub fn set_active_bounds(&mut self, bounds: SurfaceBounds) {
+        if self.last_bounds == bounds {
+            return;
+        }
+        self.last_bounds = bounds;
+        if let Ok(mut s) = self.shared.lock() {
+            s.pending_bounds = bounds;
+        }
+        if let Some(tab_id) = self.active_tab {
+            self.set_tab_visibility(tab_id, true, bounds, false);
+        }
+    }
+
+    pub fn layout_panes(
+        &mut self,
+        primary: TabId,
+        primary_url: &str,
+        primary_bounds: SurfaceBounds,
+        secondary: Option<(TabId, &str, SurfaceBounds)>,
+        overlay: Option<(TabId, &str, SurfaceBounds)>,
+        parent: NativeParentHandle,
+    ) {
+        let prev_pri = self.active_tab;
+        let prev_sec = self.last_secondary_tab;
+        let prev_ov = self.last_overlay_tab;
+        let new_sec = secondary.map(|(id, _, _)| id);
+        let new_ov = overlay.map(|(id, _, _)| id);
+
+        let pri_changed = prev_pri != Some(primary) || self.last_bounds != primary_bounds;
+        let sec_changed =
+            prev_sec != new_sec || self.last_secondary_bounds != secondary.map(|(_, _, b)| b);
+        let ov_changed =
+            prev_ov != new_ov || self.last_overlay_bounds != overlay.map(|(_, _, b)| b);
+
+        if let Some(id) = prev_pri {
+            if id != primary && Some(id) != new_sec && Some(id) != new_ov {
+                self.capture_tab_snapshot(id);
+                self.set_tab_visibility(id, false, self.last_bounds, false);
+            }
+        }
+        if let Some(id) = prev_sec {
+            if id != primary && Some(id) != new_sec && Some(id) != new_ov {
+                self.capture_tab_snapshot(id);
+                self.set_tab_visibility(id, false, primary_bounds, false);
+            }
+        }
+        if let Some(id) = prev_ov {
+            if id != primary && Some(id) != new_sec && Some(id) != new_ov {
+                self.set_tab_visibility(id, false, primary_bounds, true);
+            }
+        }
+
+        self.active_tab = Some(primary);
+        self.last_bounds = primary_bounds;
+        self.last_secondary_tab = new_sec;
+        self.last_secondary_bounds = secondary.map(|(_, _, b)| b);
+        self.last_overlay_tab = new_ov;
+        self.last_overlay_bounds = overlay.map(|(_, _, b)| b);
+
+        if let Ok(mut s) = self.shared.lock() {
+            s.pending_visible = Some(primary);
+            s.pending_bounds = primary_bounds;
+            s.pending_split = secondary.map(|(id, _, b)| (id, b));
+            s.pending_overlay = overlay.map(|(id, _, b)| (id, b));
+        }
+
+        self.ensure_tab_shown(primary, primary_url, primary_bounds, parent, false, pri_changed || ov_changed);
+        if let Some((sec_id, sec_url, sec_b)) = secondary {
+            self.ensure_tab_shown(sec_id, sec_url, sec_b, parent, false, sec_changed || ov_changed);
+        }
+        if let Some((ov_id, ov_url, ov_b)) = overlay {
+            self.ensure_tab_shown(ov_id, ov_url, ov_b, parent, true, ov_changed || pri_changed);
+        }
+    }
+
+    fn ensure_tab_shown(
+        &self,
+        tab_id: TabId,
+        url: &str,
+        bounds: SurfaceBounds,
+        parent: NativeParentHandle,
+        is_overlay: bool,
+        force_apply: bool,
+    ) {
+        let need_create = if let Ok(mut s) = self.shared.lock() {
+            if s.tabs.contains_key(&tab_id) {
+                false
+            } else {
+                s.creating_tabs.insert(tab_id)
+            }
+        } else {
+            false
+        };
+        if need_create {
+            create_tab_controller(
+                self.shared.clone(),
+                self.event_tx.clone(),
+                tab_id,
+                parent,
+                bounds,
+                url,
+                is_overlay,
+            );
+        } else if force_apply {
+            self.set_tab_visibility(tab_id, true, bounds, is_overlay);
+        }
+    }
+
+    fn set_tab_visibility(
+        &self,
+        tab_id: TabId,
+        visible: bool,
+        bounds: SurfaceBounds,
+        raise_top: bool,
+    ) {
+        let entry = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|s| {
+                if s.closing_tabs.contains(&tab_id) {
+                    return None;
+                }
+                let e = s.tabs.get(&tab_id)?;
+                Some((e.controller.clone(), e.webview.clone(), e.overlay_host))
+            });
+        let Some((controller, webview, overlay_host)) = entry else {
+            return;
+        };
+        apply_controller_state(&controller, &webview, overlay_host, visible, bounds, raise_top);
+    }
+
+    pub fn detached_launcher(&self) -> DetachedLauncher {
+        DetachedLauncher {
+            shared: self.shared.clone(),
+        }
+    }
+
+    pub fn open_detached_tab(&self, _url: &str) {}
+
+    pub fn hide_active(&mut self) {
+        if let Some(id) = self.active_tab {
+            self.set_tab_visibility(id, false, self.last_bounds, false);
+        }
+        if let Some(id) = self.last_secondary_tab {
+            self.set_tab_visibility(id, false, self.last_bounds, false);
+        }
+        if let Some(id) = self.last_overlay_tab {
+            self.set_tab_visibility(id, false, self.last_bounds, true);
+        }
+    }
+
+    pub fn close_tab(&mut self, tab_id: TabId) {
+        let removed = if let Ok(mut s) = self.shared.lock() {
+            s.creating_tabs.remove(&tab_id);
+            s.closing_tabs.insert(tab_id);
+            s.detached_tabs.remove(&tab_id);
+            s.tab_volumes.remove(&tab_id);
+            s.tab_muted.remove(&tab_id);
+            s.tab_themes.remove(&tab_id);
+            s.tabs.remove(&tab_id)
+        } else {
+            None
+        };
+        if let Some(entry) = removed {
+            unsafe {
+                let _ = entry.controller.Close();
+                if let Some(h) = entry.overlay_host {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        if let Ok(mut s) = self.shared.lock() {
+            s.closing_tabs.remove(&tab_id);
+        }
+        if self.active_tab == Some(tab_id) {
+            self.active_tab = None;
+        }
+        if self.last_secondary_tab == Some(tab_id) {
+            self.last_secondary_tab = None;
+            self.last_secondary_bounds = None;
+        }
+        if self.last_overlay_tab == Some(tab_id) {
+            self.last_overlay_tab = None;
+            self.last_overlay_bounds = None;
+        }
+        let _ = self.event_tx.send(EngineEvent::TabClosed { tab_id });
+    }
+
+    fn webview_for(&self, tab_id: TabId) -> Option<ICoreWebView2> {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(&tab_id).map(|e| e.webview.clone()))
+    }
+
+    fn controller_for(&self, tab_id: TabId) -> Option<ICoreWebView2Controller> {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(&tab_id).map(|e| e.controller.clone()))
+    }
+
+    pub fn navigate(&self, tab_id: TabId, url: &str) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.Navigate(&HSTRING::from(url));
+            }
+        }
+    }
+
+    pub fn go_back(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.GoBack();
+            }
+        }
+    }
+
+    pub fn go_forward(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.GoForward();
+            }
+        }
+    }
+
+    pub fn reload(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.Reload();
+            }
+        }
+    }
+
+    pub fn stop(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.Stop();
+            }
+        }
+    }
+
+    pub fn set_browser_focus(&self, tab_id: TabId, focused: bool) {
+        if focused {
+            if let Some(ctrl) = self.controller_for(tab_id) {
+                unsafe {
+                    let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
+        }
+    }
+
+    pub fn set_tab_audio(&mut self, tab_id: TabId, volume: f32, muted: bool) {
+        let clamped = volume.clamp(0.0, 1.0);
+        if let Ok(mut s) = self.shared.lock() {
+            s.tab_volumes.insert(tab_id, clamped);
+            s.tab_muted.insert(tab_id, muted);
+        }
+        if let Some(wv) = self.webview_for(tab_id) {
+            if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                unsafe {
+                    let _ = wv8.SetIsMuted(muted);
+                }
+            }
+            let js = format!("window.__zynknVol = {clamped:.3}; if(window.__zynknApplyVol) window.__zynknApplyVol();");
+            exec_js(&wv, &js);
+        }
+    }
+
+    pub fn toggle_media_play_pause(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(
+                &wv,
+                "(function(){const m=[...document.querySelectorAll('video,audio')].find(x=>!x.paused&&x.readyState>0)||document.querySelector('video,audio');if(!m)return;if(m.paused)m.play().catch(()=>{});else m.pause();if(window.__zynknEmitMedia)setTimeout(window.__zynknEmitMedia,80);})();",
+            );
+        }
+    }
+
+    pub fn seek_media_by(&self, tab_id: TabId, delta_secs: f64) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(
+                &wv,
+                &format!(
+                    "(function(){{const m=[...document.querySelectorAll('video,audio')].find(x=>x.readyState>0);if(!m)return;try{{m.currentTime=Math.max(0,(m.currentTime||0)+({delta_secs}));}}catch(_){{}}if(window.__zynknEmitMedia)setTimeout(window.__zynknEmitMedia,80);}})();"
+                ),
+            );
+        }
+    }
+
+    pub fn set_page_theme(&mut self, tab_id: TabId, mode: PageThemeMode) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.tab_themes.insert(tab_id, mode);
+        }
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, &build_theme_js(mode));
+        }
+    }
+
+    pub fn translate_tab(&self, tab_id: TabId, current_url: &str, target_lang: &str) {
+        if !(current_url.starts_with("http://") || current_url.starts_with("https://")) {
+            return;
+        }
+        let encoded = url_encode(current_url);
+        let translate_url = format!(
+            "https://translate.google.com/translate?sl=auto&tl={target_lang}&u={encoded}"
+        );
+        self.navigate(tab_id, &translate_url);
+    }
+
+    pub fn start_in_place_translate(&self, tab_id: TabId, target_lang: &str) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, &build_translate_start_js(target_lang, true));
+        }
+    }
+
+    pub fn apply_translation_batch(&self, tab_id: TabId, offset: usize, translated: &[String]) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            if let Ok(arr_json) = serde_json::to_string(translated) {
+                exec_js(
+                    &wv,
+                    &format!("if (window.__zynknApplyTrBatch) window.__zynknApplyTrBatch({offset}, {arr_json});"),
+                );
+            }
+        }
+    }
+
+    pub fn restore_original_page(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, "if (window.__zynknRestoreOrig) window.__zynknRestoreOrig();");
+        }
+    }
+
+    pub fn edit_command(&self, tab_id: TabId, cmd: &str) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            let js = match cmd {
+                "copy" => "document.execCommand('copy');",
+                "cut" => "document.execCommand('cut');",
+                "paste" => "navigator.clipboard?.readText?.().then(t=>document.execCommand('insertText',false,t)).catch(()=>{});",
+                "select_all" => "document.execCommand('selectAll');",
+                "undo" => "document.execCommand('undo');",
+                "redo" => "document.execCommand('redo');",
+                _ => return,
+            };
+            exec_js(&wv, js);
+        }
+    }
+
+    pub fn inspect_element_at(&self, tab_id: TabId, _x: i32, _y: i32) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.OpenDevToolsWindow();
+            }
+        }
+    }
+
+    pub fn toggle_dev_tools(&self, tab_id: TabId, _parent: NativeParentHandle) -> bool {
+        if let Some(wv) = self.webview_for(tab_id) {
+            unsafe {
+                let _ = wv.OpenDevToolsWindow();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn capture_tab_snapshot(&self, tab_id: TabId) {
+        let Some(wv) = self.webview_for(tab_id) else {
+            return;
+        };
+        let tx = self.event_tx.clone();
+        unsafe {
+            // Capture lightweight JPEG preview directly into an in-memory COM stream.
+            if let Ok(stream) = windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal(
+                windows::Win32::Foundation::HGLOBAL::default(),
+                true,
+            ) {
+                let stream_cb = stream.clone();
+                let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                    if hr.is_ok() {
+                        if let Some(bytes) = read_com_stream(&stream_cb) {
+                            if !bytes.is_empty() {
+                                let _ = tx.send(EngineEvent::TabThumbnailReady {
+                                    tab_id,
+                                    jpeg_bytes: bytes,
+                                });
+                            }
+                        }
+                    }
+                    Ok(())
+                }));
+                let _ = wv.CapturePreview(
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                    &stream,
+                    &handler,
+                );
+            }
+        }
+    }
+
+    pub fn reset_favicon_cache_flags(&self) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.fetched_favicon_domains.clear();
+        }
+    }
+
+    pub fn cancel_download(&self, id: u32) {
+        if let Ok(s) = self.shared.lock() {
+            if let Ok(mut c) = s.canceled_downloads.lock() {
+                c.insert(id);
+            }
+        }
+    }
+
+    pub fn set_downloads_dir(&self, dir: PathBuf) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.downloads_dir = dir;
+        }
+    }
+
+    pub fn request_pip(&self, tab_id: TabId) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, PIP_JS);
+        }
+    }
+
+    pub fn force_resize_active(&self) {
+        if let Some(id) = self.active_tab {
+            self.set_tab_visibility(id, true, self.last_bounds, false);
+        }
+        if let (Some(sec), Some(b)) = (self.last_secondary_tab, self.last_secondary_bounds) {
+            self.set_tab_visibility(sec, true, b, false);
+        }
+        if let (Some(ov), Some(b)) = (self.last_overlay_tab, self.last_overlay_bounds) {
+            self.set_tab_visibility(ov, true, b, true);
+        }
+    }
+
+    pub fn set_shield_enabled(&self, enabled: bool) {
+        if let Ok(s) = self.shared.lock() {
+            s.shield_enabled.store(enabled, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_https_only_enabled(&self, enabled: bool) {
+        if let Ok(s) = self.shared.lock() {
+            s.https_only_enabled.store(enabled, Ordering::Relaxed);
+        }
+    }
+
+    pub fn blocked_requests_count(&self) -> u64 {
+        self.shared
+            .lock()
+            .map(|s| s.blocked_requests.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    pub fn set_disabled_extensions(&self, disabled: HashSet<String>) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.disabled_extensions = disabled;
+        }
+    }
+
+    pub fn reload_extensions(&self) -> Vec<LoadedExtension> {
+        if let Ok(mut s) = self.shared.lock() {
+            let exts = load_extensions(&s.extensions_dir);
+            s.extensions = exts.clone();
+            exts
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn extensions_dir(&self) -> PathBuf {
+        self.shared
+            .lock()
+            .map(|s| s.extensions_dir.clone())
+            .unwrap_or_else(|_| PathBuf::from(".zynkn-profile/extensions"))
+    }
+
+    pub fn begin_shutdown(&mut self) {
+        let entries: Vec<TabEntry> = if let Ok(mut s) = self.shared.lock() {
+            s.shutting_down = true;
+            s.tabs.drain().map(|(_, v)| v).collect()
+        } else {
+            Vec::new()
+        };
+        for entry in entries {
+            unsafe {
+                let _ = entry.controller.Close();
+                if let Some(h) = entry.overlay_host {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+    }
+
+    pub fn is_shutdown_ready(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|s| s.tabs.is_empty())
+            .unwrap_or(true)
+    }
+
+    pub fn finish_shutdown(&mut self, _force: bool) {
+        self.shut_down = true;
+    }
+
+    pub fn shutdown(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        self.begin_shutdown();
+        self.finish_shutdown(false);
+    }
+}
+
+impl Drop for WebView2Engine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Shared handle for spawning detached ZynkN windows sharing cookies & GPU runtime.
+#[derive(Clone)]
+pub struct DetachedLauncher {
+    shared: Arc<Mutex<SharedState>>,
+}
+
+impl DetachedLauncher {
+    pub fn attach(
+        &self,
+        tab_id: TabId,
+        parent: NativeParentHandle,
+        bounds: SurfaceBounds,
+        url: &str,
+    ) -> (DetachedBrowser, Receiver<EngineEvent>) {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut s) = self.shared.lock() {
+            s.detached_tabs.insert(tab_id);
+            s.creating_tabs.insert(tab_id);
+        }
+        create_tab_controller(self.shared.clone(), tx, tab_id, parent, bounds, url, false);
+        (
+            DetachedBrowser {
+                tab_id,
+                shared: self.shared.clone(),
+            },
+            rx,
+        )
+    }
+}
+
+#[derive(Clone)]
+pub struct DetachedBrowser {
+    pub tab_id: TabId,
+    shared: Arc<Mutex<SharedState>>,
+}
+
+impl DetachedBrowser {
+    fn get_pair(&self) -> Option<(ICoreWebView2Controller, ICoreWebView2)> {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.get(&self.tab_id).map(|e| (e.controller.clone(), e.webview.clone())))
+    }
+
+    pub fn resize(&self, bounds: SurfaceBounds) {
+        if let Some((ctrl, wv)) = self.get_pair() {
+            apply_controller_state(&ctrl, &wv, None, true, bounds, false);
+        }
+    }
+
+    pub fn navigate(&self, url: &str) {
+        if let Some((_, wv)) = self.get_pair() {
+            unsafe {
+                let _ = wv.Navigate(&HSTRING::from(url));
+            }
+        }
+    }
+
+    pub fn go_back(&self) {
+        if let Some((_, wv)) = self.get_pair() {
+            unsafe {
+                let _ = wv.GoBack();
+            }
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if let Some((_, wv)) = self.get_pair() {
+            unsafe {
+                let _ = wv.GoForward();
+            }
+        }
+    }
+
+    pub fn reload(&self) {
+        if let Some((_, wv)) = self.get_pair() {
+            unsafe {
+                let _ = wv.Reload();
+            }
+        }
+    }
+
+    pub fn stop(&self) {
+        if let Some((_, wv)) = self.get_pair() {
+            unsafe {
+                let _ = wv.Stop();
+            }
+        }
+    }
+
+    pub fn set_focus(&self, focused: bool) {
+        if focused {
+            if let Some((ctrl, _)) = self.get_pair() {
+                unsafe {
+                    let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
+        }
+    }
+
+    pub fn set_theme(&self, mode: PageThemeMode) {
+        if let Some((_, wv)) = self.get_pair() {
+            exec_js(&wv, &build_theme_js(mode));
+        }
+    }
+
+    pub fn toggle_dev_tools(&self) {
+        if let Some((_, wv)) = self.get_pair() {
+            unsafe {
+                let _ = wv.OpenDevToolsWindow();
+            }
+        }
+    }
+
+    pub fn close(&self) {
+        let removed = if let Ok(mut s) = self.shared.lock() {
+            s.creating_tabs.remove(&self.tab_id);
+            s.detached_tabs.remove(&self.tab_id);
+            s.tabs.remove(&self.tab_id)
+        } else {
+            None
+        };
+        if let Some(entry) = removed {
+            unsafe {
+                let _ = entry.controller.Close();
+            }
+        }
+    }
+}
+
+fn create_shared_environment(user_data_dir: &Path) -> Result<ICoreWebView2Environment> {
+    let options = webview2_com::CoreWebView2EnvironmentOptions::default();
+    unsafe {
+        options.set_additional_browser_arguments(
+            "--lang=es --disable-background-networking --disable-component-update --enable-features=HighEfficiencyModeAvailable".to_string(),
+        );
+        options.set_language("es".to_string());
+    }
+    let opts_iface: ICoreWebView2EnvironmentOptions = options.into();
+    let (tx, rx) = mpsc::channel::<Result<ICoreWebView2Environment>>();
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |hr, env| {
+        if hr.is_ok() {
+            if let Some(e) = env {
+                let _ = tx.send(Ok(e));
+                return Ok(());
+            }
+        }
+        let _ = tx.send(Err(anyhow::anyhow!("CreateCoreWebView2Environment failed: {:?}", hr)));
+        Ok(())
+    }));
+    let data_dir_h = HSTRING::from(user_data_dir.to_string_lossy().as_ref());
+    unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(None, &data_dir_h, &opts_iface, &handler)
+            .context("CreateCoreWebView2EnvironmentWithOptions failed")?;
+    }
+    wait_with_pump(rx)
+        .map_err(|e| anyhow::anyhow!("WebView2 environment wait failed: {e}"))?
+}
+
+fn create_tab_controller(
+    shared: Arc<Mutex<SharedState>>,
+    event_tx: Sender<EngineEvent>,
+    tab_id: TabId,
+    parent: NativeParentHandle,
+    bounds: SurfaceBounds,
+    initial_url: &str,
+    is_overlay: bool,
+) {
+    let env = match shared.lock().ok().and_then(|s| s.env.clone()) {
+        Some(e) => e,
+        None => return,
+    };
+    let parent_hwnd = HWND(parent.0 as *mut _);
+    // Overlay tabs (Glance / Dock Side Panel) get a dedicated child HWND so HWND_TOP always works!
+    let overlay_host = if is_overlay {
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                bounds.x,
+                bounds.y,
+                bounds.width.max(1),
+                bounds.height.max(1),
+                Some(parent_hwnd),
+                None,
+                None,
+                None,
+            )
+            .ok()
+        }
+    } else {
+        None
+    };
+    let host_hwnd = overlay_host.unwrap_or(parent_hwnd);
+    let url_owned = initial_url.to_string();
+
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, ctrl| {
+        if hr.is_err() {
+            if let Ok(mut s) = shared.lock() {
+                s.creating_tabs.remove(&tab_id);
+            }
+            if let Some(h) = overlay_host {
+                unsafe { let _ = DestroyWindow(h); }
+            }
+            tracing::warn!("WebView2 controller creation failed for {:?}: {:?}", tab_id, hr);
+            return Ok(());
+        }
+        let Some(controller) = ctrl else {
+            return Ok(());
+        };
+        let Ok(webview) = (unsafe { controller.CoreWebView2() }) else {
+            return Ok(());
+        };
+
+        // Check if tab was already closed or app is shutting down.
+        let cancel_now = shared
+            .lock()
+            .map(|s| s.shutting_down || s.closing_tabs.contains(&tab_id))
+            .unwrap_or(false);
+        if cancel_now {
+            unsafe {
+                let _ = controller.Close();
+                if let Some(h) = overlay_host {
+                    let _ = DestroyWindow(h);
+                }
+            }
+            return Ok(());
+        }
+
+        // Settings & dark background (no white flash!)
+        unsafe {
+            if let Ok(settings) = webview.Settings() {
+                let _ = settings.SetIsStatusBarEnabled(false);
+                let _ = settings.SetAreDefaultContextMenusEnabled(true);
+                let _ = settings.SetAreDevToolsEnabled(true);
+                let _ = settings.SetIsBuiltInErrorPageEnabled(true);
+            }
+            if let Ok(ctrl2) = controller.cast::<ICoreWebView2Controller2>() {
+                let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 14,
+                    G: 16,
+                    B: 21,
+                });
+            }
+            if let Ok(wv13) = webview.cast::<ICoreWebView2_13>() {
+                if let Ok(profile) = wv13.Profile() {
+                    let _ = profile.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK);
+                }
+            }
+            let _ = webview.AddScriptToExecuteOnDocumentCreated(
+                &HSTRING::from(WV2_INIT_WATCHER_JS),
+                None,
+            );
+        }
+
+        wire_webview_events(&shared, &event_tx, tab_id, &controller, &webview);
+
+        let (visible, target_bounds) = if let Ok(mut s) = shared.lock() {
+            s.creating_tabs.remove(&tab_id);
+            let is_det = s.detached_tabs.contains(&tab_id);
+            let (vis, b) = if is_det {
+                (true, bounds)
+            } else if is_overlay && s.pending_overlay.is_some_and(|(id, _)| id == tab_id) {
+                (true, s.pending_overlay.unwrap().1)
+            } else if s.pending_visible == Some(tab_id) {
+                (true, s.pending_bounds)
+            } else if let Some((sid, sb)) = s.pending_split {
+                if sid == tab_id {
+                    (true, sb)
+                } else {
+                    (false, s.pending_bounds)
+                }
+            } else {
+                (false, s.pending_bounds)
+            };
+            s.tabs.insert(
+                tab_id,
+                TabEntry {
+                    controller: controller.clone(),
+                    webview: webview.clone(),
+                    overlay_host,
+                },
+            );
+            (vis, b)
+        } else {
+            (true, bounds)
+        };
+
+        apply_controller_state(&controller, &webview, overlay_host, visible, target_bounds, is_overlay);
+        if !url_owned.is_empty() {
+            unsafe {
+                let _ = webview.Navigate(&HSTRING::from(url_owned.as_str()));
+            }
+        }
+        let _ = event_tx.send(EngineEvent::TabCreated { tab_id });
+        Ok(())
+    }));
+
+    unsafe {
+        let _ = env.CreateCoreWebView2Controller(host_hwnd, &handler);
+    }
+}
+
+fn wire_webview_events(
+    shared: &Arc<Mutex<SharedState>>,
+    event_tx: &Sender<EngineEvent>,
+    tab_id: TabId,
+    controller: &ICoreWebView2Controller,
+    webview: &ICoreWebView2,
+) {
+    let mut token = 0i64;
+
+    // SourceChanged -> AddressChanged
+    {
+        let tx = event_tx.clone();
+        let h = SourceChangedEventHandler::create(Box::new(move |wv, _| {
+            if let Some(wv) = wv {
+                let mut uri = PWSTR::null();
+                if unsafe { wv.Source(&mut uri) }.is_ok() {
+                    let s = take_pwstr(uri);
+                    let _ = tx.send(EngineEvent::AddressChanged { tab_id, url: s });
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_SourceChanged(&h, &mut token); }
+    }
+
+    // DocumentTitleChanged -> TitleChanged
+    {
+        let tx = event_tx.clone();
+        let h = DocumentTitleChangedEventHandler::create(Box::new(move |wv, _| {
+            if let Some(wv) = wv {
+                let mut title = PWSTR::null();
+                if unsafe { wv.DocumentTitle(&mut title) }.is_ok() {
+                    let s = take_pwstr(title);
+                    if !s.is_empty() {
+                        let _ = tx.send(EngineEvent::TitleChanged { tab_id, title: s });
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_DocumentTitleChanged(&h, &mut token); }
+    }
+
+    // NavigationStarting -> Loading + HTTPS upgrade
+    {
+        let tx = event_tx.clone();
+        let sh = shared.clone();
+        let h = NavigationStartingEventHandler::create(Box::new(move |wv, args| {
+            let (Some(wv), Some(args)) = (wv, args) else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            let url = if unsafe { args.Uri(&mut uri) }.is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            let https_on = sh
+                .lock()
+                .map(|s| s.https_only_enabled.load(Ordering::Relaxed))
+                .unwrap_or(false);
+            if https_on && should_upgrade_https(&url) {
+                let upgraded = format!("https://{}", &url["http://".len()..]);
+                unsafe {
+                    let _ = args.SetCancel(true);
+                    let _ = wv.Navigate(&HSTRING::from(upgraded.as_str()));
+                }
+                return Ok(());
+            }
+            let mut can_back_b = BOOL::default();
+            let mut can_fwd_b = BOOL::default();
+            let can_back = unsafe { wv.CanGoBack(&mut can_back_b) }.is_ok() && can_back_b.as_bool();
+            let can_fwd = unsafe { wv.CanGoForward(&mut can_fwd_b) }.is_ok() && can_fwd_b.as_bool();
+            let _ = tx.send(EngineEvent::LoadingStateChanged {
+                tab_id,
+                is_loading: true,
+                can_go_back: can_back,
+                can_go_forward: can_fwd,
+            });
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_NavigationStarting(&h, &mut token); }
+    }
+
+    // NavigationCompleted -> Loading false + theme + extensions
+    {
+        let tx = event_tx.clone();
+        let sh = shared.clone();
+        let h = NavigationCompletedEventHandler::create(Box::new(move |wv, _| {
+            let Some(wv) = wv else { return Ok(()) };
+            let mut can_back_b = BOOL::default();
+            let mut can_fwd_b = BOOL::default();
+            let can_back = unsafe { wv.CanGoBack(&mut can_back_b) }.is_ok() && can_back_b.as_bool();
+            let can_fwd = unsafe { wv.CanGoForward(&mut can_fwd_b) }.is_ok() && can_fwd_b.as_bool();
+            let _ = tx.send(EngineEvent::LoadingStateChanged {
+                tab_id,
+                is_loading: false,
+                can_go_back: can_back,
+                can_go_forward: can_fwd,
+            });
+            let mut uri = PWSTR::null();
+            let page_url = if unsafe { wv.Source(&mut uri) }.is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            if let Ok(s) = sh.lock() {
+                let vol = s.tab_volumes.get(&tab_id).copied().unwrap_or(1.0);
+                let theme = s.tab_themes.get(&tab_id).copied().unwrap_or(PageThemeMode::Auto);
+                exec_js(&wv, &format!("window.__zynknVol = {vol:.3}; if(window.__zynknApplyVol) window.__zynknApplyVol();"));
+                if theme != PageThemeMode::Auto {
+                    exec_js(&wv, &build_theme_js(theme));
+                }
+                if page_url.starts_with("http://") || page_url.starts_with("https://") {
+                    if let Some(script) = build_injection_script(&s.extensions, &s.disabled_extensions, &page_url) {
+                        exec_js(&wv, &script);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_NavigationCompleted(&h, &mut token); }
+    }
+
+    // GotFocus -> BrowserFocused
+    {
+        let tx = event_tx.clone();
+        let h = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            let _ = tx.send(EngineEvent::BrowserFocused { tab_id });
+            Ok(())
+        }));
+        unsafe { let _ = controller.add_GotFocus(&h, &mut token); }
+    }
+
+    // NewWindowRequested -> OpenUrlInNewTab (except OAuth popups!)
+    {
+        let tx = event_tx.clone();
+        let h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            let url = if unsafe { args.Uri(&mut uri) }.is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            if (url.starts_with("http://") || url.starts_with("https://")) && !is_oauth_popup_url(&url) {
+                unsafe { let _ = args.SetHandled(true); }
+                let _ = tx.send(EngineEvent::OpenUrlInNewTab { url });
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_NewWindowRequested(&h, &mut token); }
+    }
+
+    // WebMessageReceived -> Glance, Media, Translation batch IPC
+    {
+        let tx = event_tx.clone();
+        let h = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut raw = PWSTR::null();
+            if unsafe { args.TryGetWebMessageAsString(&mut raw) }.is_err() {
+                return Ok(());
+            }
+            let text = take_pwstr(raw);
+            if let Some(url) = text.strip_prefix("__ZYNKN_GLANCE__:") {
+                let clean = url.trim().to_string();
+                if clean.starts_with("http://") || clean.starts_with("https://") {
+                    let _ = tx.send(EngineEvent::GlanceRequested { url: clean });
+                }
+            } else if let Some(payload) = text.strip_prefix("__ZYNKN_MEDIA__:") {
+                let parts: Vec<&str> = payload.split('|').collect();
+                if parts.len() == 6 {
+                    let has_media = parts[0] == "1";
+                    let playing = parts[1] == "1";
+                    let paused = parts[2] == "1";
+                    let is_live = parts[3] == "1";
+                    let current_secs = parts[4].parse::<f64>().unwrap_or(0.0);
+                    let duration_secs = parts[5].parse::<f64>().unwrap_or(0.0);
+                    let _ = tx.send(EngineEvent::MediaStateChanged {
+                        tab_id,
+                        has_media,
+                        playing,
+                        paused,
+                        is_live,
+                        current_secs,
+                        duration_secs,
+                    });
+                    let _ = tx.send(EngineEvent::AudioPlayingChanged { tab_id, playing });
+                }
+            } else if let Some(json_str) = text.strip_prefix("__ZYNKN_ONB__:") {
+                let _ = tx.send(EngineEvent::OnboardingAction {
+                    tab_id,
+                    json: json_str.to_string(),
+                });
+            } else if let Some(json_str) = text.strip_prefix("__ZYNKN_TR_REQ__:") {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                    let lang = val.get("lang").and_then(|v| v.as_str()).unwrap_or("es").to_string();
+                    let offset = val.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let items: Vec<String> = val
+                        .get("items")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default();
+                    let tx_bg = tx.clone();
+                    if total == 0 || items.is_empty() {
+                        let _ = tx_bg.send(EngineEvent::TranslationProgress {
+                            tab_id,
+                            lang,
+                            done: 0,
+                            total: 0,
+                            error: Some("Sin texto traducible".to_string()),
+                        });
+                    } else {
+                        std::thread::spawn(move || match crate::translate::translate_batch(&items, &lang) {
+                            Ok(translated) => {
+                                let _ = tx_bg.send(EngineEvent::TranslationBatchReady {
+                                    tab_id,
+                                    lang,
+                                    offset,
+                                    total,
+                                    translated,
+                                });
+                            }
+                            Err(err) => {
+                                let _ = tx_bg.send(EngineEvent::TranslationProgress {
+                                    tab_id,
+                                    lang,
+                                    done: 0,
+                                    total,
+                                    error: Some(err.to_string()),
+                                });
+                            }
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_WebMessageReceived(&h, &mut token); }
+    }
+
+    // AcceleratorKeyPressed -> forward browser shortcuts straight to GPUI shell!
+    {
+        let tx = event_tx.clone();
+        let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND::default();
+            let _ = unsafe { args.KeyEventKind(&mut kind) };
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+            {
+                return Ok(());
+            }
+            let mut vk = 0u32;
+            let _ = unsafe { args.VirtualKey(&mut vk) };
+            let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+            let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+            let alt = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+            let action: Option<&str> = match vk {
+                0x7B => Some("devtools"),
+                0x74 => Some("reload"),
+                0x49 if ctrl && shift => Some("devtools"),
+                0x52 if ctrl => Some("reload"),
+                0x4C if ctrl => Some("focus_omnibox"),
+                0x44 if alt => Some("focus_omnibox"),
+                0x54 if ctrl && shift => Some("reopen_tab"),
+                0x54 if ctrl => Some("new_tab"),
+                0x57 if ctrl => Some("close_tab"),
+                0x09 if ctrl && shift => Some("prev_tab"),
+                0x09 if ctrl => Some("next_tab"),
+                0x42 if ctrl && shift => Some("bookmarks_drawer"),
+                0x42 if ctrl => Some("bookmarks_bar"),
+                0x44 if ctrl && shift => Some("split_view"),
+                0x44 if ctrl => Some("bookmark_add"),
+                0x4A if ctrl => Some("downloads"),
+                0x43 if ctrl && shift => Some("toggle_compact"),
+                0xBC if ctrl => Some("settings"),
+                0x31 if ctrl => Some("tab_1"),
+                0x32 if ctrl => Some("tab_2"),
+                0x33 if ctrl => Some("tab_3"),
+                0x34 if ctrl => Some("tab_4"),
+                0x35 if ctrl => Some("tab_5"),
+                0x36 if ctrl => Some("tab_6"),
+                0x37 if ctrl => Some("tab_7"),
+                0x38 if ctrl => Some("tab_8"),
+                0x39 if ctrl => Some("tab_9"),
+                _ => None,
+            };
+            if let Some(act) = action {
+                unsafe { let _ = args.SetHandled(true); }
+                let _ = tx.send(EngineEvent::ShortcutTriggered { action: act.to_string() });
+            }
+            Ok(())
+        }));
+        unsafe { let _ = controller.add_AcceleratorKeyPressed(&h, &mut token); }
+    }
+
+    // ContextMenuRequested -> ZynkN native GPU context menu
+    if let Ok(wv11) = webview.cast::<ICoreWebView2_11>() {
+        let tx = event_tx.clone();
+        let h = ContextMenuRequestedEventHandler::create(Box::new(move |wv, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut pt = POINT::default();
+            let _ = unsafe { args.Location(&mut pt) };
+            let mut link_url = String::new();
+            let mut image_url = String::new();
+            let mut selection_text = String::new();
+            let mut is_editable = false;
+            if let Ok(target) = unsafe { args.ContextMenuTarget() } {
+                let mut tmp = PWSTR::null();
+                let mut flag = BOOL::default();
+                if unsafe { target.HasLinkUri(&mut flag) }.is_ok()
+                    && flag.as_bool()
+                    && unsafe { target.LinkUri(&mut tmp) }.is_ok()
+                {
+                    link_url = take_pwstr(tmp);
+                }
+                let mut tmp2 = PWSTR::null();
+                flag = BOOL::default();
+                if unsafe { target.HasSourceUri(&mut flag) }.is_ok()
+                    && flag.as_bool()
+                    && unsafe { target.SourceUri(&mut tmp2) }.is_ok()
+                {
+                    image_url = take_pwstr(tmp2);
+                }
+                let mut tmp3 = PWSTR::null();
+                flag = BOOL::default();
+                if unsafe { target.HasSelection(&mut flag) }.is_ok()
+                    && flag.as_bool()
+                    && unsafe { target.SelectionText(&mut tmp3) }.is_ok()
+                {
+                    selection_text = take_pwstr(tmp3);
+                }
+                flag = BOOL::default();
+                is_editable = unsafe { target.IsEditable(&mut flag) }.is_ok() && flag.as_bool();
+            }
+            let page_url = wv
+                .and_then(|w| {
+                    let mut u = PWSTR::null();
+                    unsafe { w.Source(&mut u) }.ok().map(|_| take_pwstr(u))
+                })
+                .unwrap_or_default();
+            unsafe { let _ = args.SetHandled(true); }
+            let _ = tx.send(EngineEvent::ContextMenuRequested(ContextMenuInfo {
+                tab_id,
+                x: pt.x,
+                y: pt.y,
+                link_url,
+                image_url,
+                selection_text,
+                is_editable,
+                page_url,
+            }));
+            Ok(())
+        }));
+        unsafe { let _ = wv11.add_ContextMenuRequested(&h, &mut token); }
+    }
+
+    // DownloadStarting -> custom folder + throttled progress + cancel support
+    if let Ok(wv4) = webview.cast::<ICoreWebView2_4>() {
+        let tx = event_tx.clone();
+        let sh = shared.clone();
+        let h = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let Ok(op) = (unsafe { args.DownloadOperation() }) else {
+                return Ok(());
+            };
+            let id = NEXT_DL_ID.fetch_add(1, Ordering::Relaxed);
+            let mut orig_path_pw = PWSTR::null();
+            let orig_path = if unsafe { args.ResultFilePath(&mut orig_path_pw) }.is_ok() {
+                take_pwstr(orig_path_pw)
+            } else {
+                String::new()
+            };
+            let name = Path::new(&orig_path)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "descarga".to_string());
+            let dir = sh
+                .lock()
+                .map(|s| s.downloads_dir.clone())
+                .unwrap_or_else(|_| default_downloads_dir());
+            let _ = std::fs::create_dir_all(&dir);
+            let dest = unique_download_path(&dir, &name);
+            let dest_str = dest.to_string_lossy().into_owned();
+            unsafe {
+                let _ = args.SetResultFilePath(&HSTRING::from(dest_str.as_str()));
+                let _ = args.SetHandled(true);
+            }
+            let (canceled_set, emit_map) = match sh.lock() {
+                Ok(s) => (s.canceled_downloads.clone(), s.dl_last_emit.clone()),
+                Err(_) => return Ok(()),
+            };
+            emit_download_op(&op, id, &name, &dest_str, &tx, &canceled_set, &emit_map, true);
+
+            let mut dt = 0i64;
+            {
+                let tx2 = tx.clone();
+                let name2 = name.clone();
+                let dest2 = dest_str.clone();
+                let c2 = canceled_set.clone();
+                let e2 = emit_map.clone();
+                let bh = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+                    if let Some(op) = op {
+                        emit_download_op(&op, id, &name2, &dest2, &tx2, &c2, &e2, false);
+                    }
+                    Ok(())
+                }));
+                unsafe { let _ = op.add_BytesReceivedChanged(&bh, &mut dt); }
+            }
+            {
+                let tx2 = tx.clone();
+                let name2 = name.clone();
+                let dest2 = dest_str.clone();
+                let c2 = canceled_set.clone();
+                let e2 = emit_map.clone();
+                let sh_ev = StateChangedEventHandler::create(Box::new(move |op, _| {
+                    if let Some(op) = op {
+                        emit_download_op(&op, id, &name2, &dest2, &tx2, &c2, &e2, true);
+                    }
+                    Ok(())
+                }));
+                unsafe { let _ = op.add_StateChanged(&sh_ev, &mut dt); }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = wv4.add_DownloadStarting(&h, &mut token); }
+    }
+
+    // Native audio playing state changed
+    if let Ok(wv8) = webview.cast::<ICoreWebView2_8>() {
+        let tx = event_tx.clone();
+        let h = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |wv, _| {
+            if let Some(wv) = wv {
+                if let Ok(wv8_inner) = wv.cast::<ICoreWebView2_8>() {
+                    let mut playing_b = BOOL::default();
+                    let playing = unsafe { wv8_inner.IsDocumentPlayingAudio(&mut playing_b) }.is_ok()
+                        && playing_b.as_bool();
+                    let _ = tx.send(EngineEvent::AudioPlayingChanged { tab_id, playing });
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = wv8.add_IsDocumentPlayingAudioChanged(&h, &mut token); }
+    }
+
+    // FaviconChanged -> cache PNG & notify UI
+    if let Ok(wv15) = webview.cast::<ICoreWebView2_15>() {
+        let tx = event_tx.clone();
+        let sh = shared.clone();
+        let h = FaviconChangedEventHandler::create(Box::new(move |wv, _| {
+            let Some(wv) = wv else { return Ok(()) };
+            let mut src = PWSTR::null();
+            let page_url = if unsafe { wv.Source(&mut src) }.is_ok() {
+                take_pwstr(src)
+            } else {
+                String::new()
+            };
+            let dom = extract_domain_raw(&page_url);
+            if dom.is_empty() || page_url.starts_with("file://") {
+                return Ok(());
+            }
+            let cache_dir = match sh.lock() {
+                Ok(mut s) => {
+                    if !s.fetched_favicon_domains.insert(dom.clone()) {
+                        return Ok(());
+                    }
+                    s.favicon_cache_dir.clone()
+                }
+                Err(_) => return Ok(()),
+            };
+            let tx_fav = tx.clone();
+            let dom_fav = dom.clone();
+            let handler = webview2_com::GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+                if hr.is_ok() {
+                    if let Some(stream) = stream {
+                        if let Some(bytes) = read_com_stream(&stream) {
+                            if !bytes.is_empty() {
+                                let p = cache_dir.join(format!("{}.png", sanitize_domain(&dom_fav)));
+                                let _ = std::fs::write(&p, &bytes);
+                                let _ = tx_fav.send(EngineEvent::FaviconReady {
+                                    domain: dom_fav.clone(),
+                                    png_bytes: bytes,
+                                });
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            if let Ok(wv15_inner) = wv.cast::<ICoreWebView2_15>() {
+                unsafe {
+                    let _ = wv15_inner.GetFavicon(
+                        webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                        &handler,
+                    );
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = wv15.add_FaviconChanged(&h, &mut token); }
+    }
+
+    // Shield tracker blocking via WebResourceRequested
+    {
+        let sh = shared.clone();
+        let tx = event_tx.clone();
+        unsafe {
+            let _ = webview.AddWebResourceRequestedFilter(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+        }
+        let h = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let (shield_on, blocked_counter, env_opt) = match sh.lock() {
+                Ok(s) => (
+                    s.shield_enabled.load(Ordering::Relaxed),
+                    s.blocked_requests.clone(),
+                    s.env.clone(),
+                ),
+                Err(_) => return Ok(()),
+            };
+            if !shield_on {
+                return Ok(());
+            }
+            let Ok(req) = (unsafe { args.Request() }) else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            let url = if unsafe { req.Uri(&mut uri) }.is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            if is_tracker_url(&url) {
+                if let Some(env) = env_opt {
+                    if let Ok(resp) = unsafe {
+                        env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("Content-Type: text/plain"))
+                    } {
+                        unsafe { let _ = args.SetResponse(&resp); }
+                        let total = blocked_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let _ = tx.send(EngineEvent::BlockedTracker { total_blocked: total });
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_WebResourceRequested(&h, &mut token); }
+    }
+}
+
+fn emit_download_op(
+    op: &ICoreWebView2DownloadOperation,
+    id: u32,
+    name: &str,
+    dest_str: &str,
+    tx: &Sender<EngineEvent>,
+    canceled_set: &Arc<Mutex<HashSet<u32>>>,
+    emit_map: &Arc<Mutex<HashMap<u32, Instant>>>,
+    force: bool,
+) {
+    let mut state = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_DOWNLOAD_STATE::default();
+    let _ = unsafe { op.State(&mut state) };
+    let is_complete = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+    let raw_canceled = state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED;
+    let should_cancel = canceled_set
+        .lock()
+        .map(|mut c| c.remove(&id))
+        .unwrap_or(false);
+    if should_cancel {
+        unsafe { let _ = op.Cancel(); }
+    }
+    let terminal = is_complete || raw_canceled || should_cancel;
+    let emit_now = force
+        || terminal
+        || emit_map
+            .lock()
+            .map(|mut m| {
+                let now = Instant::now();
+                let ok = m
+                    .get(&id)
+                    .map(|t| now.duration_since(*t) >= Duration::from_millis(120))
+                    .unwrap_or(true);
+                if ok {
+                    m.insert(id, now);
+                }
+                ok
+            })
+            .unwrap_or(true);
+    if terminal {
+        if let Ok(mut m) = emit_map.lock() {
+            m.remove(&id);
+        }
+    }
+    if !emit_now {
+        return;
+    }
+    let mut received = 0i64;
+    let _ = unsafe { op.BytesReceived(&mut received) };
+    let mut total = 0i64;
+    let _ = unsafe { op.TotalBytesToReceive(&mut total) };
+    let mut uri = PWSTR::null();
+    let url = if unsafe { op.Uri(&mut uri) }.is_ok() {
+        take_pwstr(uri)
+    } else {
+        String::new()
+    };
+    let is_canceled = raw_canceled || should_cancel;
+    let is_in_progress = !is_complete && !is_canceled;
+    let _ = tx.send(EngineEvent::DownloadUpdated(DownloadInfo {
+        id,
+        file_name: name.to_string(),
+        full_path: dest_str.to_string(),
+        url,
+        received_bytes: received,
+        total_bytes: total,
+        speed_bps: 0,
+        is_complete,
+        is_canceled,
+        is_in_progress,
+    }));
+}
+
+fn apply_controller_state(
+    controller: &ICoreWebView2Controller,
+    webview: &ICoreWebView2,
+    overlay_host: Option<HWND>,
+    visible: bool,
+    bounds: SurfaceBounds,
+    raise_top: bool,
+) {
+    unsafe {
+        if let Some(host) = overlay_host {
+            if visible {
+                let flags = if raise_top {
+                    SWP_NOACTIVATE
+                } else {
+                    SWP_NOZORDER | SWP_NOACTIVATE
+                };
+                let _ = SetWindowPos(
+                    host,
+                    Some(HWND_TOP),
+                    bounds.x,
+                    bounds.y,
+                    bounds.width.max(1),
+                    bounds.height.max(1),
+                    flags,
+                );
+                let _ = ShowWindow(host, SW_SHOW);
+                let _ = controller.SetBounds(RECT {
+                    left: 0,
+                    top: 0,
+                    right: bounds.width.max(1),
+                    bottom: bounds.height.max(1),
+                });
+            } else {
+                let _ = ShowWindow(host, SW_HIDE);
+            }
+        } else if visible {
+            let _ = controller.SetBounds(RECT {
+                left: bounds.x,
+                top: bounds.y,
+                right: bounds.x + bounds.width.max(1),
+                bottom: bounds.y + bounds.height.max(1),
+            });
+        }
+        let _ = controller.SetIsVisible(visible);
+        if let Ok(wv19) = webview.cast::<ICoreWebView2_19>() {
+            let level = if visible {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            };
+            let _ = wv19.SetMemoryUsageTargetLevel(level);
+        }
+    }
+}
+
+fn exec_js(webview: &ICoreWebView2, js: &str) {
+    unsafe {
+        let _ = webview.ExecuteScript(&HSTRING::from(js), None);
+    }
+}
+
+fn read_com_stream(stream: &IStream) -> Option<Vec<u8>> {
+    unsafe {
+        let mut stat = STATSTG::default();
+        stream.Stat(&mut stat, STATFLAG_NONAME).ok()?;
+        let size = stat.cbSize as usize;
+        if size == 0 || size > 4 * 1024 * 1024 {
+            return None;
+        }
+        stream
+            .Seek(0, windows::Win32::System::Com::STREAM_SEEK_SET, None)
+            .ok()?;
+        let mut buf = vec![0u8; size];
+        let mut total_read = 0usize;
+        while total_read < size {
+            let mut read = 0u32;
+            let hr = stream.Read(
+                buf[total_read..].as_mut_ptr().cast(),
+                (size - total_read) as u32,
+                Some(&mut read),
+            );
+            if hr.is_err() || read == 0 {
+                break;
+            }
+            total_read += read as usize;
+        }
+        buf.truncate(total_read);
+        Some(buf)
+    }
+}
+
+fn url_encode(raw: &str) -> String {
+    raw.bytes()
+        .flat_map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                vec![b as char]
+            }
+            _ => format!("%{b:02X}").chars().collect(),
+        })
+        .collect()
+}

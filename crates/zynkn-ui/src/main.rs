@@ -46,7 +46,7 @@ use zynkn_core::{
     BookmarkFolderId, BookmarkId, BrowserState, GroupColor, PageThemeMode, SearchEngine, Tab,
     TabGroupId, TabId, TabStatus, WorkspaceId, normalize_omnibox_input_with_engine,
 };
-use zynkn_engine::cef_backend::CefEngine;
+use zynkn_engine::BrowserEngine;
 use zynkn_engine::extensions::LoadedExtension;
 use zynkn_engine::metrics::sample_process_tree_memory;
 use zynkn_engine::{
@@ -59,6 +59,8 @@ use zynkn_storage::{InMemoryStore, StorageStore};
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/zynkn-64.png");
 const WELCOME_HTML: &str = include_str!("../assets/welcome.html");
+const ONBOARDING_HTML: &str = include_str!("../assets/onboarding.html");
+const ONBOARDING_VERSION: u32 = 2;
 
 const TAB_STRIP_HEIGHT: f32 = 42.0;
 const ADDRESS_BAR_HEIGHT: f32 = 40.0;
@@ -290,6 +292,8 @@ struct SavedSession {
     essentials: Vec<DockApp>,
     #[serde(default)]
     history: Vec<SavedHistoryItem>,
+    #[serde(default)]
+    onboarding_version: u32,
 }
 
 fn default_true() -> bool {
@@ -363,12 +367,14 @@ fn write_saved_session(sess: &SavedSession) {
 
 pub(crate) struct ZynknShell {
     state: BrowserState,
-    pub(crate) engine: CefEngine,
+    pub(crate) engine: BrowserEngine,
     store: InMemoryStore,
     ai_config: AiConfig,
     parent_handle: Option<NativeParentHandle>,
     icon_applied: bool,
     welcome_url: String,
+    onboarding_url: String,
+    onboarding_version: u32,
     pub(crate) app_icon_image: Arc<Image>,
     // Omnibox text + exact selection range (char indices)
     omnibox_text: String,
@@ -494,6 +500,9 @@ pub(crate) struct ZynknShell {
     tab_scroll_spring: SpringState,
     mru_tabs: Vec<TabId>,
     last_saved_snapshot: String,
+    last_save_check: Instant,
+    session_dirty: bool,
+    last_mem_snap: (f64, f64, usize),
     pub(crate) last_anim_tick: Instant,
     startup_instant: Instant,
     startup_recorded: bool,
@@ -504,13 +513,14 @@ pub(crate) struct ZynknShell {
 
 impl ZynknShell {
     fn new(
-        engine: CefEngine,
+        engine: BrowserEngine,
         welcome_url: String,
+        onboarding_url: String,
         startup_instant: Instant,
         cx: &mut Context<Self>,
     ) -> Self {
         let (
-            state,
+            mut state,
             auto_sleep_enabled,
             max_live_bg_tabs,
             bookmarks_open,
@@ -533,7 +543,9 @@ impl ZynknShell {
             compact_mode,
             essentials,
             history_items,
-            initial_tab_id,
+            onboarding_version,
+            mut initial_tab_id,
+            had_saved_session,
         ) = if let Some(mut saved) = load_saved_session() {
             // Never reload stale in-progress downloads as stuck forever across restarts.
             for dl in &mut saved.downloads {
@@ -581,7 +593,9 @@ impl ZynknShell {
                 saved.compact_mode,
                 saved.essentials,
                 saved.history,
+                saved.onboarding_version,
                 active_id,
+                true,
             )
         } else {
             let mut state = BrowserState::new_demo();
@@ -612,9 +626,46 @@ impl ZynknShell {
                 false,
                 default_essentials(),
                 Vec::new(),
+                0,
                 Some(welcome_id),
+                false,
             )
         };
+
+        // Trigger the new v0.2.0 Onboarding once (for new profiles & v0.1.x upgrades alike).
+        if onboarding_version < ONBOARDING_VERSION {
+            let init_onb_url = format_onboarding_url(
+                &onboarding_url,
+                state
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == state.active_workspace)
+                    .map(|w| w.accent)
+                    .unwrap_or(GroupColor::Rose),
+                search_engine,
+                compact_mode,
+                shield_enabled,
+                https_only_enabled,
+                auto_sleep_enabled,
+            );
+            if let Some(existing) = state.tabs.iter_mut().find(|t| is_onboarding_url(&t.url)) {
+                existing.url = init_onb_url;
+                existing.title = "Bienvenido a ZynkN".to_string();
+                let oid = existing.id;
+                state.active_tab = Some(oid);
+                initial_tab_id = Some(oid);
+            } else if !had_saved_session && state.tabs.len() == 1 {
+                if let Some(t) = state.tabs.first_mut() {
+                    t.url = init_onb_url;
+                    t.title = "Bienvenido a ZynkN".to_string();
+                }
+            } else {
+                let ws = state.active_workspace;
+                let oid = state.create_tab(ws, None, "Bienvenido a ZynkN", &init_onb_url);
+                state.active_tab = Some(oid);
+                initial_tab_id = Some(oid);
+            }
+        }
 
         let mut store = InMemoryStore::default();
         for item in &history_items {
@@ -633,7 +684,9 @@ impl ZynknShell {
             .active_tab()
             .map(|t| t.url.clone())
             .unwrap_or_else(|| welcome_url.clone());
-        let initial_url = if raw_initial_url == welcome_url || raw_initial_url.ends_with("/welcome.html") {
+        let initial_url = if is_onboarding_url(&raw_initial_url) {
+            "zynkn://bienvenida".to_string()
+        } else if is_welcome_url(&raw_initial_url, &welcome_url) {
             "zynkn://inicio".to_string()
         } else {
             raw_initial_url
@@ -652,6 +705,8 @@ impl ZynknShell {
             parent_handle: None,
             icon_applied: false,
             welcome_url,
+            onboarding_url,
+            onboarding_version,
             app_icon_image,
             omnibox_text: initial_url,
             omnibox_anchor: 0,
@@ -783,6 +838,9 @@ impl ZynknShell {
             },
             mru_tabs: initial_tab_id.into_iter().collect(),
             last_saved_snapshot: String::new(),
+            last_save_check: Instant::now(),
+            session_dirty: true,
+            last_mem_snap: (0.0, 0.0, 0),
             last_anim_tick: Instant::now(),
             startup_instant,
             startup_recorded: false,
@@ -791,13 +849,17 @@ impl ZynknShell {
             main_window_handle: None,
         };
 
-        // Drain CEF events + sync floating popups cleanly OUTSIDE any Window::render borrow.
+        // Drain engine events + sync floating popups cleanly OUTSIDE any Window::render borrow.
+        // Adapts polling cadence automatically: 50 ms when active, 200 ms when unfocused/minimized.
         cx.spawn(async move |this, cx| {
+            let mut last_sleep_ms = 50u64;
+            let mut last_popup_mask = 0u16;
+            let mut last_media_tick = Instant::now();
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(50))
+                    .timer(Duration::from_millis(last_sleep_ms))
                     .await;
-                let dirty_opt = this.update(cx, |shell, cx| {
+                let loop_opt = this.update(cx, |shell, cx| {
                     let fg = is_app_foreground();
                     let fg_changed = fg != shell.app_foreground;
                     shell.app_foreground = fg;
@@ -991,6 +1053,29 @@ impl ZynknShell {
                     let flash_active = shell
                         .bookmark_flash_until
                         .is_some_and(|t| t > Instant::now());
+                    let popup_mask: u16 = ((shell.omnibox_editing as u16) << 0)
+                        | ((shell.media_popup_open as u16) << 1)
+                        | ((shell.settings_popup_open as u16) << 2)
+                        | ((shell.bookmarks_drawer_open as u16) << 3)
+                        | ((shell.ram_popup_open as u16) << 4)
+                        | ((shell.workspaces_popup_open as u16) << 5)
+                        | ((shell.translate_popup_open as u16) << 6)
+                        | ((shell.downloads_popup_open as u16) << 7)
+                        | ((shell.side_panel_tab.is_some() as u16) << 8)
+                        | ((shell.context_menu.is_some() as u16) << 9)
+                        | ((shell.tab_context_menu.is_some() as u16) << 10)
+                        | ((shell.hovered_tab.is_some() as u16) << 11);
+                    let popup_changed = popup_mask != last_popup_mask;
+                    last_popup_mask = popup_mask;
+                    let media_tick = shell.media_popup_open
+                        && last_media_tick.elapsed() >= Duration::from_millis(500);
+                    if media_tick {
+                        last_media_tick = Instant::now();
+                    }
+                    let events_arrived = shell.drain_engine_events(cx);
+                    if events_arrived {
+                        shell.session_dirty = true;
+                    }
                     let dirty = fg_changed
                         || dock_changed
                         || compact_changed
@@ -998,32 +1083,25 @@ impl ZynknShell {
                         || drag_changed
                         || flash_active
                         || tip_pending
+                        || popup_changed
+                        || media_tick
                         || shell.pending_detach_tab.is_some()
                         || shell.pending_shortcut_action.is_some()
-                        || shell.drain_engine_events()
+                        || events_arrived
                         || shell.pending_suggestion_action.is_some()
                         || shell.pending_switch_tab.is_some()
                         || shell.pending_switch_workspace.is_some()
-                        || shell.omnibox_editing
-                        || shell.media_popup_open
-                        || shell.settings_popup_open
-                        || shell.bookmarks_drawer_open
-                        || shell.ram_popup_open
-                        || shell.workspaces_popup_open
-                        || shell.translate_popup_open
-                        || shell.downloads_popup_open
-                        || shell.side_panel_tab.is_some()
-                        || shell.context_menu.is_some()
-                        || shell.tab_context_menu.is_some()
                         || shell.hovered_tab.is_some();
                     if dirty {
                         cx.notify();
                     }
-                    dirty
+                    let next_sleep = if fg { 50 } else { 200 };
+                    (dirty, next_sleep)
                 });
-                let Ok(dirty) = dirty_opt else {
+                let Ok((dirty, next_sleep)) = loop_opt else {
                     break;
                 };
+                last_sleep_ms = next_sleep;
                 // Snapshot popup plans while briefly reading, then drop ALL GPUI borrows before
                 // calling Win32 `SetWindowPos`/`ShowWindow`. Same-thread `SWP_ASYNCWINDOWPOS` is
                 // ignored by Windows, so calling Win32 inside `cx.update` caused re-entrant
@@ -1168,24 +1246,43 @@ impl ZynknShell {
         })
         .detach();
 
-        // Sample true Private Working Set RAM + debounced auto-save of full session.
+        // Sample true Private Working Set RAM off the UI thread + debounced session auto-save.
         cx.spawn(async move |this, cx| {
             loop {
-                let mem = sample_process_tree_memory();
+                let mem = cx
+                    .background_executor()
+                    .spawn(async move { sample_process_tree_memory() })
+                    .await;
+                let mut focused = true;
                 let keep_going = this
                     .update(cx, |shell, cx| {
+                        focused = shell.app_foreground;
                         shell.state.perf.ui_process_ram_mb = mem.ui_process_ram_mb;
                         shell.state.perf.total_process_tree_ram_mb = mem.total_tree_ram_mb;
                         shell.state.perf.process_count = mem.process_count;
+                        let (prev_ui, prev_tree, prev_procs) = shell.last_mem_snap;
+                        let changed = (mem.ui_process_ram_mb - prev_ui).abs() >= 1.0
+                            || (mem.total_tree_ram_mb - prev_tree).abs() >= 1.0
+                            || mem.process_count != prev_procs;
+                        if changed {
+                            shell.last_mem_snap = (
+                                mem.ui_process_ram_mb,
+                                mem.total_tree_ram_mb,
+                                mem.process_count,
+                            );
+                            if shell.ram_popup_open || shell.show_ram_pill {
+                                cx.notify();
+                            }
+                        }
                         shell.save_session_if_changed();
-                        cx.notify();
                     })
                     .is_ok();
                 if !keep_going {
                     break;
                 }
+                let wait_ms = if focused { 1500 } else { 4500 };
                 cx.background_executor()
-                    .timer(Duration::from_millis(1500))
+                    .timer(Duration::from_millis(wait_ms))
                     .await;
             }
         })
@@ -1639,7 +1736,9 @@ impl ZynknShell {
     }
 
     fn display_url_for_omnibox(&self, url: &str) -> String {
-        if url == self.welcome_url || url.ends_with("/welcome.html") {
+        if is_onboarding_url(url) {
+            "zynkn://bienvenida".to_string()
+        } else if is_welcome_url(url, &self.welcome_url) {
             "zynkn://inicio".to_string()
         } else {
             url.to_string()
@@ -2368,10 +2467,16 @@ impl ZynknShell {
             compact_mode: self.compact_mode,
             essentials: self.essentials.clone(),
             history: self.history_items.clone(),
+            onboarding_version: self.onboarding_version,
         }
     }
 
     fn save_session_if_changed(&mut self) {
+        if !self.session_dirty && self.last_save_check.elapsed() < Duration::from_secs(15) {
+            return;
+        }
+        self.session_dirty = false;
+        self.last_save_check = Instant::now();
         let sess = self.build_saved_session();
         if let Ok(sig) = serde_json::to_string(&sess) {
             if sig != self.last_saved_snapshot {
@@ -2382,6 +2487,8 @@ impl ZynknShell {
     }
 
     fn force_save_session(&mut self) {
+        self.session_dirty = false;
+        self.last_save_check = Instant::now();
         let sess = self.build_saved_session();
         if let Ok(sig) = serde_json::to_string(&sess) {
             self.last_saved_snapshot = sig;
@@ -2423,8 +2530,9 @@ impl ZynknShell {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub(crate) fn open_welcome_page(&mut self, cx: &mut Context<Self>) {
-        let url = self.welcome_url.clone();
+        let url = format_welcome_url(&self.welcome_url, self.search_engine);
         if let Some(tab) = self.state.active_tab_mut() {
             tab.url = url.clone();
             tab.title = "Inicio — ZynkN".to_string();
@@ -2433,11 +2541,160 @@ impl ZynknShell {
                 self.engine.navigate(tid, &url);
             }
         }
-        self.omnibox_text = url;
+        self.settings_page = None;
+        self.omnibox_text = "zynkn://inicio".to_string();
+        let len = self.omnibox_text.chars().count();
+        self.omnibox_anchor = len;
+        self.omnibox_cursor = len;
+        self.session_dirty = true;
+        cx.notify();
+    }
+
+    pub(crate) fn open_onboarding_page(&mut self, cx: &mut Context<Self>) {
+        let accent = self
+            .state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.state.active_workspace)
+            .map(|w| w.accent)
+            .unwrap_or(GroupColor::Rose);
+        let url = format_onboarding_url(
+            &self.onboarding_url,
+            accent,
+            self.search_engine,
+            self.compact_mode,
+            self.shield_enabled,
+            self.https_only_enabled,
+            self.auto_sleep_enabled,
+        );
+        self.settings_page = None;
+        if let Some(tab) = self.state.active_tab_mut() {
+            tab.url = url.clone();
+            tab.title = "Bienvenido a ZynkN".to_string();
+            let tid = tab.id;
+            if self.engine.has_live_browser(tid) {
+                self.engine.navigate(tid, &url);
+            }
+        }
+        self.omnibox_text = "zynkn://bienvenida".to_string();
         let len = self.omnibox_text.chars().count();
         self.omnibox_anchor = len;
         self.omnibox_cursor = len;
         cx.notify();
+    }
+
+    fn handle_onboarding_action(&mut self, tab_id: TabId, json: &str, cx: &mut Context<Self>) {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+            return;
+        };
+        let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "accent" => {
+                let color = match val.get("value").and_then(|v| v.as_str()).unwrap_or("") {
+                    "indigo" => GroupColor::Iris,
+                    "cyan" => GroupColor::Cyan,
+                    "emerald" => GroupColor::Emerald,
+                    "amber" => GroupColor::Amber,
+                    _ => GroupColor::Rose,
+                };
+                self.set_workspace_accent(color, cx);
+                self.session_dirty = true;
+            }
+            "search_engine" => {
+                let eng = match val.get("value").and_then(|v| v.as_str()).unwrap_or("") {
+                    "google" => SearchEngine::Google,
+                    "brave" => SearchEngine::Brave,
+                    "bing" => SearchEngine::Bing,
+                    "startpage" => SearchEngine::Startpage,
+                    "perplexity" => SearchEngine::Perplexity,
+                    _ => SearchEngine::DuckDuckGo,
+                };
+                self.search_engine = eng;
+                self.session_dirty = true;
+                cx.notify();
+            }
+            "compact_mode" => {
+                let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.compact_mode = on;
+                self.compact_revealed = false;
+                self.session_dirty = true;
+                cx.notify();
+            }
+            "shield_enabled" => {
+                let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.shield_enabled = on;
+                self.engine.set_shield_enabled(on);
+                self.session_dirty = true;
+                cx.notify();
+            }
+            "https_only" => {
+                let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.https_only_enabled = on;
+                self.engine.set_https_only_enabled(on);
+                self.session_dirty = true;
+                cx.notify();
+            }
+            "auto_sleep" => {
+                let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.auto_sleep_enabled = on;
+                self.session_dirty = true;
+                cx.notify();
+            }
+            "open_onboarding" => {
+                self.open_onboarding_page(cx);
+            }
+            "open_url" => {
+                if let Some(target) = val.get("url").and_then(|v| v.as_str()) {
+                    let t = target.to_string();
+                    self.open_url_in_new_tab(&t, cx);
+                }
+            }
+            "open_sync" => {
+                self.onboarding_version = ONBOARDING_VERSION;
+                let home = format_welcome_url(&self.welcome_url, self.search_engine);
+                if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.url = home.clone();
+                    tab.title = "Inicio — ZynkN".to_string();
+                    self.engine.navigate(tab_id, &home);
+                }
+                self.omnibox_text = "zynkn://inicio".to_string();
+                let len = self.omnibox_text.chars().count();
+                self.omnibox_anchor = len;
+                self.omnibox_cursor = len;
+                self.force_save_session();
+                self.open_settings_section(SettingsSection::Sync, cx);
+            }
+            "finish" => {
+                self.onboarding_version = ONBOARDING_VERSION;
+                let dest = val
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                    .map(str::to_string);
+                if let Some(target) = dest {
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.url = target.clone();
+                        tab.title = "Cargando…".to_string();
+                        self.engine.navigate(tab_id, &target);
+                    }
+                    self.omnibox_text = target;
+                } else {
+                    let home = format_welcome_url(&self.welcome_url, self.search_engine);
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.url = home.clone();
+                        tab.title = "Inicio — ZynkN".to_string();
+                        self.engine.navigate(tab_id, &home);
+                    }
+                    self.omnibox_text = "zynkn://inicio".to_string();
+                }
+                let len = self.omnibox_text.chars().count();
+                self.omnibox_anchor = len;
+                self.omnibox_cursor = len;
+                self.force_save_session();
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn clear_favicon_cache(&mut self, cx: &mut Context<Self>) {
@@ -2547,7 +2804,7 @@ impl ZynknShell {
             self.state.active_tab = Some(sec);
             self.split_tab = Some(active);
             if let Some(tab) = self.state.active_tab() {
-                self.omnibox_text = tab.url.clone();
+                self.omnibox_text = self.display_url_for_omnibox(&tab.url);
                 let len = self.omnibox_text.chars().count();
                 self.omnibox_anchor = len;
                 self.omnibox_cursor = len;
@@ -2590,10 +2847,11 @@ impl ZynknShell {
         self.state.active_workspace = ws_id;
         self.state.active_tab = Some(tab_id);
         self.split_tab = None;
-        self.omnibox_text = self.welcome_url.clone();
+        self.omnibox_text = "zynkn://inicio".to_string();
         let len = self.omnibox_text.chars().count();
         self.omnibox_anchor = len;
         self.omnibox_cursor = len;
+        self.session_dirty = true;
         cx.notify();
     }
 
@@ -2707,7 +2965,7 @@ impl ZynknShell {
         }
     }
 
-    fn drain_engine_events(&mut self) -> bool {
+    fn drain_engine_events(&mut self, cx: &mut Context<Self>) -> bool {
         let events = self.engine.drain_events();
         if events.is_empty() {
             return false;
@@ -2717,6 +2975,7 @@ impl ZynknShell {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
+        let mut pending_onb: Vec<(TabId, String)> = Vec::new();
         for event in events {
             match event {
                 EngineEvent::TabCreated { tab_id } => {
@@ -2943,11 +3202,19 @@ impl ZynknShell {
                 EngineEvent::ShortcutTriggered { action } => {
                     self.pending_shortcut_action = Some(action);
                 }
+                EngineEvent::OnboardingAction { tab_id, json } => {
+                    pending_onb.push((tab_id, json));
+                }
                 EngineEvent::BlockedTracker { total_blocked } => {
                     self.blocked_requests = total_blocked;
                     self.state.perf.blocked_requests = total_blocked;
                 }
                 EngineEvent::TabClosed { .. } => {}
+            }
+        }
+        if !pending_onb.is_empty() {
+            for (tid, json) in pending_onb {
+                self.handle_onboarding_action(tid, &json, cx);
             }
         }
         true
@@ -3840,7 +4107,24 @@ impl ZynknShell {
             return;
         }
         let resolved = if lower == "zynkn://inicio" || lower == "zynkn://home" {
-            self.welcome_url.clone()
+            format_welcome_url(&self.welcome_url, self.search_engine)
+        } else if lower == "zynkn://bienvenida" || lower == "zynkn://onboarding" {
+            let accent = self
+                .state
+                .workspaces
+                .iter()
+                .find(|w| w.id == self.state.active_workspace)
+                .map(|w| w.accent)
+                .unwrap_or(GroupColor::Rose);
+            format_onboarding_url(
+                &self.onboarding_url,
+                accent,
+                self.search_engine,
+                self.compact_mode,
+                self.shield_enabled,
+                self.https_only_enabled,
+                self.auto_sleep_enabled,
+            )
         } else {
             url.to_string()
         };
@@ -3883,7 +4167,7 @@ impl ZynknShell {
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.state.active_workspace;
-        let url = self.welcome_url.clone();
+        let url = format_welcome_url(&self.welcome_url, self.search_engine);
         let id = self.state.create_tab(ws, None, "Inicio — ZynkN", &url);
         self.select_tab(id, window, cx);
         self.focus_omnibox_select_all(window, cx);
@@ -4502,7 +4786,11 @@ impl Render for ZynknShell {
 
         let is_maximized = window.is_maximized();
         let domain = if active_url.starts_with("file://") {
-            "zynkn://inicio".to_string()
+            if is_onboarding_url(&active_url) {
+                "zynkn://bienvenida".to_string()
+            } else {
+                "zynkn://inicio".to_string()
+            }
         } else {
             extract_domain(&active_url)
         };
@@ -5944,6 +6232,9 @@ pub(crate) fn extract_domain(url: &str) -> String {
             .split(['?', '#'])
             .next()
             .unwrap_or(&lower);
+        if base.ends_with("/onboarding.html") || base == "file:///onboarding.html" {
+            return "zynkn://bienvenida".to_string();
+        }
         if base.ends_with("/welcome.html") || base == "file:///welcome.html" {
             return "zynkn://inicio".to_string();
         }
@@ -6380,12 +6671,106 @@ fn resolve_profile_dir() -> PathBuf {
     PathBuf::from(".zynkn-profile")
 }
 
-fn ensure_welcome_page(profile_dir: &PathBuf) -> String {
+fn is_onboarding_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase().replace('\\', "/");
+    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
+    base.ends_with("/onboarding.html") || base == "file:///onboarding.html"
+}
+
+fn is_welcome_url(url: &str, welcome_url: &str) -> bool {
+    let base = url.split(['?', '#']).next().unwrap_or(url);
+    base == welcome_url || base.to_ascii_lowercase().ends_with("/welcome.html")
+}
+
+fn percent_encode_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(&mut out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn resolve_promo_video_url() -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("zynkn-promo.mp4"));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../website/assets/zynkn-promo.mp4"));
+    for cand in candidates {
+        if cand.exists() {
+            let norm = cand.to_string_lossy().replace('\\', "/");
+            return Some(format!("file:///{norm}"));
+        }
+    }
+    None
+}
+
+fn format_welcome_url(base_url: &str, engine: SearchEngine) -> String {
+    format!(
+        "{base_url}?search_prefix={}",
+        percent_encode_param(engine.search_prefix())
+    )
+}
+
+fn format_onboarding_url(
+    base_url: &str,
+    accent: GroupColor,
+    engine: SearchEngine,
+    compact: bool,
+    shield: bool,
+    https_only: bool,
+    auto_sleep: bool,
+) -> String {
+    let acc_name = match accent {
+        GroupColor::Iris => "indigo",
+        GroupColor::Slate => "indigo",
+        GroupColor::Cyan => "cyan",
+        GroupColor::Emerald => "emerald",
+        GroupColor::Amber => "amber",
+        GroupColor::Rose => "rose",
+    };
+    let eng_name = match engine {
+        SearchEngine::Google => "google",
+        SearchEngine::Brave => "brave",
+        SearchEngine::Bing => "bing",
+        SearchEngine::Startpage => "startpage",
+        SearchEngine::Perplexity => "perplexity",
+        SearchEngine::DuckDuckGo => "duckduckgo",
+    };
+    let mut q = format!(
+        "{base_url}?engine={}&accent={acc_name}&search={eng_name}&compact={}&shield={}&https={}&sleep={}",
+        percent_encode_param(zynkn_engine::active_engine_label()),
+        if compact { 1 } else { 0 },
+        if shield { 1 } else { 0 },
+        if https_only { 1 } else { 0 },
+        if auto_sleep { 1 } else { 0 },
+    );
+    if let Some(vid) = resolve_promo_video_url() {
+        q.push_str("&video=");
+        q.push_str(&percent_encode_param(&vid));
+    }
+    q
+}
+
+fn ensure_welcome_page(profile_dir: &PathBuf) -> (String, String) {
     let _ = std::fs::create_dir_all(profile_dir);
-    let path = profile_dir.join("welcome.html");
-    let _ = std::fs::write(&path, WELCOME_HTML);
-    let norm = path.to_string_lossy().replace('\\', "/");
-    format!("file:///{norm}")
+    let welcome_path = profile_dir.join("welcome.html");
+    let _ = std::fs::write(&welcome_path, WELCOME_HTML);
+    let onboarding_path = profile_dir.join("onboarding.html");
+    let _ = std::fs::write(&onboarding_path, ONBOARDING_HTML);
+    let w_norm = welcome_path.to_string_lossy().replace('\\', "/");
+    let o_norm = onboarding_path.to_string_lossy().replace('\\', "/");
+    (format!("file:///{w_norm}"), format!("file:///{o_norm}"))
 }
 
 pub(crate) fn error_log_path() -> PathBuf {
@@ -6428,9 +6813,9 @@ fn main() {
         .init();
 
     let profile_dir = resolve_profile_dir();
-    let welcome_url = ensure_welcome_page(&profile_dir);
+    let (welcome_url, onboarding_url) = ensure_welcome_page(&profile_dir);
 
-    let mut engine = CefEngine::initialize(&profile_dir).expect("failed to initialize CEF engine");
+    let mut engine = BrowserEngine::initialize(&profile_dir).expect("failed to initialize browser engine");
     engine.set_app_icon_png(APP_ICON_PNG.to_vec());
 
     let app = gpui_platform::application();
@@ -6450,7 +6835,7 @@ fn main() {
             move |window, cx| {
                 let main_handle: AnyWindowHandle = Window::window_handle(window);
                 let view = cx.new(|cx| {
-                    let mut shell = ZynknShell::new(engine, welcome_url, startup_instant, cx);
+                    let mut shell = ZynknShell::new(engine, welcome_url, onboarding_url, startup_instant, cx);
                     shell.main_window_handle = Some(main_handle);
                     shell
                 });

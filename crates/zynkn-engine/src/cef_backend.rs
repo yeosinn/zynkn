@@ -2060,6 +2060,13 @@ wrap_display_handler! {
                 }
                 return 1;
             }
+            if let Some(json_str) = text.strip_prefix("__ZYNKN_ONB__:") {
+                let _ = self.event_tx.send(EngineEvent::OnboardingAction {
+                    tab_id: self.tab_id,
+                    json: json_str.to_string(),
+                });
+                return 1;
+            }
             if let Some(url) = text.strip_prefix("__ZYNKN_GLANCE__:") {
                 let clean = url.trim().to_string();
                 if clean.starts_with("http://") || clean.starts_with("https://") {

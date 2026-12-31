@@ -18,19 +18,11 @@ pub fn sample_process_tree_memory() -> MemorySnapshot {
     };
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
     use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     unsafe fn private_working_set_mb(pid: u32) -> Option<f64> {
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-                false,
-                pid,
-            )
-            .or_else(|_| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
-            .ok()?
-        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
         let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
         counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
         let ok = unsafe {

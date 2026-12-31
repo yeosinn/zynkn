@@ -386,22 +386,29 @@
   window.addEventListener('mouseleave', () => { mouse.tx = -9999; mouse.ty = -9999; });
   resize(); initStars(); spawnComet(); requestAnimationFrame(tick);
 
-  // Search box navigation
+  // Search box navigation (respects selected SearchEngine passed via query param)
+  const searchParams = new URLSearchParams(location.search);
+  const searchPrefix = searchParams.get('search_prefix') || 'https://duckduckgo.com/?q=';
   document.getElementById('searchForm').addEventListener('submit', e => {
     e.preventDefault();
     const raw = document.getElementById('q').value.trim();
     if (!raw) return;
     if (/^https?:\/\//i.test(raw)) location.href = raw;
     else if (!raw.includes(' ') && raw.includes('.')) location.href = 'https://' + raw;
-    else location.href = 'https://duckduckgo.com/?q=' + encodeURIComponent(raw);
+    else location.href = searchPrefix + encodeURIComponent(raw);
   });
 
-  // Onboarding tour transition
+  // Onboarding tour transition / full trailer onboarding trigger
   const hero = document.getElementById('heroView');
   const tour = document.getElementById('tourView');
   document.getElementById('btnTour').addEventListener('click', () => {
-    hero.classList.add('hidden');
-    tour.classList.remove('hidden');
+    const msg = '__ZYNKN_ONB__:' + JSON.stringify({ type: 'open_onboarding' });
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    } else {
+      hero.classList.add('hidden');
+      tour.classList.remove('hidden');
+    }
   });
   document.getElementById('btnBack').addEventListener('click', () => {
     tour.classList.add('hidden');

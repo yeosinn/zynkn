@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ZynkN — Navegador nativo en Rust a 120 FPS</title>
-  <meta name="description" content="Navegador de escritorio rápido, ligero y privado construido en Rust con GPUI (Direct3D 11) y Chromium/CEF 158. Grupos cápsula, auto-sleep real, pantalla dividida, traductor in-place y sync E2EE." />
+  <meta name="description" content="Navegador de escritorio rápido, ligero y privado construido en Rust con GPUI (Direct3D 11) y Edge WebView2 (H.264/AAC/Widevine DRM). Grupos cápsula, auto-sleep real, pantalla dividida, traductor in-place y bóveda DPAPI." />
   <meta property="og:title" content="ZynkN — Navegador nativo en Rust a 120 FPS" />
-  <meta property="og:description" content="Arranque en ~479 ms, ~43 MB RAM de interfaz, pantalla dividida real, traductor sin salir de la web y backend propio en Axum + PostgreSQL 17." />
+  <meta property="og:description" content="~22.5 MB RAM de interfaz, Twitch y streaming DRM nativos, pantalla dividida real, traductor sin salir de la web y Onboarding interactivo." />
   <meta property="og:image" content="assets/zynkn-hero.jpg" />
   <link rel="icon" type="image/png" href="assets/zynkn-64.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -45,8 +45,8 @@
           <h1>Navega ligero.<br /><span class="grad">Sin concesiones.</span></h1>
           <p class="lead">
             Un navegador de escritorio nativo diseñado para consumir menos RAM, responder al instante
-            y darte herramientas reales — grupos con <em>auto-sleep</em>, pantalla dividida, traductor
-            <em>in-place</em> y sincronización en tu propia VPS.
+            y reproducir <strong>Twitch, Netflix y streaming DRM</strong> sin límites — grupos con <em>auto-sleep</em>,
+            pantalla dividida, traductor <em>in-place</em> y sincronización segura en <strong>ZynkN Cloud</strong>.
           </p>
           <div class="hero-cta">
             <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">
@@ -65,23 +65,23 @@
     <!-- Verified Benchmarks -->
     <section class="stats-strip container" id="rendimiento">
       <div class="stat">
-        <div class="stat-val">479<span>ms</span></div>
-        <div class="stat-label">Arranque hasta primera pestaña</div>
+        <div class="stat-val">22.5<span>MB</span></div>
+        <div class="stat-label">RAM privada de la UI nativa</div>
       </div>
       <div class="stat">
-        <div class="stat-val">~43<span>MB</span></div>
-        <div class="stat-label">RAM privada de la UI nativa</div>
+        <div class="stat-val">69.9<span>MB</span></div>
+        <div class="stat-label">Árbol inicial en reposo (WebView2)</div>
       </div>
       <div class="stat">
         <div class="stat-val">120<span>FPS</span></div>
         <div class="stat-label">Render GPUI + Direct3D 11</div>
       </div>
       <div class="stat">
-        <div class="stat-val">179<span>ms</span></div>
+        <div class="stat-val">118<span>ms</span></div>
         <div class="stat-label">Cierre limpio sin procesos colgados</div>
       </div>
       <p class="stats-note">
-        Métricas reales medidas en local (Windows 11 x64 · RTX 4060 · build <code>dev</code> sin optimizar; árbol completo inicial ~78.5 MB con página de inicio).
+        Métricas reales medidas en local (Windows 11 x64 · RTX 4060 · build <code>dev</code> sin optimizar con WebView2; con tráiler 1080p decodificando el árbol sube a ~213 MB).
       </p>
     </section>
 
@@ -227,15 +227,19 @@
       <div class="faq-list">
         <details>
           <summary>¿Por qué usar GPUI en lugar de Electron?</summary>
-          <p>Electron levanta una instancia completa de Chromium solo para dibujar la interfaz. ZynkN renderiza toda la UI directamente con GPU (Direct3D 11 a 120 FPS) desde Rust (~43 MB de RAM privada) y usa CEF únicamente para las webs activas.</p>
+          <p>Electron levanta una instancia completa de Chromium solo para dibujar la interfaz. ZynkN renderiza toda la UI directamente con GPU (Direct3D 11 a 120 FPS) desde Rust (~22.5 MB de RAM privada) y usa WebView2 en Windows (o CEF 158 en Linux) únicamente para las webs activas.</p>
         </details>
         <details>
-          <summary>¿Qué pasa con mis datos si uso Sync?</summary>
-          <p>El servidor (<code>server/</code>) acepta solo blobs opacos y está pensado para auto-alojarse en tu propia VPS con Docker Compose + PostgreSQL 17. Tus datos locales se guardan en <code>.zynkn-profile/session.json</code>.</p>
+          <summary>¿Funciona Twitch en directo, Netflix y Spotify?</summary>
+          <p>Sí. Desde v0.2.0, ZynkN en Windows usa Microsoft Edge WebView2 con soporte nativo para H.264, AAC, AV1 y Widevine DRM, además de parches de seguridad automáticos y un instalador mucho más ligero.</p>
         </details>
         <details>
-          <summary>¿Sirve también en macOS o Linux?</summary>
-          <p>La arquitectura usa GPUI y CEF pensando en multiplataforma, aunque el Hito actual está verificado y empaquetado primero para Windows x64.</p>
+          <summary>¿Qué pasa con mis datos si uso Account Hub?</summary>
+          <p>ZynkN funciona 100 % sin cuenta guardando tu sesión en <code>.zynkn-profile/session.json</code> y tus contraseñas cifradas localmente con Windows DPAPI. Si inicias sesión en ZynkN Cloud (<code>n.zynkapp.es</code>), tu cuenta usa Argon2id y tokens aleatorios por HTTPS.</p>
+        </details>
+        <details>
+          <summary>¿Sirve también en Linux?</summary>
+          <p>El motor conserva <code>cef-backend</code> detrás de una feature de Cargo para Linux y respaldo; el instalador oficial actual está verificado para Windows 10/11 x64.</p>
         </details>
       </div>
     </section>
@@ -250,7 +254,6 @@
       <a href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
       <a href="https://github.com/yeosinn/zynkn/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noreferrer">Arquitectura</a>
       <a href="https://github.com/yeosinn/zynkn/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Seguridad</a>
-      <a href="https://github.com/yeosinn/zynkn/blob/main/server/README.md" target="_blank" rel="noreferrer">Servidor</a>
     </div>
     <span class="muted">MIT / Apache-2.0 · Hecho en Rust</span>
   </footer>

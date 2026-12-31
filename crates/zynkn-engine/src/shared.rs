@@ -1,0 +1,296 @@
+//! Shared helpers used across browser backends (`webview2-backend` & `cef-backend`).
+
+use std::path::{Path, PathBuf};
+use zynkn_core::PageThemeMode;
+
+pub const TRACKER_DOMAINS: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "adservice.google.com",
+    "pagead2.googlesyndication.com",
+    "adnxs.com",
+    "criteo.com",
+    "criteo.net",
+    "outbrain.com",
+    "taboola.com",
+    "pubmatic.com",
+    "scorecardresearch.com",
+    "hotjar.com",
+    "mixpanel.com",
+    "analytics.tiktok.com",
+    "ads.twitter.com",
+    "pixel.advertising.com",
+    "quantserve.com",
+    "moatads.com",
+];
+
+pub fn extract_domain_raw(url: &str) -> String {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or("");
+    let clean = host.split(':').next().unwrap_or(host);
+    clean.strip_prefix("www.").unwrap_or(clean).to_lowercase()
+}
+
+pub fn sanitize_domain(domain: &str) -> String {
+    domain
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn is_tracker_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("connect.facebook.net/") && lower.contains("fbevents.js") {
+        return true;
+    }
+    let host = extract_domain_raw(&lower);
+    TRACKER_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+pub fn should_upgrade_https(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    let host_only = host.split(':').next().unwrap_or(host);
+    !(host_only == "localhost"
+        || host_only == "127.0.0.1"
+        || host_only == "[::1]"
+        || host_only.starts_with("192.168.")
+        || host_only.starts_with("10."))
+}
+
+pub fn is_oauth_popup_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    [
+        "accounts.google.",
+        "github.com/login/oauth",
+        "login.microsoftonline.",
+        "login.live.",
+        "appleid.apple.",
+        "discord.com/oauth2",
+        "api.twitter.com/oauth",
+        "facebook.com/v",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+}
+
+pub fn default_downloads_dir() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let dl = PathBuf::from(profile).join("Downloads");
+        if dl.exists() {
+            return dl;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub fn unique_download_path(dir: &Path, suggested_name: &str) -> PathBuf {
+    let safe_name = Path::new(suggested_name)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "descarga".to_string());
+    let candidate = dir.join(&safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(&safe_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| safe_name.clone());
+    let ext = Path::new(&safe_name)
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    for idx in 1..1000 {
+        let next = dir.join(format!("{stem} ({idx}){ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
+pub fn build_theme_js(mode: PageThemeMode) -> String {
+    match mode {
+        PageThemeMode::Auto => {
+            "(function(){const s=document.getElementById('__zynkn-theme-style');if(s)s.remove();const m=document.getElementById('__zynkn-color-scheme');if(m)m.remove();document.documentElement.style.colorScheme='';})();".to_string()
+        }
+        PageThemeMode::Dark => {
+            "(function(){const sid='__zynkn-theme-style';const mid='__zynkn-color-scheme';const old=document.getElementById(sid);if(old)old.remove();let meta=document.getElementById(mid);if(!meta){meta=document.createElement('meta');meta.id=mid;meta.name='color-scheme';(document.head||document.documentElement).appendChild(meta);}meta.content='dark';document.documentElement.style.colorScheme='dark';const parseLum=el=>{if(!el)return null;const bg=getComputedStyle(el).backgroundColor;const m=bg&&bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);if(!m)return null;if(m[4]!==undefined&&parseFloat(m[4])<=0.1)return null;return 0.2126*m[1]+0.7152*m[2]+0.0722*m[3];};const lum=parseLum(document.body)??parseLum(document.documentElement)??255;if(lum<138)return;const s=document.createElement('style');s.id=sid;s.textContent='html{transition:filter 180ms ease,background-color 180ms ease !important;filter:invert(0.90) hue-rotate(180deg) brightness(0.96) contrast(0.96) !important;background:#121318 !important;}img,video,picture,canvas,iframe,[role=\"img\"],[style*=\"background-image\"],.emoji{filter:invert(1) hue-rotate(180deg) brightness(1.04) contrast(1.02) !important;}img img,video *,picture *,iframe *{filter:none !important;}';(document.head||document.documentElement).appendChild(s);})();".to_string()
+        }
+        PageThemeMode::Light => {
+            "(function(){const sid='__zynkn-theme-style';const mid='__zynkn-color-scheme';const old=document.getElementById(sid);if(old)old.remove();let meta=document.getElementById(mid);if(!meta){meta=document.createElement('meta');meta.id=mid;meta.name='color-scheme';(document.head||document.documentElement).appendChild(meta);}meta.content='light';document.documentElement.style.colorScheme='light';const parseLum=el=>{if(!el)return null;const bg=getComputedStyle(el).backgroundColor;const m=bg&&bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);if(!m)return null;if(m[4]!==undefined&&parseFloat(m[4])<=0.1)return null;return 0.2126*m[1]+0.7152*m[2]+0.0722*m[3];};const lum=parseLum(document.body)??parseLum(document.documentElement)??255;if(lum>=138)return;const s=document.createElement('style');s.id=sid;s.textContent='html{transition:filter 180ms ease,background-color 180ms ease !important;filter:invert(0.94) hue-rotate(180deg) brightness(1.02) contrast(0.95) !important;background:#fafafa !important;}img,video,picture,canvas,iframe,[role=\"img\"],[style*=\"background-image\"],.emoji{filter:invert(1) hue-rotate(180deg) !important;}img img,video *,picture *,iframe *{filter:none !important;}';(document.head||document.documentElement).appendChild(s);})();".to_string()
+        }
+    }
+}
+
+pub const PIP_JS: &str = r#"(function(){const v=[...document.querySelectorAll('video')].find(x=>!x.paused&&x.readyState>0)||document.querySelector('video');if(!v)return;if(document.pictureInPictureElement){document.exitPictureInPicture().catch(()=>{});}else if(v.requestPictureInPicture){v.requestPictureInPicture().catch(()=>{});}})();"#;
+
+pub fn build_translate_start_js(target_lang: &str, use_wv2_bridge: bool) -> String {
+    let lang_json = serde_json::to_string(target_lang).unwrap_or_else(|_| "\"es\"".to_string());
+    let emit_expr = if use_wv2_bridge {
+        "if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage"
+    } else {
+        "console.debug"
+    };
+    format!(
+        r#"(function(){{
+  const targetLang = {lang_json};
+  const emit = (msg) => {emit_expr}(msg);
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','KBD','SAMP','TEXTAREA','INPUT','SELECT','SVG','MATH']);
+  if (!window.__zynknOrigNodes) {{
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {{
+      acceptNode(n) {{
+        const p = n.parentElement;
+        if (!p || SKIP.has(p.tagName) || p.isContentEditable) return NodeFilter.FILTER_REJECT;
+        const txt = (n.nodeValue || '').trim();
+        if (txt.length < 2 || !/[a-zA-Z\u00C0-\u024F\u0400-\u04FF\u4E00-\u9FFF\u3040-\u30FF]/.test(txt)) return NodeFilter.FILTER_REJECT;
+        const st = getComputedStyle(p);
+        if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }}
+    }});
+    const nodes = [];
+    const origs = [];
+    let node;
+    while ((node = walker.nextNode()) && nodes.length < 400) {{
+      nodes.push(node);
+      origs.push(node.nodeValue);
+    }}
+    window.__zynknOrigNodes = nodes;
+    window.__zynknOrigTexts = origs;
+  }}
+  const origs = window.__zynknOrigTexts || [];
+  const total = origs.length;
+  if (total === 0) {{
+    emit('__ZYNKN_TR_REQ__:' + JSON.stringify({{ lang: targetLang, total: 0, offset: 0, items: [] }}));
+    return;
+  }}
+  window.__zynknApplyTrBatch = function(offset, arr) {{
+    const nodes = window.__zynknOrigNodes || [];
+    for (let i = 0; i < arr.length; i++) {{
+      const n = nodes[offset + i];
+      if (n && n.isConnected && typeof arr[i] === 'string') {{
+        n.nodeValue = arr[i];
+      }}
+    }}
+  }};
+  window.__zynknRestoreOrig = function() {{
+    const nodes = window.__zynknOrigNodes || [];
+    const texts = window.__zynknOrigTexts || [];
+    for (let i = 0; i < nodes.length; i++) {{
+      if (nodes[i] && nodes[i].isConnected) nodes[i].nodeValue = texts[i];
+    }}
+    delete window.__zynknOrigNodes;
+    delete window.__zynknOrigTexts;
+  }};
+  const CHUNK = 20;
+  for (let off = 0; off < total; off += CHUNK) {{
+    const slice = origs.slice(off, off + CHUNK).map(s => s.length > 600 ? s.slice(0, 600) : s);
+    emit('__ZYNKN_TR_REQ__:' + JSON.stringify({{ lang: targetLang, total, offset: off, items: slice }}));
+  }}
+}})();"#
+    )
+}
+
+pub const WV2_INIT_WATCHER_JS: &str = r#"
+(function() {
+  if (window.__zynknWv2Init) return;
+  window.__zynknWv2Init = true;
+  const emit = (msg) => {
+    try {
+      if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+    } catch (_) {}
+  };
+  // Glance (Alt+Click any http/https link)
+  window.addEventListener('click', function(e) {
+    if (!e.altKey || e.button !== 0 || e.ctrlKey || e.metaKey) return;
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && /^https?:\/\//i.test(a.href)) {
+      e.preventDefault();
+      e.stopPropagation();
+      emit('__ZYNKN_GLANCE__:' + a.href);
+    }
+  }, true);
+
+  // Media / volume watcher
+  if (typeof window.__zynknVol !== 'number') window.__zynknVol = 1.0;
+  let lastPayload = '';
+  const audibleSet = new WeakSet();
+  function mediaElements() { return [...document.querySelectorAll('video, audio')]; }
+  function isLikelyAudible(el) {
+    if (el.tagName === 'AUDIO') return true;
+    if (el.muted || el.defaultMuted) return false;
+    if (el.volume <= 0.005) return false;
+    if (el.loop && el.autoplay && !el.controls) return false;
+    return true;
+  }
+  function pickPrimary() {
+    const els = mediaElements();
+    for (const e of els) {
+      if (!e.paused && !e.ended && e.readyState > 1 && isLikelyAudible(e)) {
+        audibleSet.add(e);
+        return e;
+      }
+    }
+    for (const e of els) {
+      if (audibleSet.has(e) && e.readyState > 0 && !e.ended) return e;
+    }
+    return null;
+  }
+  function emitState() {
+    const target = pickPrimary();
+    let payload = '0|0|0|0|0|0';
+    if (target) {
+      const playing = !target.paused && !target.ended && target.readyState > 1 && !target.muted && target.volume > 0.005;
+      const paused = target.paused;
+      const dur = Number(target.duration);
+      const isLive = !isFinite(dur) || dur <= 0 || dur > 86400;
+      const cur = Math.max(0, Number(target.currentTime || 0));
+      payload = `1|${playing ? 1 : 0}|${paused ? 1 : 0}|${isLive ? 1 : 0}|${cur.toFixed(1)}|${isLive ? 0 : dur.toFixed(1)}`;
+    }
+    if (payload !== lastPayload) {
+      lastPayload = payload;
+      emit('__ZYNKN_MEDIA__:' + payload);
+    }
+  }
+  window.__zynknEmitMedia = emitState;
+  window.__zynknApplyVol = function() {
+    const v = Math.max(0, Math.min(1, Number(window.__zynknVol ?? 1)));
+    for (const el of mediaElements()) {
+      try { if (!el.muted && Math.abs(el.volume - v) > 0.005) el.volume = v; } catch (_) {}
+    }
+    emitState();
+  };
+  function hook(el) {
+    if (el.__zynknBound) return;
+    el.__zynknBound = true;
+    ['play', 'playing', 'pause', 'ended', 'volumechange', 'loadedmetadata', 'seeked'].forEach(ev => {
+      el.addEventListener(ev, emitState, { passive: true });
+    });
+  }
+  const scan = () => { mediaElements().forEach(hook); emitState(); };
+  setInterval(scan, 1000);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scan, { once: true });
+  } else {
+    scan();
+  }
+})();
+"#;

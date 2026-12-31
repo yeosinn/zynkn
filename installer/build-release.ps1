@@ -1,10 +1,12 @@
 param(
+    [ValidateSet("webview2", "cef")]
+    [string]$Backend = "webview2",
     [switch]$FromDebug,
     [switch]$SkipBuild,
     [switch]$SkipZip,
     [switch]$SkipInstaller,
     [string]$DownloadBaseUrl = "https://github.com/yeosinn/zynkn/releases/latest/download",
-    [string]$ReleaseNotes = "Build inicial de ZynkN para Windows x64."
+    [string]$ReleaseNotes = "ZynkN v0.2.0 para Windows x64 con motor WebView2 (H.264/AAC/Widevine DRM) y Onboarding con trailer."
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,14 +25,22 @@ $DistDir = Join-Path $Root "dist"
 $StageName = "ZynkN-v$Version-win64"
 $StageDir = Join-Path $DistDir $StageName
 
-Write-Host "[ZynkN] Empaquetando v$Version ($ProfileName)..."
+Write-Host "[ZynkN] Empaquetando v$Version ($ProfileName, backend=$Backend)..."
 
 if (-not $SkipBuild) {
-    $devScript = Join-Path $Root "scripts\dev.ps1"
-    if ($FromDebug) {
-        & powershell -ExecutionPolicy Bypass -File $devScript build --bin zynkn
+    if ($Backend -eq "webview2") {
+        if ($FromDebug) {
+            & cargo build --bin zynkn
+        } else {
+            & cargo build --release --bin zynkn
+        }
     } else {
-        & powershell -ExecutionPolicy Bypass -File $devScript build --release --bin zynkn
+        $devScript = Join-Path $Root "scripts\dev.ps1"
+        if ($FromDebug) {
+            & powershell -ExecutionPolicy Bypass -File $devScript build --bin zynkn --no-default-features --features cef-backend
+        } else {
+            & powershell -ExecutionPolicy Bypass -File $devScript build --release --bin zynkn --no-default-features --features cef-backend
+        }
     }
     if ($LASTEXITCODE -ne 0) {
         throw "La compilacion fallo con codigo $LASTEXITCODE."
@@ -48,21 +58,33 @@ if (Test-Path $StageDir) {
 }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-# Runtime files only (excludes .pdb, .lib, .d, CMakeLists.txt, bootstrap*.exe, .zynkn-profile, debug.log)
-$RuntimeExtensions = @(".dll", ".pak", ".bin", ".dat", ".json")
-$RuntimeExact = @("zynkn.exe", "CREDITS.html")
+if ($Backend -eq "cef") {
+    # Runtime files only (excludes .pdb, .lib, .d, CMakeLists.txt, bootstrap*.exe, .zynkn-profile, debug.log)
+    $RuntimeExtensions = @(".dll", ".pak", ".bin", ".dat", ".json")
+    $RuntimeExact = @("zynkn.exe", "CREDITS.html")
 
-Get-ChildItem -Path $TargetDir -File | ForEach-Object {
-    $keep = ($RuntimeExact -contains $_.Name) -or ($RuntimeExtensions -contains $_.Extension.ToLowerInvariant())
-    if ($_.Name -eq "archive.json" -or $_.Name -eq "zynkn.d") { $keep = $false }
-    if ($keep) {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageDir $_.Name) -Force
+    Get-ChildItem -Path $TargetDir -File | ForEach-Object {
+        $keep = ($RuntimeExact -contains $_.Name) -or ($RuntimeExtensions -contains $_.Extension.ToLowerInvariant())
+        if ($_.Name -eq "archive.json" -or $_.Name -eq "zynkn.d") { $keep = $false }
+        if ($keep) {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageDir $_.Name) -Force
+        }
     }
+
+    $LocalesSrc = Join-Path $TargetDir "locales"
+    if (Test-Path $LocalesSrc) {
+        Copy-Item -LiteralPath $LocalesSrc -Destination (Join-Path $StageDir "locales") -Recurse -Force
+    }
+} else {
+    # WebView2 backend: lean staging (never bundle stale CEF DLLs/paks sitting in target\release!)
+    Copy-Item -LiteralPath $ExePath -Destination (Join-Path $StageDir "zynkn.exe") -Force
 }
 
-$LocalesSrc = Join-Path $TargetDir "locales"
-if (Test-Path $LocalesSrc) {
-    Copy-Item -LiteralPath $LocalesSrc -Destination (Join-Path $StageDir "locales") -Recurse -Force
+$TrailerSrc = Join-Path $Root "website\assets\zynkn-promo.mp4"
+if (Test-Path $TrailerSrc) {
+    Copy-Item -LiteralPath $TrailerSrc -Destination (Join-Path $StageDir "zynkn-promo.mp4") -Force
+} else {
+    Write-Host "[ZynkN] Aviso: no se encontro $TrailerSrc; el onboarding usara fallback online." -ForegroundColor Yellow
 }
 
 $IconSrc = Join-Path $Root "crates\zynkn-ui\assets\zynkn.ico"

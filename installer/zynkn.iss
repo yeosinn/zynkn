@@ -2,10 +2,10 @@
 ; Compilar con: installer\build-release.ps1 (o ISCC.exe installer\zynkn.iss)
 
 #ifndef AppVersion
-  #define AppVersion "0.1.4"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef StageDir
-  #define StageDir "..\dist\ZynkN-v0.1.4-win64"
+  #define StageDir "..\dist\ZynkN-v0.2.0-win64"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
@@ -65,3 +65,33 @@ Filename: "{app}\zynkn.exe"; Description: "Abrir ZynkN ahora"; Flags: nowait pos
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\locales"
+
+[Code]
+function HasWebView2Runtime(): Boolean;
+var
+  Version: String;
+begin
+  Result :=
+    (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+function InitializeSetup(): Boolean;
+var
+  ErrCode: Integer;
+begin
+  Result := True;
+  if not HasWebView2Runtime() then
+  begin
+    if MsgBox(
+      'ZynkN utiliza Microsoft Edge WebView2 Runtime para reproducir vídeo H.264, Twitch y contenido DRM.' + #13#10 + #13#10 +
+      'No se ha detectado en este equipo. ¿Quieres abrir la página oficial de Microsoft para instalarlo ahora?',
+      mbConfirmation,
+      MB_YESNO
+    ) = IDYES then
+    begin
+      ShellExec('open', 'https://go.microsoft.com/fwlink/p/?LinkId=2124703', '', '', SW_SHOWNORMAL, ewNoWait, ErrCode);
+    end;
+  end;
+end;

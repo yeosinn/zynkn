@@ -696,7 +696,7 @@ impl Render for TabPreviewPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         let domain = extract_domain(&tab.url);
-        let fav = if domain == "zynkn://inicio" {
+        let fav = if domain == "zynkn://inicio" || domain == "zynkn://bienvenida" {
             Some(app_icon)
         } else {
             fav
@@ -2506,7 +2506,7 @@ impl Render for SettingsPopup {
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         let _ = sh_home.update(cx, |s, cx| {
                                             s.settings_popup_open = false;
-                                            s.open_welcome_page(cx);
+                                            s.open_onboarding_page(cx);
                                         });
                                     })
                                     .h(px(30.0))
@@ -2606,7 +2606,10 @@ impl Render for SettingsPopup {
                             .border_color(rgb(BORDER_SUBTLE))
                             .text_xs()
                             .text_color(rgb(TEXT_DIM))
-                            .child("Sesión y ajustes se guardan automáticamente · CEF 158"),
+                            .child(format!(
+                                "Sesión y ajustes se guardan automáticamente · {}",
+                                zynkn_engine::active_engine_label()
+                            )),
                     ),
             )
             .into_any_element()

@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["cef-backend"]
+default = ["webview2-backend"]
+webview2-backend = ["dep:webview2-com"]
 cef-backend = ["dep:cef"]
 
 [dependencies]
@@ -20,3 +21,4 @@ cef = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
+webview2-com = { workspace = true, optional = true }

@@ -6,11 +6,24 @@ use zynkn_core::TabId;
 pub mod cloud;
 pub mod extensions;
 pub mod metrics;
+pub mod shared;
 pub mod translate;
 pub mod vault;
 
+#[cfg(all(feature = "webview2-backend", target_os = "windows"))]
+pub mod webview2_backend;
+
 #[cfg(feature = "cef-backend")]
 pub mod cef_backend;
+
+#[cfg(all(feature = "webview2-backend", target_os = "windows"))]
+pub use webview2_backend::{DetachedBrowser, DetachedLauncher, WebView2Engine as BrowserEngine};
+
+#[cfg(all(
+    feature = "cef-backend",
+    not(all(feature = "webview2-backend", target_os = "windows"))
+))]
+pub use cef_backend::{CefEngine as BrowserEngine, DetachedBrowser, DetachedLauncher};
 
 /// Live state snapshot for a browser file download.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -155,6 +168,10 @@ pub enum EngineEvent {
     },
     ShortcutTriggered {
         action: String,
+    },
+    OnboardingAction {
+        tab_id: TabId,
+        json: String,
     },
     TabClosed {
         tab_id: TabId,
@@ -429,14 +446,31 @@ pub fn focus_host_window(parent: NativeParentHandle) {
     }
 }
 
+pub fn active_engine_label() -> &'static str {
+    #[cfg(all(feature = "webview2-backend", target_os = "windows"))]
+    {
+        "WebView2"
+    }
+    #[cfg(not(all(feature = "webview2-backend", target_os = "windows")))]
+    {
+        "CEF 158"
+    }
+}
+
 /// Executes a Chromium/CEF helper subprocess if invoked with CEF switches.
 /// Must be called at the very start of `main()` before creating the GUI.
 pub fn execute_subprocess_if_needed() -> Option<i32> {
-    #[cfg(feature = "cef-backend")]
+    #[cfg(all(
+        feature = "cef-backend",
+        not(all(feature = "webview2-backend", target_os = "windows"))
+    ))]
     {
         cef_backend::execute_subprocess_if_needed()
     }
-    #[cfg(not(feature = "cef-backend"))]
+    #[cfg(not(all(
+        feature = "cef-backend",
+        not(all(feature = "webview2-backend", target_os = "windows"))
+    )))]
     {
         None
     }
