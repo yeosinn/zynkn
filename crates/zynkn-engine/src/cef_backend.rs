@@ -62,6 +62,7 @@ struct SharedBrowsers {
     succeeded_favicon_domains: HashSet<String>,
     favicon_cache_dir: PathBuf,
     creating_tabs: HashSet<TabId>,
+    detached_tabs: HashSet<TabId>,
     tab_by_browser_id: HashMap<i32, TabId>,
     tab_volumes: HashMap<TabId, f32>,
     tab_muted: HashMap<TabId, bool>,
@@ -146,6 +147,7 @@ impl CefEngine {
                 succeeded_favicon_domains: HashSet::new(),
                 favicon_cache_dir,
                 creating_tabs: HashSet::new(),
+                detached_tabs: HashSet::new(),
                 tab_by_browser_id: HashMap::new(),
                 tab_volumes: HashMap::new(),
                 tab_muted: HashMap::new(),
@@ -272,7 +274,13 @@ impl CefEngine {
         let all_ids: Vec<TabId> = self
             .shared
             .lock()
-            .map(|s| s.by_tab.keys().copied().collect())
+            .map(|s| {
+                s.by_tab
+                    .keys()
+                    .copied()
+                    .filter(|id| !s.detached_tabs.contains(id))
+                    .collect()
+            })
             .unwrap_or_default();
 
         for id in all_ids {
@@ -343,6 +351,14 @@ impl CefEngine {
             } else {
                 self.set_tab_visibility_top(ov_id, true, ov_bounds);
             }
+        }
+    }
+
+    /// Returns a lightweight shared handle capable of mounting detached real ZynkN GPUI windows
+    /// inside the same Chromium process (sharing cookies, logins, shield, and extensions!).
+    pub fn detached_launcher(&self) -> DetachedLauncher {
+        DetachedLauncher {
+            shared: self.shared.clone(),
         }
     }
 
@@ -926,6 +942,175 @@ impl CefEngine {
 impl Drop for CefEngine {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// Thread-safe handle used by secondary GPUI ZynkN windows to create/control their own CEF child HWND.
+#[derive(Clone)]
+pub struct DetachedLauncher {
+    shared: Arc<Mutex<SharedBrowsers>>,
+}
+
+impl DetachedLauncher {
+    pub fn attach(
+        &self,
+        tab_id: TabId,
+        parent: NativeParentHandle,
+        bounds: SurfaceBounds,
+        url: &str,
+    ) -> (DetachedBrowser, Receiver<EngineEvent>) {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.detached_tabs.insert(tab_id);
+            shared.creating_tabs.insert(tab_id);
+        }
+        let cef_rect = Rect {
+            x: bounds.x,
+            y: bounds.y,
+            width: bounds.width.max(1),
+            height: bounds.height.max(1),
+        };
+        #[cfg(target_os = "windows")]
+        let parent_handle = cef::sys::HWND(parent.0 as *mut _);
+        #[cfg(not(target_os = "windows"))]
+        let parent_handle = parent.0 as cef::sys::cef_window_handle_t;
+        let mut window_info = WindowInfo::default().set_as_child(parent_handle, &cef_rect);
+        window_info.runtime_style = RuntimeStyle::ALLOY;
+        let browser_settings = BrowserSettings {
+            background_color: 0xFF0E1015,
+            ..Default::default()
+        };
+        let mut client = ZynknClient::new(tab_id, self.shared.clone(), tx);
+        let url_cef = CefString::from(url);
+        let _ = browser_host_create_browser(
+            Some(&window_info),
+            Some(&mut client),
+            Some(&url_cef),
+            Some(&browser_settings),
+            None,
+            None,
+        );
+        (
+            DetachedBrowser {
+                tab_id,
+                shared: self.shared.clone(),
+            },
+            rx,
+        )
+    }
+}
+
+/// Controller for a single CEF child browser mounted inside a detached ZynkN GPUI window.
+#[derive(Clone)]
+pub struct DetachedBrowser {
+    pub tab_id: TabId,
+    shared: Arc<Mutex<SharedBrowsers>>,
+}
+
+impl DetachedBrowser {
+    fn browser(&self) -> Option<Browser> {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.by_tab.get(&self.tab_id).cloned())
+    }
+
+    pub fn resize(&self, bounds: SurfaceBounds) {
+        if let Some(b) = self.browser() {
+            apply_browser_window_state(&b, true, bounds, false);
+        }
+    }
+
+    pub fn navigate(&self, url: &str) {
+        if let Some(b) = self.browser() {
+            if let Some(frame) = b.main_frame() {
+                let u = CefString::from(url);
+                frame.load_url(Some(&u));
+            }
+        }
+    }
+
+    pub fn go_back(&self) {
+        if let Some(b) = self.browser() {
+            b.go_back();
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if let Some(b) = self.browser() {
+            b.go_forward();
+        }
+    }
+
+    pub fn reload(&self) {
+        if let Some(b) = self.browser() {
+            b.reload();
+        }
+    }
+
+    pub fn stop(&self) {
+        if let Some(b) = self.browser() {
+            b.stop_load();
+        }
+    }
+
+    pub fn set_focus(&self, focused: bool) {
+        if let Some(host) = self.browser().and_then(|b| b.host()) {
+            host.set_focus(if focused { 1 } else { 0 });
+        }
+    }
+
+    pub fn set_theme(&self, mode: PageThemeMode) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.tab_themes.insert(self.tab_id, mode);
+        }
+        if let Some(b) = self.browser() {
+            if let Some(frame) = b.main_frame() {
+                let js = page_theme_js(mode);
+                frame.execute_java_script(Some(&CefString::from(js.as_str())), None, 0);
+            }
+        }
+    }
+
+    pub fn toggle_dev_tools(&self) {
+        if let Some(host) = self.browser().and_then(|b| b.host()) {
+            if host.has_dev_tools() != 0 {
+                host.close_dev_tools();
+            } else {
+                let icon_png = self.shared.lock().ok().and_then(|s| s.app_icon_png.clone());
+                let mut dt_client = DevToolsClient::new(icon_png);
+                #[cfg(target_os = "windows")]
+                let mut wi = WindowInfo::default()
+                    .set_as_popup(cef::sys::HWND(std::ptr::null_mut()), "ZynkN DevTools");
+                #[cfg(not(target_os = "windows"))]
+                let mut wi = WindowInfo::default();
+                wi.runtime_style = RuntimeStyle::ALLOY;
+                wi.bounds = Rect {
+                    x: 120,
+                    y: 120,
+                    width: 980,
+                    height: 660,
+                };
+                let settings = BrowserSettings::default();
+                host.show_dev_tools(Some(&wi), Some(&mut dt_client), Some(&settings), None);
+            }
+        }
+    }
+
+    pub fn close(&self) {
+        let browser = if let Ok(mut s) = self.shared.lock() {
+            s.detached_tabs.remove(&self.tab_id);
+            s.creating_tabs.remove(&self.tab_id);
+            s.observers.remove(&self.tab_id);
+            s.by_tab.remove(&self.tab_id)
+        } else {
+            None
+        };
+        if let Some(b) = browser {
+            if let Some(host) = b.host() {
+                host.close_browser(1);
+            }
+        }
     }
 }
 

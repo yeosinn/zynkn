@@ -468,6 +468,34 @@ impl BrowserState {
         Ok(())
     }
 
+    pub fn delete_workspace(&mut self, workspace_id: WorkspaceId) -> Result<Vec<TabId>, CoreError> {
+        if self.workspaces.len() <= 1 {
+            return Ok(Vec::new());
+        }
+        let Some(idx) = self.workspaces.iter().position(|w| w.id == workspace_id) else {
+            return Err(CoreError::WorkspaceNotFound(workspace_id));
+        };
+        self.workspaces.remove(idx);
+        let removed_tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == workspace_id)
+            .map(|t| t.id)
+            .collect();
+        self.tabs.retain(|t| t.workspace_id != workspace_id);
+        self.groups.retain(|g| g.workspace_id != workspace_id);
+        if self.active_workspace == workspace_id {
+            let next_ws = self.workspaces[idx.min(self.workspaces.len() - 1)].id;
+            self.active_workspace = next_ws;
+            self.active_tab = self
+                .tabs
+                .iter()
+                .find(|t| t.workspace_id == next_ws)
+                .map(|t| t.id);
+        }
+        Ok(removed_tabs)
+    }
+
     pub fn workspace_groups(&self, workspace_id: WorkspaceId) -> Vec<&TabGroup> {
         self.groups
             .iter()
@@ -536,5 +564,20 @@ mod tests {
                 assert_eq!(tab.status, TabStatus::Sleeping);
             }
         }
+    }
+
+    #[test]
+    fn delete_workspace_removes_tabs_and_preserves_last() {
+        let mut state = BrowserState::new_demo();
+        assert_eq!(state.workspaces.len(), 2);
+        let ws1 = state.workspaces[0].id;
+        let ws2 = state.workspaces[1].id;
+        let removed = state.delete_workspace(ws1).unwrap();
+        assert!(!removed.is_empty());
+        assert_eq!(state.workspaces.len(), 1);
+        assert_eq!(state.active_workspace, ws2);
+        let none = state.delete_workspace(ws2).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(state.workspaces.len(), 1);
     }
 }

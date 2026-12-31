@@ -1,8 +1,8 @@
-//! Lightweight WinHTTP client for ZynkN Sync Server health and update manifest checks.
+//! Lightweight WinHTTP client for ZynkN Accounts, Sync & Update manifest APIs.
 //! Keeps zero external HTTP crate dependencies on Windows.
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServerHealth {
@@ -29,34 +29,130 @@ pub struct UpdateManifest {
     pub sha256: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuthResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub revision: i64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SyncPullResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub revision: i64,
+    #[serde(default)]
+    pub blob: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SyncPushResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub revision: i64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AuthPayload<'a> {
+    email: &'a str,
+    password: &'a str,
+    device_name: &'a str,
+}
+
+#[derive(Serialize)]
+struct SyncPushPayload<'a> {
+    blob: &'a str,
+    #[serde(rename = "baseRevision")]
+    base_revision: i64,
+}
+
+fn clean_base(base_url: &str) -> String {
+    base_url.trim().trim_end_matches('/').to_string()
+}
+
 /// Checks `GET <base_url>/health` on a ZynkN Sync server.
 pub fn check_server_health(base_url: &str) -> Result<ServerHealth> {
-    let target = format!("{}/health", base_url.trim().trim_end_matches('/'));
-    let body = http_get(&target)?;
-    let health: ServerHealth =
-        serde_json::from_slice(&body).context("invalid JSON from /health")?;
-    Ok(health)
+    let target = format!("{}/health", clean_base(base_url));
+    let body = http_request("GET", &target, None, None)?;
+    serde_json::from_slice(&body).context("invalid JSON from /health")
 }
 
 /// Fetches `GET <base_url>/v1/updates/latest.json` from a ZynkN Sync server.
 pub fn check_for_updates(base_url: &str) -> Result<UpdateManifest> {
-    let target = format!(
-        "{}/v1/updates/latest.json",
-        base_url.trim().trim_end_matches('/')
-    );
-    let body = http_get(&target)?;
-    let manifest: UpdateManifest =
-        serde_json::from_slice(&body).context("invalid JSON from /v1/updates/latest.json")?;
-    Ok(manifest)
+    let target = format!("{}/v1/updates/latest.json", clean_base(base_url));
+    let body = http_request("GET", &target, None, None)?;
+    serde_json::from_slice(&body).context("invalid JSON from /v1/updates/latest.json")
+}
+
+/// Registers a new ZynkN account (`POST /v1/auth/register`).
+pub fn register_account(base_url: &str, email: &str, password: &str) -> Result<AuthResponse> {
+    let target = format!("{}/v1/auth/register", clean_base(base_url));
+    let payload = serde_json::to_vec(&AuthPayload {
+        email: email.trim(),
+        password,
+        device_name: "ZynkN Windows",
+    })?;
+    let body = http_request("POST", &target, None, Some(&payload))?;
+    serde_json::from_slice(&body).context("invalid JSON from /v1/auth/register")
+}
+
+/// Logs in to an existing ZynkN account (`POST /v1/auth/login`).
+pub fn login_account(base_url: &str, email: &str, password: &str) -> Result<AuthResponse> {
+    let target = format!("{}/v1/auth/login", clean_base(base_url));
+    let payload = serde_json::to_vec(&AuthPayload {
+        email: email.trim(),
+        password,
+        device_name: "ZynkN Windows",
+    })?;
+    let body = http_request("POST", &target, None, Some(&payload))?;
+    serde_json::from_slice(&body).context("invalid JSON from /v1/auth/login")
+}
+
+/// Revokes the active session token (`POST /v1/auth/logout`).
+pub fn logout_account(base_url: &str, token: &str) -> Result<()> {
+    let target = format!("{}/v1/auth/logout", clean_base(base_url));
+    let _ = http_request("POST", &target, Some(token), Some(b"{}"))?;
+    Ok(())
+}
+
+/// Uploads the serialized browser session snapshot (`PUT /v1/sync`).
+pub fn sync_push(
+    base_url: &str,
+    token: &str,
+    blob: &str,
+    base_revision: i64,
+) -> Result<SyncPushResponse> {
+    let target = format!("{}/v1/sync", clean_base(base_url));
+    let payload = serde_json::to_vec(&SyncPushPayload {
+        blob,
+        base_revision,
+    })?;
+    let body = http_request("PUT", &target, Some(token), Some(&payload))?;
+    serde_json::from_slice(&body).context("invalid JSON from PUT /v1/sync")
+}
+
+/// Downloads the latest browser session snapshot (`GET /v1/sync`).
+pub fn sync_pull(base_url: &str, token: &str) -> Result<SyncPullResponse> {
+    let target = format!("{}/v1/sync", clean_base(base_url));
+    let body = http_request("GET", &target, Some(token), None)?;
+    serde_json::from_slice(&body).context("invalid JSON from GET /v1/sync")
 }
 
 /// Returns true when `remote` is a strictly newer `major.minor.patch` version than `current`.
 pub fn is_newer_version(current: &str, remote: &str) -> bool {
     let parse = |v: &str| -> (u32, u32, u32) {
         let clean = v.trim().trim_start_matches(['v', 'V']);
-        let mut parts = clean
-            .split('.')
-            .map(|p| p.parse::<u32>().unwrap_or(0));
+        let mut parts = clean.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
         (
             parts.next().unwrap_or(0),
             parts.next().unwrap_or(0),
@@ -93,13 +189,18 @@ fn parse_url(url: &str) -> Result<(bool, String, u16, String)> {
 }
 
 #[cfg(target_os = "windows")]
-fn http_get(url: &str) -> Result<Vec<u8>> {
+fn http_request(
+    method: &str,
+    url: &str,
+    bearer_token: Option<&str>,
+    json_body: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     use windows::Win32::Networking::WinHttp::{
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-        WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-        WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
+        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
     };
     use windows::core::{PCWSTR, w};
 
@@ -108,6 +209,7 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
     }
 
     let (https, host, port, path) = parse_url(url)?;
+    let method_w = to_wide(method);
     let host_w = to_wide(&host);
     let path_w = to_wide(&path);
 
@@ -122,7 +224,7 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
         if session.is_null() {
             bail!("WinHttpOpen failed");
         }
-        let _ = WinHttpSetTimeouts(session, 4000, 4000, 4000, 6000);
+        let _ = WinHttpSetTimeouts(session, 5000, 5000, 6000, 10000);
 
         let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), port, 0);
         if conn.is_null() {
@@ -137,7 +239,7 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
         };
         let req = WinHttpOpenRequest(
             conn,
-            w!("GET"),
+            PCWSTR(method_w.as_ptr()),
             PCWSTR(path_w.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
@@ -150,7 +252,27 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
             bail!("WinHttpOpenRequest failed");
         }
 
-        let sent = WinHttpSendRequest(req, None, None, 0, 0, 0);
+        let mut header_str = String::new();
+        if json_body.is_some() {
+            header_str.push_str("Content-Type: application/json\r\n");
+        }
+        if let Some(tok) = bearer_token {
+            if !tok.trim().is_empty() {
+                header_str.push_str(&format!("Authorization: Bearer {}\r\n", tok.trim()));
+            }
+        }
+        if !header_str.is_empty() {
+            let hdr_w: Vec<u16> = header_str.encode_utf16().collect();
+            let _ = WinHttpAddRequestHeaders(
+                req,
+                &hdr_w,
+                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+            );
+        }
+
+        let body_ptr = json_body.map(|b| b.as_ptr().cast());
+        let body_len = json_body.map(|b| b.len() as u32).unwrap_or(0);
+        let sent = WinHttpSendRequest(req, None, body_ptr, body_len, body_len, 0);
         let recv = sent.is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok();
         if !recv {
             let _ = WinHttpCloseHandle(req);
@@ -169,12 +291,6 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
             &mut status_len,
             std::ptr::null_mut(),
         );
-        if status >= 400 {
-            let _ = WinHttpCloseHandle(req);
-            let _ = WinHttpCloseHandle(conn);
-            let _ = WinHttpCloseHandle(session);
-            bail!("HTTP {status} from {host}");
-        }
 
         let mut buf = Vec::new();
         loop {
@@ -192,7 +308,7 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
                 break;
             }
             buf.extend_from_slice(&chunk[..read as usize]);
-            if buf.len() > 2 * 1024 * 1024 {
+            if buf.len() > 5 * 1024 * 1024 {
                 break;
             }
         }
@@ -200,12 +316,26 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
         let _ = WinHttpCloseHandle(req);
         let _ = WinHttpCloseHandle(conn);
         let _ = WinHttpCloseHandle(session);
+
+        if status >= 400 {
+            let msg = serde_json::from_slice::<serde_json::Value>(&buf)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            bail!("{msg} ({status})");
+        }
+
         Ok(buf)
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn http_get(_url: &str) -> Result<Vec<u8>> {
+fn http_request(
+    _method: &str,
+    _url: &str,
+    _bearer_token: Option<&str>,
+    _json_body: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     bail!("WinHTTP client is only available on Windows")
 }
 
@@ -215,9 +345,9 @@ mod tests {
 
     #[test]
     fn parses_urls_and_compares_versions() {
-        let (https, host, port, path) = parse_url("https://sync.zynkn.dev/health").unwrap();
+        let (https, host, port, path) = parse_url("https://n.zynkapp.es/health").unwrap();
         assert!(https);
-        assert_eq!(host, "sync.zynkn.dev");
+        assert_eq!(host, "n.zynkapp.es");
         assert_eq!(port, 443);
         assert_eq!(path, "/health");
 

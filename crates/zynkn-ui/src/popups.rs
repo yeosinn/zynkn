@@ -1689,6 +1689,7 @@ impl Render for WorkspacesPopup {
                 s.state.tabs.clone(),
             )
         });
+        let can_delete = workspaces.len() > 1;
         let sh_close = self.shell.clone();
         let sh_new = self.shell.clone();
 
@@ -1815,6 +1816,39 @@ impl Render for WorkspacesPopup {
                                     )
                                     .when(is_active, |r| {
                                         r.child(icons::icon(icons::CHECK, 14.0, c))
+                                    })
+                                    .when(can_delete, |r| {
+                                        let sh_del = self.shell.clone();
+                                        r.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "wsp-del-{}",
+                                                    ws_id.0
+                                                )))
+                                                .flex_shrink_0()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let _ = sh_del.update(cx, |s, cx| {
+                                                            s.delete_workspace_by_id(ws_id, cx);
+                                                        });
+                                                    },
+                                                )
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded(px(6.0))
+                                                .hover(|s| s.bg(rgba(0xFF4E4538)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .child(icons::icon(
+                                                    icons::TRASH,
+                                                    12.0,
+                                                    TEXT_DIM,
+                                                )),
+                                        )
                                     })
                             })),
                     )

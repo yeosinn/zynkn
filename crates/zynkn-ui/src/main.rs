@@ -9,9 +9,12 @@
 //! - Interactive starry Comet-style onboarding (`welcome.html`)
 //! - Per-tab Dark/Light/Auto page theme & one-click page translation
 
+mod detached_window;
 mod icons;
 mod popups;
 mod settings_view;
+
+use detached_window::DetachedBrowserWindow;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, FocusHandle, FontWeight, Image,
@@ -265,6 +268,12 @@ struct SavedSession {
     downloads: Vec<DownloadInfo>,
     #[serde(default = "default_sync_url")]
     sync_server_url: String,
+    #[serde(default)]
+    sync_email: String,
+    #[serde(default)]
+    sync_token: String,
+    #[serde(default)]
+    sync_revision: i64,
     #[serde(default = "default_true")]
     dock_enabled: bool,
     #[serde(default = "default_dock_apps")]
@@ -282,7 +291,7 @@ fn default_disabled_exts() -> Vec<String> {
 }
 
 fn default_sync_url() -> String {
-    "https://napi.zynkapp.es".to_string()
+    "https://n.zynkapp.es".to_string()
 }
 
 const KNOWN_TRANSLATE_CODES: &[&str] = &["es", "en", "fr", "de", "pt", "it"];
@@ -361,6 +370,12 @@ pub(crate) struct ZynknShell {
     pub(crate) blocked_requests: u64,
     pub(crate) settings_page: Option<SettingsSection>,
     pub(crate) sync_server_url: String,
+    pub(crate) sync_email: String,
+    pub(crate) sync_token: String,
+    pub(crate) sync_password_input: String,
+    pub(crate) sync_revision: i64,
+    pub(crate) sync_active_field: usize,
+    pub(crate) sync_form_focus: FocusHandle,
     pub(crate) sync_status_msg: Option<(String, bool)>,
     pub(crate) update_status_msg: Option<(String, bool)>,
     pub(crate) dock_enabled: bool,
@@ -371,6 +386,7 @@ pub(crate) struct ZynknShell {
     pub(crate) tooltip: Option<TooltipState>,
     dragging_tab: Option<(TabId, f32, f32)>,
     drag_last_x: f32,
+    drag_last_y: f32,
     drag_moved: bool,
     app_foreground: bool,
     history_items: Vec<SavedHistoryItem>,
@@ -443,6 +459,9 @@ impl ZynknShell {
             disabled_extensions,
             downloads,
             sync_server_url,
+            sync_email,
+            sync_token,
+            sync_revision,
             dock_enabled,
             dock_apps,
             history_items,
@@ -472,6 +491,9 @@ impl ZynknShell {
                 disabled_set,
                 saved.downloads,
                 saved.sync_server_url,
+                saved.sync_email,
+                saved.sync_token,
+                saved.sync_revision,
                 saved.dock_enabled,
                 saved.dock_apps,
                 saved.history,
@@ -496,6 +518,9 @@ impl ZynknShell {
                 HashSet::from(["clean-focus".to_string()]),
                 Vec::new(),
                 default_sync_url(),
+                String::new(),
+                String::new(),
+                0,
                 true,
                 default_dock_apps(),
                 Vec::new(),
@@ -578,6 +603,12 @@ impl ZynknShell {
             blocked_requests: 0,
             settings_page: None,
             sync_server_url,
+            sync_email,
+            sync_token,
+            sync_password_input: String::new(),
+            sync_revision,
+            sync_active_field: 1,
+            sync_form_focus: cx.focus_handle(),
             sync_status_msg: None,
             update_status_msg: None,
             dock_enabled,
@@ -588,6 +619,7 @@ impl ZynknShell {
             tooltip: None,
             dragging_tab: None,
             drag_last_x: 0.0,
+            drag_last_y: 0.0,
             drag_moved: false,
             app_foreground: true,
             history_items,
@@ -909,15 +941,18 @@ impl ZynknShell {
         if event.pressed_button != Some(MouseButton::Left) {
             self.dragging_tab = None;
             self.drag_moved = false;
+            cx.notify();
             return;
         }
         let mx = f32::from(event.position.x);
         let my = f32::from(event.position.y);
         self.drag_last_x = mx;
-        if (mx - start_x).abs() > 10.0 || (my - start_y).abs() > 10.0 {
+        self.drag_last_y = my;
+        if (mx - start_x).abs() > 6.0 || (my - start_y).abs() > 6.0 {
             self.drag_moved = true;
         }
-        if my <= TAB_STRIP_HEIGHT + 20.0 && (mx - start_x).abs() > 18.0 {
+        let mut new_start_x = start_x;
+        if my <= TAB_STRIP_HEIGHT + 24.0 && (mx - start_x).abs() > 22.0 {
             let mut closest: Option<(TabId, f32)> = None;
             for (&tid, &tx) in &self.tab_bounds_x {
                 if tid == drag_id || self.side_panel_tabs.contains(&tid) {
@@ -940,11 +975,19 @@ impl ZynknShell {
                         && self.state.tabs[i].workspace_id == self.state.tabs[j].workspace_id
                     {
                         self.state.tabs.swap(i, j);
-                        self.dragging_tab = Some((drag_id, mx, start_y));
-                        cx.notify();
+                        let step = self.current_tab_w + 5.0;
+                        new_start_x = if j > i {
+                            start_x + step
+                        } else {
+                            start_x - step
+                        };
                     }
                 }
             }
+        }
+        self.dragging_tab = Some((drag_id, new_start_x, start_y));
+        if self.drag_moved {
+            cx.notify();
         }
     }
 
@@ -960,15 +1003,43 @@ impl ZynknShell {
         let was_moved = self.drag_moved;
         self.drag_moved = false;
         let my = f32::from(event.position.y);
-        if was_moved && (my - start_y) > 54.0 && my > TAB_STRIP_HEIGHT + 24.0 {
-            let url = self
+        if was_moved && (my - start_y) > 48.0 && my > TAB_STRIP_HEIGHT + 20.0 {
+            let tab_info = self
                 .state
                 .tabs
                 .iter()
                 .find(|t| t.id == drag_id)
-                .map(|t| t.url.clone());
-            if let Some(url) = url {
-                self.engine.open_detached_tab(&url);
+                .map(|t| (t.url.clone(), t.title.clone()));
+            if let Some((url, title)) = tab_info {
+                let (_, _, accent, _) = self.current_workspace();
+                let launcher = self.engine.detached_launcher();
+                let app_icon = self.app_icon_image.clone();
+                let new_tab_id = TabId(900_000 + drag_id.0 + (Instant::now().elapsed().subsec_nanos() as u64 % 9_999));
+                let pop_bounds = Bounds::centered(None, size(px(1140.0), px(740.0)), cx);
+                let opts = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("ZynkN".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..Default::default()
+                };
+                let _ = cx.open_window(opts, move |win, cx| {
+                    let view = cx.new(|cx| {
+                        DetachedBrowserWindow::new(
+                            launcher, new_tab_id, url, title, accent, app_icon, cx,
+                        )
+                    });
+                    let weak_det = view.downgrade();
+                    win.on_window_should_close(cx, move |_, cx| {
+                        if let Some(v) = weak_det.upgrade() {
+                            v.update(cx, |w, _| w.close_browser());
+                        }
+                        true
+                    });
+                    view
+                });
                 let visible_count = self
                     .state
                     .tabs
@@ -979,6 +1050,49 @@ impl ZynknShell {
                     self.close_tab(drag_id, window, cx);
                 }
             }
+        }
+        cx.notify();
+    }
+
+    fn drag_offset_for(&self, tab_id: TabId) -> Option<(f32, f32, bool)> {
+        let (drag_id, start_x, start_y) = self.dragging_tab?;
+        if drag_id != tab_id || !self.drag_moved {
+            return None;
+        }
+        let dx = self.drag_last_x - start_x;
+        let dy = self.drag_last_y - start_y;
+        let tear_ready = dy > 48.0 && self.drag_last_y > TAB_STRIP_HEIGHT + 20.0;
+        Some((dx, dy, tear_ready))
+    }
+
+    pub(crate) fn delete_workspace_by_id(
+        &mut self,
+        ws_id: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(removed_tabs) = self.state.delete_workspace(ws_id) {
+            for tid in removed_tabs {
+                self.engine.close_tab(tid);
+                self.mru_tabs.retain(|&id| id != tid);
+                self.tab_thumbnails.remove(&tid);
+                self.tab_heap_metrics.remove(&tid);
+                self.tab_bounds_x.remove(&tid);
+                if self.split_tab == Some(tid) {
+                    self.split_tab = None;
+                }
+                if self.side_panel_tab == Some(tid) {
+                    self.side_panel_tab = None;
+                }
+                self.side_panel_tabs.remove(&tid);
+            }
+            if let Some(tab) = self.state.active_tab() {
+                self.omnibox_text = self.display_url_for_omnibox(&tab.url);
+                let len = self.omnibox_text.chars().count();
+                self.omnibox_anchor = len;
+                self.omnibox_cursor = len;
+            }
+            self.save_session_if_changed();
+            cx.notify();
         }
     }
 
@@ -1104,6 +1218,280 @@ impl ZynknShell {
                     ),
                     Err(e) => (format!("No se pudo comprobar: {e}"), false),
                 });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn handle_sync_form_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        match key {
+            "tab" => {
+                self.sync_active_field = (self.sync_active_field + 1) % 3;
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                self.login_sync_account(cx);
+                return;
+            }
+            _ => {}
+        }
+        let target = match self.sync_active_field {
+            0 => &mut self.sync_server_url,
+            1 => &mut self.sync_email,
+            _ => &mut self.sync_password_input,
+        };
+        if ctrl && key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                target.push_str(&text.replace(['\r', '\n'], ""));
+                cx.notify();
+            }
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("a") {
+            target.clear();
+            cx.notify();
+            return;
+        }
+        match key {
+            "backspace" => {
+                target.pop();
+                cx.notify();
+            }
+            "space" if !ctrl && !event.keystroke.modifiers.alt => {
+                target.push(' ');
+                cx.notify();
+            }
+            _ if !ctrl && !event.keystroke.modifiers.alt => {
+                if let Some(ch) = event.keystroke.key_char.as_deref() {
+                    if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                        target.push_str(ch);
+                        cx.notify();
+                    }
+                } else if key.chars().count() == 1 {
+                    target.push_str(key);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn register_sync_account(&mut self, cx: &mut Context<Self>) {
+        let base = self.sync_server_url.clone();
+        let email = self.sync_email.trim().to_string();
+        let pass = self.sync_password_input.clone();
+        if !email.contains('@') || pass.len() < 8 {
+            self.sync_status_msg = Some((
+                "Introduce un correo válido y contraseña (mínimo 8 caracteres).".to_string(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
+        self.sync_status_msg = Some(("Creando cuenta…".to_string(), false));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::register_account(&base, &email, &pass) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(auth) if auth.ok && !auth.token.is_empty() => {
+                        s.sync_email = auth.email.clone();
+                        s.sync_token = auth.token;
+                        s.sync_revision = auth.revision;
+                        s.sync_password_input.clear();
+                        s.sync_status_msg = Some((
+                            format!("Cuenta creada y sesión iniciada como {}", auth.email),
+                            true,
+                        ));
+                        s.save_session_if_changed();
+                    }
+                    Ok(auth) => {
+                        s.sync_status_msg = Some((
+                            format!("Error: {}", auth.error.unwrap_or_default()),
+                            false,
+                        ));
+                    }
+                    Err(e) => s.sync_status_msg = Some((format!("Error al registrar: {e}"), false)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn login_sync_account(&mut self, cx: &mut Context<Self>) {
+        let base = self.sync_server_url.clone();
+        let email = self.sync_email.trim().to_string();
+        let pass = self.sync_password_input.clone();
+        if !email.contains('@') || pass.is_empty() {
+            self.sync_status_msg = Some((
+                "Introduce tu correo y contraseña para iniciar sesión.".to_string(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
+        self.sync_status_msg = Some(("Iniciando sesión…".to_string(), false));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::login_account(&base, &email, &pass) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(auth) if auth.ok && !auth.token.is_empty() => {
+                        s.sync_email = auth.email.clone();
+                        s.sync_token = auth.token;
+                        s.sync_revision = auth.revision;
+                        s.sync_password_input.clear();
+                        s.sync_status_msg = Some((
+                            format!("Sesión iniciada · rev {}", auth.revision),
+                            true,
+                        ));
+                        s.save_session_if_changed();
+                    }
+                    Ok(auth) => {
+                        s.sync_status_msg = Some((
+                            format!("Error: {}", auth.error.unwrap_or_default()),
+                            false,
+                        ));
+                    }
+                    Err(e) => s.sync_status_msg = Some((format!("Error de login: {e}"), false)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn logout_sync_account(&mut self, cx: &mut Context<Self>) {
+        let base = self.sync_server_url.clone();
+        let tok = self.sync_token.clone();
+        self.sync_token.clear();
+        self.sync_status_msg = Some(("Sesión cerrada.".to_string(), true));
+        self.save_session_if_changed();
+        cx.notify();
+        if !tok.is_empty() {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = zynkn_engine::cloud::logout_account(&base, &tok);
+                })
+                .detach();
+        }
+    }
+
+    pub(crate) fn sync_push_now(&mut self, cx: &mut Context<Self>) {
+        if self.sync_token.is_empty() {
+            return;
+        }
+        let mut sess = self.build_saved_session();
+        // Never upload local bearer token inside the synced snapshot
+        sess.sync_token.clear();
+        let Ok(blob) = serde_json::to_string(&sess) else {
+            return;
+        };
+        let base = self.sync_server_url.clone();
+        let tok = self.sync_token.clone();
+        let rev = self.sync_revision;
+        self.sync_status_msg = Some(("Subiendo copia…".to_string(), false));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::sync_push(&base, &tok, &blob, rev) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(r) if r.ok => {
+                        s.sync_revision = r.revision;
+                        s.sync_status_msg = Some((
+                            format!("Sincronizado en la nube · rev {}", r.revision),
+                            true,
+                        ));
+                        s.save_session_if_changed();
+                    }
+                    Ok(r) => {
+                        s.sync_status_msg = Some((
+                            format!("Conflicto: {}", r.error.unwrap_or_default()),
+                            false,
+                        ));
+                    }
+                    Err(e) => s.sync_status_msg = Some((format!("Error al subir: {e}"), false)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn sync_pull_now(&mut self, cx: &mut Context<Self>) {
+        if self.sync_token.is_empty() {
+            return;
+        }
+        let base = self.sync_server_url.clone();
+        let tok = self.sync_token.clone();
+        self.sync_status_msg = Some(("Descargando copia…".to_string(), false));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { zynkn_engine::cloud::sync_pull(&base, &tok) })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(r) if r.ok => {
+                        if let Some(blob) = r.blob {
+                            if let Ok(mut remote) = serde_json::from_str::<SavedSession>(&blob) {
+                                for tab in &mut remote.state.tabs {
+                                    tab.status = TabStatus::Idle;
+                                    tab.is_playing_audio = false;
+                                }
+                                s.state = remote.state;
+                                s.bookmarks_open = remote.bookmarks_open;
+                                s.auto_sleep_enabled = remote.auto_sleep_enabled;
+                                s.max_live_bg_tabs = remote.max_live_bg_tabs;
+                                s.auto_translate_domains = remote.auto_translate_domains;
+                                s.dock_apps = remote.dock_apps;
+                                s.sync_revision = r.revision;
+                                s.sync_status_msg = Some((
+                                    format!("Copia restaurada · rev {}", r.revision),
+                                    true,
+                                ));
+                                s.save_session_if_changed();
+                            } else {
+                                s.sync_status_msg = Some((
+                                    "La copia remota no tiene un formato válido.".to_string(),
+                                    false,
+                                ));
+                            }
+                        } else {
+                            s.sync_status_msg = Some((
+                                "No hay copia guardada aún en la nube.".to_string(),
+                                false,
+                            ));
+                        }
+                    }
+                    Ok(r) => {
+                        s.sync_status_msg = Some((
+                            format!("Error: {}", r.error.unwrap_or_default()),
+                            false,
+                        ));
+                    }
+                    Err(e) => s.sync_status_msg = Some((format!("Error al bajar: {e}"), false)),
+                }
                 cx.notify();
             });
         })
@@ -1244,6 +1632,9 @@ impl ZynknShell {
             disabled_extensions: self.disabled_extensions.iter().cloned().collect(),
             downloads: self.downloads.clone(),
             sync_server_url: self.sync_server_url.clone(),
+            sync_email: self.sync_email.clone(),
+            sync_token: self.sync_token.clone(),
+            sync_revision: self.sync_revision,
             dock_enabled: self.dock_enabled,
             dock_apps: self.dock_apps.clone(),
             history: self.history_items.clone(),
@@ -3335,6 +3726,7 @@ impl Render for ZynknShell {
                                                 }
                                             }
                                             let fav = self.tab_favicon(&tab.url);
+                                            let drag_off = self.drag_offset_for(tab.id);
                                             Some(
                                                 render_tab_pill(
                                                     tab.id,
@@ -3347,6 +3739,7 @@ impl Render for ZynknShell {
                                                     g_color,
                                                     true,
                                                     tab_w,
+                                                    drag_off,
                                                     fav,
                                                     cx,
                                                 )
@@ -3389,6 +3782,7 @@ impl Render for ZynknShell {
                                     }
                                 }
                                 let fav = self.tab_favicon(&tab.url);
+                                let drag_off = self.drag_offset_for(tab.id);
                                 Some(
                                     render_tab_pill(
                                         tab.id,
@@ -3401,6 +3795,7 @@ impl Render for ZynknShell {
                                         accent,
                                         false,
                                         tab_w,
+                                        drag_off,
                                         fav,
                                         cx,
                                     )
@@ -4465,7 +4860,7 @@ fn svg_icon_btn(
         ))
 }
 
-fn window_control_btn(
+pub(crate) fn window_control_btn(
     id: &'static str,
     svg_data: &'static [u8],
     is_close: bool,
@@ -4502,11 +4897,14 @@ fn render_tab_pill(
     group_color: u32,
     in_group: bool,
     tab_w: f32,
+    drag_offset: Option<(f32, f32, bool)>,
     favicon: Option<Arc<Image>>,
     cx: &mut Context<ZynknShell>,
 ) -> gpui::Div {
     let show_close = is_active || tab_w >= 82.0;
     let compact = tab_w < 84.0;
+    let is_dragging = drag_offset.is_some();
+    let (dx, dy, tear_ready) = drag_offset.unwrap_or((0.0, 0.0, false));
     let dot_color = match status {
         TabStatus::Loading => 0x22D3EE,
         TabStatus::Sleeping => TEXT_DIM,
@@ -4522,7 +4920,7 @@ fn render_tab_pill(
     } else {
         rgba(0xFFFFFF0D)
     };
-    let text_color = match (is_active || is_split_secondary, status) {
+    let text_color = match (is_active || is_split_secondary || is_dragging, status) {
         (true, _) => TEXT_PRIMARY,
         (false, TabStatus::Sleeping) => TEXT_DIM,
         (false, _) => TEXT_MUTED,
@@ -4545,31 +4943,41 @@ fn render_tab_pill(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
-                this.dragging_tab = Some((
-                    tab_id,
-                    f32::from(event.position.x),
-                    f32::from(event.position.y),
-                ));
-                this.drag_last_x = f32::from(event.position.x);
+                let mx = f32::from(event.position.x);
+                let my = f32::from(event.position.y);
+                this.dragging_tab = Some((tab_id, mx, my));
+                this.drag_last_x = mx;
+                this.drag_last_y = my;
                 this.drag_moved = false;
             }),
         )
         .on_click(cx.listener(move |this, _, window, cx| {
             this.select_tab(tab_id, window, cx);
         }))
+        .when(is_dragging, |el| {
+            el.relative()
+                .left(px(dx))
+                .top(px((dy * 0.35).clamp(-6.0, 20.0)))
+        })
         .h(px(if in_group { 25.0 } else { 29.0 }))
         .w(px(tab_w))
         .px(px(if compact { 6.0 } else { 8.0 }))
         .rounded(px(8.0))
-        .bg(if is_active {
+        .bg(if is_dragging {
+            rgba((group_color << 8) | 0x42)
+        } else if is_active {
             active_bg
         } else if is_split_secondary {
             rgba((group_color << 8) | 0x26)
         } else {
             rgba(0x00000000)
         })
-        .when(is_split_secondary, |el| {
-            el.border_1().border_color(rgba((group_color << 8) | 0x70))
+        .when(is_dragging || is_split_secondary, |el| {
+            el.border_1().border_color(if tear_ready {
+                rgb(0x22D3EE)
+            } else {
+                rgba((group_color << 8) | if is_dragging { 0xCC } else { 0x70 })
+            })
         })
         .hover(move |s| s.bg(hover_bg))
         .flex()
@@ -4577,7 +4985,9 @@ fn render_tab_pill(
         .gap(px(if compact { 4.0 } else { 6.0 }))
         .overflow_hidden()
         .cursor_pointer()
-        .child(if status == TabStatus::Sleeping {
+        .child(if tear_ready {
+            icons::icon(icons::EXTERNAL_LINK, 12.0, 0x22D3EE).into_any_element()
+        } else if status == TabStatus::Sleeping {
             icons::icon(icons::MOON, 12.0, TEXT_DIM).into_any_element()
         } else {
             favicon_element(favicon, 13.0, dot_color)

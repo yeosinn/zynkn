@@ -1057,7 +1057,73 @@ fn render_sync(
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
     let status = shell.sync_status_msg.clone();
+    let signed_in = !shell.sync_token.is_empty();
+    let active_field = shell.sync_active_field;
+    let url_val = shell.sync_server_url.clone();
+    let email_val = shell.sync_email.clone();
+    let pass_masked: String = "•".repeat(shell.sync_password_input.chars().count());
+    let focus_handle = shell.sync_form_focus.clone();
+
+    let field_box = |id: &'static str,
+                     idx: usize,
+                     label: &'static str,
+                     value: String,
+                     placeholder: &'static str,
+                     fh: gpui::FocusHandle,
+                     cx: &mut Context<ZynknShell>| {
+        let focused = active_field == idx;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(label))
+            .child(
+                div()
+                    .id(id)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |s, _, window, cx| {
+                            if let Some(active) = s.state.active_tab {
+                                s.engine.set_browser_focus(active, false);
+                            }
+                            s.sync_active_field = idx;
+                            window.focus(&fh, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(0x101218))
+                    .border_1()
+                    .border_color(if focused {
+                        rgb(accent)
+                    } else {
+                        rgb(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(rgb(if value.is_empty() {
+                        TEXT_DIM
+                    } else {
+                        TEXT_PRIMARY
+                    }))
+                    .cursor_text()
+                    .child(if value.is_empty() {
+                        placeholder.to_string()
+                    } else if focused {
+                        format!("{value}|")
+                    } else {
+                        value
+                    }),
+            )
+    };
+
     card()
+        .id("sync-card-root")
+        .track_focus(&focus_handle)
+        .on_key_down(cx.listener(ZynknShell::handle_sync_form_key))
         .child(
             div()
                 .flex()
@@ -1074,7 +1140,7 @@ fn render_sync(
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(TEXT_PRIMARY))
-                                .child("Sync cifrado E2EE (VPS / Docker)"),
+                                .child("Cuenta ZynkN & Sync (Axum + PostgreSQL 17)"),
                         ),
                 )
                 .child(
@@ -1086,25 +1152,194 @@ fn render_sync(
                         .h(px(28.0))
                         .px(px(11.0))
                         .rounded(px(8.0))
-                        .bg(rgba((accent << 8) | 0x2E))
-                        .hover(|s| s.bg(rgba((accent << 8) | 0x4C)))
+                        .bg(rgb(BG_PILL))
+                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
                         .flex()
                         .items_center()
                         .gap(px(6.0))
                         .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(TEXT_PRIMARY))
                         .cursor_pointer()
                         .child(icons::icon(icons::REFRESH, 12.5, accent))
                         .child("Probar conexión"),
                 ),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(TEXT_MUTED))
-                .child(format!("Servidor configurado: {}", shell.sync_server_url)),
-        )
+        .when(!signed_in, |el| {
+            let fh0 = focus_handle.clone();
+            let fh1 = focus_handle.clone();
+            let fh2 = focus_handle.clone();
+            el.child(field_box(
+                "ssync-url",
+                0,
+                "Servidor (HTTPS)",
+                url_val.clone(),
+                "https://n.zynkapp.es",
+                fh0,
+                cx,
+            ))
+            .child(field_box(
+                "ssync-email",
+                1,
+                "Correo electrónico",
+                email_val.clone(),
+                "tu@correo.com",
+                fh1,
+                cx,
+            ))
+            .child(field_box(
+                "ssync-pass",
+                2,
+                "Contraseña (mínimo 8 caracteres)",
+                pass_masked,
+                "••••••••",
+                fh2,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        div()
+                            .id("ssync-login")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.login_sync_account(cx);
+                            }))
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(accent))
+                            .hover(|s| s.opacity(0.92))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x0E0F12))
+                            .cursor_pointer()
+                            .child("Iniciar sesión"),
+                    )
+                    .child(
+                        div()
+                            .id("ssync-register")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.register_sync_account(cx);
+                            }))
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(BG_PILL))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .cursor_pointer()
+                            .child("Crear cuenta"),
+                    ),
+            )
+        })
+        .when(signed_in, |el| {
+            el.child(
+                div()
+                    .p(px(11.0))
+                    .rounded(px(10.0))
+                    .bg(rgba(0x34D39914))
+                    .border_1()
+                    .border_color(rgba(0x34D39944))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(format!("Conectado: {}", shell.sync_email)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!(
+                                        "{} · revisión {}",
+                                        shell.sync_server_url, shell.sync_revision
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ssync-logout")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.logout_sync_account(cx);
+                            }))
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded(px(7.0))
+                            .bg(rgba(0xFF4E4528))
+                            .hover(|s| s.bg(rgba(0xFF4E4544)))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(0xFF8A84))
+                            .cursor_pointer()
+                            .child("Cerrar sesión"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("ssync-push")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.sync_push_now(cx);
+                            }))
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(accent))
+                            .hover(|s| s.opacity(0.92))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x0E0F12))
+                            .cursor_pointer()
+                            .child("Subir copia (Push)"),
+                    )
+                    .child(
+                        div()
+                            .id("ssync-pull")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.sync_pull_now(cx);
+                            }))
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(BG_PILL))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .cursor_pointer()
+                            .child("Descargar copia (Pull)"),
+                    ),
+            )
+        })
         .when_some(status, |el, (msg, ok)| {
             el.child(
                 div()
@@ -1121,7 +1356,7 @@ fn render_sync(
             div()
                 .text_xs()
                 .text_color(rgb(TEXT_DIM))
-                .child("Servidor listo en /server (Docker + Cloudflare Tunnel en 127.0.0.1:18420). Cuando lo levantes en tu VPS con HTTPS, pulsa Probar conexión para verificar /health."),
+                .child("Consejo: pulsa Tab para cambiar de campo y Enter para iniciar sesión. Contraseña protegida con Argon2id en PostgreSQL 17 (el token local nunca se sube al snapshot)."),
         )
 }
 

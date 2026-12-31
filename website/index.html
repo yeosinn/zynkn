@@ -40,20 +40,16 @@
   <main id="inicio">
     <section class="hero">
       <div class="hero-bg" aria-hidden="true"></div>
-      <div class="container hero-inner">
+      <div class="container hero-inner hero-centered">
         <div class="hero-copy">
-          <div class="eyebrow">
-            <span class="dot"></span>
-            <span>Rust + GPUI (120 FPS) · Chromium/CEF 158</span>
-          </div>
           <h1>Navega ligero.<br /><span class="grad">Sin concesiones.</span></h1>
           <p class="lead">
             Un navegador de escritorio nativo diseñado para consumir menos RAM, responder al instante
             y darte herramientas reales — grupos con <em>auto-sleep</em>, pantalla dividida, traductor
-            <em>in-place</em> y sincronización cifrada en tu propia VPS.
+            <em>in-place</em> y sincronización en tu propia VPS.
           </p>
           <div class="hero-cta">
-            <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases" target="_blank" rel="noreferrer">
+            <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span id="download-label">Descargar para Windows</span>
             </a>
@@ -63,68 +59,14 @@
           </div>
           <p class="hero-meta" id="release-meta">Windows 10/11 x64 · Open Source (MIT / Apache-2.0) · Sin telemetría</p>
         </div>
-
-        <!-- Interactive ZynkN Browser Mockup -->
-        <div class="mockup-shell" id="mockup">
-          <div class="mk-topbar">
-            <div class="mk-ws">
-              <span class="mk-ws-dot"></span> Dev
-            </div>
-            <div class="mk-tabs">
-              <button class="mk-group-toggle" id="mk-group-btn" type="button" title="Colapsar grupo y dormir pestañas">
-                <span class="mk-folder"></span>
-                <span id="mk-group-label">ZynkN Core · 2</span>
-              </button>
-              <div class="mk-group-tabs" id="mk-group-tabs">
-                <span class="mk-tab active">GitHub</span>
-                <span class="mk-tab">Docs Rust</span>
-              </div>
-              <span class="mk-tab">YouTube</span>
-              <span class="mk-tab sleeping" id="mk-twitch-tab">☾ Twitch</span>
-            </div>
-            <div class="mk-ram" id="mk-ram-pill">198 MB · 3 vivas</div>
-          </div>
-
-          <div class="mk-addrbar">
-            <div class="mk-omni">
-              <span class="mk-lock">●</span>
-              <span class="mk-url">zynkn://inicio</span>
-            </div>
-            <div class="mk-toolbar">
-              <button class="mk-tool" id="mk-split-btn" type="button" title="Pantalla dividida">⧉</button>
-              <button class="mk-tool" id="mk-theme-btn" type="button" title="Tema web">◐</button>
-              <button class="mk-tool" id="mk-tr-btn" type="button" title="Traducir página">文A</button>
-              <span class="mk-shield" title="Rastreadores bloqueados">🛡 42</span>
-            </div>
-          </div>
-
-          <div class="mk-stage">
-            <aside class="mk-dock" aria-label="Dock lateral">
-              <span title="Instagram">IG</span>
-              <span title="WhatsApp">WA</span>
-              <span title="Twitch">TW</span>
-              <span class="sep"></span>
-              <span title="Ajustes">⚙</span>
-            </aside>
-            <div class="mk-panes" id="mk-panes">
-              <article class="mk-pane" id="mk-pane-a">
-                <div class="mk-pane-badge">Rust · GPUI</div>
-                <h3 id="mk-pane-title">Prueba los controles de arriba</h3>
-                <p id="mk-pane-desc">Pulsa el grupo <strong>ZynkN Core</strong> para dormir pestañas y bajar la RAM, activa la <strong>pantalla dividida</strong>, cambia el <strong>tema web</strong> o pulsa <strong>文A</strong> para traducir.</p>
-                <div class="mk-chip-row">
-                  <span class="chip">Auto-sleep activo</span>
-                  <span class="chip chip-ok">Escudo ON</span>
-                </div>
-              </article>
-              <article class="mk-pane mk-pane-b" id="mk-pane-b" hidden>
-                <div class="mk-pane-badge cyan">Split View 50/50</div>
-                <h3>Dos Chromium reales en paralelo</h3>
-                <p>Intercambia paneles con un clic, navega independiente en cada lado y únelos en una sola cápsula en la barra superior.</p>
-              </article>
-            </div>
-          </div>
-        </div>
       </div>
+    </section>
+
+    <!-- Promo Video -->
+    <section class="container promo-wrap">
+      <video class="promo-video" controls playsinline preload="metadata" poster="assets/zynkn-hero.jpg">
+        <source src="assets/zynkn-promo.mp4" type="video/mp4" />
+      </video>
     </section>
 
     <!-- Verified Benchmarks -->
@@ -288,7 +230,7 @@
           <p class="body-text">Instalador por usuario (sin admin) y versión portable para Windows 10/11 x64.</p>
         </div>
         <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases" target="_blank" rel="noreferrer">Ir a Releases</a>
+          <a class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">Descargar en GitHub Releases</a>
           <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn#compilar-desde-código" target="_blank" rel="noreferrer">Compilar en local</a>
         </div>
       </div>
