@@ -6,7 +6,7 @@ param(
     [switch]$SkipZip,
     [switch]$SkipInstaller,
     [string]$DownloadBaseUrl = "https://github.com/yeosinn/zynkn/releases/latest/download",
-    [string]$ReleaseNotes = "ZynkN v0.2.0 para Windows x64 con motor WebView2 (H.264/AAC/Widevine DRM) y Onboarding con trailer."
+    [string]$ReleaseNotes = "ZynkN v0.6.0 para Windows x64: Setup oscuro personalizado, fix de scroll en Ajustes, RAM Budget, Auto Game Mode, Audio Ducking, Smart Tab Router y X-Ray A-F."
 )
 
 $ErrorActionPreference = "Stop"

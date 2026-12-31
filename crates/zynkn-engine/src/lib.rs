@@ -364,6 +364,62 @@ pub fn is_window_minimized(handle: NativeParentHandle) -> bool {
     }
 }
 
+/// Returns true when the current OS foreground window belongs to a *different* process and fills
+/// its monitor (fullscreen or borderless fullscreen game/media app). Used by Auto Game Mode.
+pub fn is_fullscreen_game_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            if fg_pid == 0 || fg_pid == std::process::id() {
+                return false;
+            }
+            // Ignore desktop shell windows (Progman / WorkerW / Shell_TrayWnd)
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(fg, &mut cls);
+            if len > 0 {
+                let name = String::from_utf16_lossy(&cls[..len as usize]);
+                if matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                    return false;
+                }
+            }
+            let mut wr = RECT::default();
+            if GetWindowRect(fg, &mut wr).is_err() {
+                return false;
+            }
+            let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            if mon.is_invalid() {
+                return false;
+            }
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+                return false;
+            }
+            let m = mi.rcMonitor;
+            wr.left <= m.left && wr.top <= m.top && wr.right >= m.right && wr.bottom >= m.bottom
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Returns true when the current OS foreground window belongs to ZynkN's process.
 /// Used to hide floating `HWND_TOPMOST` popups immediately when switching to another app.
 pub fn is_app_foreground() -> bool {

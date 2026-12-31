@@ -140,7 +140,16 @@ pub(crate) fn render_settings_page(
                         ),
                 ),
         )
-        .children(SettingsSection::ALL.iter().copied().map(|sec| {
+        .child(
+            div()
+                .id("settings-nav-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(SettingsSection::ALL.iter().copied().map(|sec| {
             let active = sec == section;
             let badge = match sec {
                 SettingsSection::Downloads if active_downloads > 0 => {
@@ -202,8 +211,8 @@ pub(crate) fn render_settings_page(
                             .child(b),
                     )
                 })
-        }))
-        .child(div().flex_1())
+        })),
+        )
         .child(
             div()
                 .id("settings-back-browser")
@@ -289,12 +298,22 @@ pub(crate) fn render_settings_page(
                 )
                 .child(
                     div()
-                        .max_w(px(760.0))
+                        .id(SharedString::from(format!("settings-scroll-{}", section.label())))
+                        .flex_1()
+                        .min_h_0()
                         .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(body),
+                        .overflow_y_scroll()
+                        .pr(px(10.0))
+                        .pb(px(36.0))
+                        .child(
+                            div()
+                                .max_w(px(760.0))
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(body),
+                        ),
                 ),
         )
 }

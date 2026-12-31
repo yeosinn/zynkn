@@ -41,6 +41,10 @@
 | **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
 | **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
 | **Ventanas completas (`Ctrl+N` / Tear-off)** | Arrastra cualquier pestaña fuera o pulsa `Ctrl+N` para abrir una **ventana ZynkN completa** compartiendo cookies y logins |
+| **Setup oscuro personalizado (Inno 6.7)** | Banners *Midnight Cosmic* HiDPI, registro en *Apps predeterminadas* (`HKCU`, `.html`/`.pdf`), inicio opcional y descarga silenciosa de WebView2 si falta |
+| **RAM Budget + Auto Game Mode** | Tope duro en MB (`512–2048 MB`) que suspende/duerme pestañas pesadas y modo juego automático ante apps a pantalla completa (`600 ms` polling) |
+| **Audio Ducking + Smart Tab Router** | Atenúa música al `20 %` cuando entra otra pestaña con audio y enruta dominios (`twitch.tv`, `github.com`, bancos) a su Espacio, Glance o Incógnito |
+| **Rayos X (A–F) + Ultra-Lite Mode** | Nota de privacidad/coste en vivo en `zynkn://sistema` y recorte de animaciones/autoplay por dominio |
 | **Command Palette (`Ctrl+K`) & `Ctrl+F`** | Lanzador flotante universal (pestañas, marcadores, historial, temas y `>comandos`) y búsqueda en página no destructiva con contador `active/total` y `Aa` |
 | **Pestañas fijadas + Toast unificado** | Iconos fijos protegidos contra cierre accidental y auto-sleep; notificaciones nativas `ToastPopup` para descargas, capturas, PDF, extensiones y deshacer cierre |
 | **Incógnito real (`Ctrl+Shift+N`)** | Espacios **InPrivate** nativos en WebView2 excluidos de sesión, historial y AI Sidecar |

@@ -14,6 +14,7 @@ mod command_palette;
 mod detached_window;
 mod icons;
 mod popups;
+mod power_features;
 mod settings_view;
 mod system_view;
 
@@ -646,6 +647,15 @@ pub(crate) struct ZynknShell {
     pub(crate) custom_text_in: String,
     pub(crate) custom_theme_field: u8,
     pub(crate) custom_accent_override: Option<u32>,
+    // v0.6.0 exclusive differentiators
+    pub(crate) ram_budget_mb: Option<u64>,
+    pub(crate) auto_game_mode: bool,
+    pub(crate) game_mode_active: bool,
+    pub(crate) auto_audio_ducking: bool,
+    pub(crate) ducked_tabs: HashMap<TabId, f32>,
+    pub(crate) tab_routes: Vec<power_features::TabRouteRule>,
+    pub(crate) ultra_lite_domains: HashSet<String>,
+    last_budget_action: Instant,
     pub(crate) last_vp_w: f32,
     pub(crate) last_vp_h: f32,
     current_tab_w: f32,
@@ -733,6 +743,11 @@ impl ZynknShell {
             Some((p, a)) => (Some(p), a),
             None => (None, None),
         };
+        let tab_routes = power_features::load_tab_routes(&prof_for_v05);
+        let ultra_lite_domains: HashSet<String> = std::fs::read_to_string(prof_for_v05.join("ultra_lite_domains.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         OPEN_SHELL_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (
             mut state,
@@ -1151,6 +1166,14 @@ impl ZynknShell {
             custom_text_in: format!("#{:06x}", custom_theme.map(|p| p.text_primary).unwrap_or(0xF3F4F6)),
             custom_theme_field: 0,
             custom_accent_override,
+            ram_budget_mb: None,
+            auto_game_mode: true,
+            game_mode_active: false,
+            auto_audio_ducking: true,
+            ducked_tabs: HashMap::new(),
+            tab_routes,
+            ultra_lite_domains,
+            last_budget_action: Instant::now(),
             last_vp_w: 1360.0,
             last_vp_h: 840.0,
             current_tab_w: 164.0,
@@ -1526,6 +1549,71 @@ impl ZynknShell {
                             shell.engine.suspend_tab(tid);
                             shell.suspended_tabs.insert(tid);
                         }
+                        // Auto Game Mode: suspend non-audible hidden tabs when a fullscreen game runs!
+                        let game_now = !fg
+                            && shell.auto_game_mode
+                            && zynkn_engine::is_fullscreen_game_running();
+                        shell.game_mode_active = game_now;
+                        if game_now {
+                            let game_victims: Vec<TabId> = shell
+                                .state
+                                .tabs
+                                .iter()
+                                .filter(|t| {
+                                    Some(t.id) != shell.state.active_tab
+                                        && Some(t.id) != shell.split_tab
+                                        && Some(t.id) != shell.side_panel_tab
+                                        && !t.pinned
+                                        && !t.is_playing_audio
+                                        && t.status != TabStatus::Sleeping
+                                        && shell.engine.has_live_browser(t.id)
+                                        && !shell.suspended_tabs.contains(&t.id)
+                                })
+                                .map(|t| t.id)
+                                .collect();
+                            for tid in game_victims {
+                                shell.engine.suspend_tab(tid);
+                                shell.suspended_tabs.insert(tid);
+                            }
+                        }
+                        // Hard RAM Budget: enforce user cap by suspending/sleeping oldest heavy bg tab!
+                        if let Some(budget_mb) = shell.ram_budget_mb {
+                            if shell.state.perf.total_process_tree_ram_mb > budget_mb as f64
+                                && shell.last_budget_action.elapsed() >= Duration::from_secs(8)
+                            {
+                                let candidate = shell
+                                    .state
+                                    .tabs
+                                    .iter()
+                                    .find(|t| {
+                                        Some(t.id) != shell.state.active_tab
+                                            && Some(t.id) != shell.split_tab
+                                            && Some(t.id) != shell.side_panel_tab
+                                            && !t.pinned
+                                            && !t.is_playing_audio
+                                            && t.status != TabStatus::Sleeping
+                                            && shell.engine.has_live_browser(t.id)
+                                    })
+                                    .map(|t| (t.id, shell.suspended_tabs.contains(&t.id)));
+                                if let Some((vid, already_susp)) = candidate {
+                                    shell.last_budget_action = now;
+                                    if already_susp {
+                                        shell.sleep_tab_by_id(vid, cx);
+                                        shell.push_toast(
+                                            ToastSeverity::Info,
+                                            "RAM Budget aplicado",
+                                            format!("Pestaña dormida para mantener < {budget_mb} MB."),
+                                            None,
+                                            Some(Duration::from_secs(4)),
+                                            cx,
+                                        );
+                                    } else {
+                                        shell.engine.suspend_tab(vid);
+                                        shell.suspended_tabs.insert(vid);
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     let flash_active = shell
@@ -1586,7 +1674,9 @@ impl ZynknShell {
                         || flash_active
                         || tip_arming
                         || hover_arming;
-                    let next_sleep = if !fg {
+                    let next_sleep = if shell.game_mode_active {
+                        600
+                    } else if !fg {
                         350
                     } else if interactive_fast {
                         50
@@ -4678,7 +4768,136 @@ impl ZynknShell {
         self.toggle_split_view(cx);
     }
 
-    pub(crate) fn open_url_in_new_tab(&mut self, url: &str, cx: &mut Context<Self>) {
+    pub(crate) fn restore_all_ducked_tabs(&mut self) {
+        let pairs: Vec<(TabId, f32)> = self.ducked_tabs.drain().collect();
+        for (tid, orig_vol) in pairs {
+            if let Some(t) = self.state.tabs.iter_mut().find(|t| t.id == tid) {
+                t.volume = orig_vol;
+                self.engine.set_tab_audio(tid, orig_vol, t.is_muted);
+            }
+        }
+    }
+
+    pub(crate) fn add_tab_route(
+        &mut self,
+        pattern: &str,
+        target: power_features::RouteTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let p = pattern.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            return;
+        }
+        self.tab_routes.retain(|r| r.pattern != p);
+        self.tab_routes.push(power_features::TabRouteRule { pattern: p.clone(), target });
+        power_features::save_tab_routes(&resolve_profile_dir(), &self.tab_routes);
+        self.push_toast(ToastSeverity::Info, "Regla añadida", p, None, Some(Duration::from_secs(3)), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_tab_route(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.tab_routes.len() {
+            self.tab_routes.remove(idx);
+            power_features::save_tab_routes(&resolve_profile_dir(), &self.tab_routes);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_ultra_lite_domain(&mut self, domain: &str, cx: &mut Context<Self>) {
+        let key = domain.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let added = if self.ultra_lite_domains.contains(&key) {
+            self.ultra_lite_domains.remove(&key);
+            false
+        } else {
+            self.ultra_lite_domains.insert(key.clone());
+            true
+        };
+        if let Ok(raw) = serde_json::to_string_pretty(&self.ultra_lite_domains) {
+            let _ = std::fs::write(resolve_profile_dir().join("ultra_lite_domains.json"), raw);
+        }
+        if added {
+            if let Some(tid) = self.state.active_tab {
+                self.engine.execute_js(tid, power_features::ULTRA_LITE_JS);
+            }
+            self.push_toast(ToastSeverity::Info, "Ultra-Lite activado", format!("Animaciones pausadas en {key}."), None, Some(Duration::from_secs(3)), cx);
+        } else {
+            if let Some(tid) = self.state.active_tab {
+                self.engine.reload(tid);
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_audio_ducking(&mut self, trigger_tab: TabId, playing: bool) {
+        if !self.auto_audio_ducking {
+            return;
+        }
+        let playing_ids: Vec<(TabId, f32, bool)> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.is_playing_audio && !t.is_muted)
+            .map(|t| (t.id, t.volume, t.is_muted))
+            .collect();
+        if playing && playing_ids.len() >= 2 {
+            // Duck earlier playing tabs down to 20% while keeping trigger_tab loud!
+            for (tid, vol, muted) in playing_ids {
+                if tid != trigger_tab && !self.ducked_tabs.contains_key(&tid) && vol > 0.25 {
+                    self.ducked_tabs.insert(tid, vol);
+                    if let Some(t) = self.state.tabs.iter_mut().find(|t| t.id == tid) {
+                        t.volume = 0.20;
+                    }
+                    self.engine.set_tab_audio(tid, 0.20, muted);
+                }
+            }
+        } else if playing_ids.len() <= 1 && !self.ducked_tabs.is_empty() {
+            self.restore_all_ducked_tabs();
+        }
+    }
+
+    fn route_and_open_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(rule) = power_features::match_tab_route(&self.tab_routes, url).cloned() {
+            match rule.target {
+                power_features::RouteTarget::Glance => {
+                    let ws = self.state.active_workspace;
+                    let gid = self.state.create_tab(ws, None, "Glance…", url);
+                    self.side_panel_tabs.insert(gid);
+                    self.side_panel_tab = Some(gid);
+                    self.glance_active = true;
+                    self.settings_page = None;
+                    cx.notify();
+                    return;
+                }
+                power_features::RouteTarget::Incognito => {
+                    let ws = self.state.create_workspace("Incógnito", GroupColor::Iris, true);
+                    self.state.active_workspace = ws;
+                    let tid = self.state.create_tab(ws, None, "Incógnito…", url);
+                    self.engine.set_tab_incognito(tid, true);
+                    let _ = self.state.select_tab(tid);
+                    self.omnibox_text = url.to_string();
+                    cx.notify();
+                    return;
+                }
+                power_features::RouteTarget::Workspace(ws_name) => {
+                    let ws_id = self
+                        .state
+                        .workspaces
+                        .iter()
+                        .find(|w| w.name.eq_ignore_ascii_case(&ws_name))
+                        .map(|w| w.id)
+                        .unwrap_or_else(|| self.state.create_workspace(&ws_name, GroupColor::Cyan, false));
+                    self.state.active_workspace = ws_id;
+                    let tid = self.state.create_tab(ws_id, None, "Cargando…", url);
+                    let _ = self.state.select_tab(tid);
+                    self.omnibox_text = url.to_string();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let ws = self.state.active_workspace;
         let id = self.state.create_tab(ws, None, "Cargando…", url);
         if self.state.select_tab(id).is_ok() {
@@ -4688,8 +4907,12 @@ impl ZynknShell {
             self.omnibox_anchor = len;
             self.omnibox_cursor = len;
             self.touch_mru(id);
-            cx.notify();
         }
+    }
+
+    pub(crate) fn open_url_in_new_tab(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.route_and_open_url(url, cx);
+        cx.notify();
     }
 
     pub(crate) fn open_url_in_split(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -5339,6 +5562,7 @@ impl ZynknShell {
                     if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
                         tab.is_playing_audio = playing;
                     }
+                    self.apply_audio_ducking(tab_id, playing);
                 }
                 EngineEvent::MediaStateChanged {
                     tab_id,

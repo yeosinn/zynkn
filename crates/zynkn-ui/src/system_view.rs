@@ -124,6 +124,8 @@ pub(crate) fn render_system_dashboard(
                 ))
                 .child(stat_tile("Bloqueos escudo", format!("{blocked}"), 0xA78BFA)),
         )
+        // Exclusive ZynkN v0.6.0 Power Suite: RAM Budget, Auto Game Mode, Audio Ducking, X-Ray, Tab Router
+        .child(crate::power_features::render_power_controls(shell, accent, cx))
         // Eco Mode + Copy Diagnostic
         .child(
             panel_card()
