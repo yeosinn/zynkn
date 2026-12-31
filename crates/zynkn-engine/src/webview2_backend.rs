@@ -73,6 +73,7 @@ struct SharedState {
     tab_volumes: HashMap<TabId, f32>,
     tab_muted: HashMap<TabId, bool>,
     tab_themes: HashMap<TabId, PageThemeMode>,
+    tab_zooms: HashMap<TabId, f64>,
     favicon_cache_dir: PathBuf,
     fetched_favicon_domains: HashSet<String>,
     pending_visible: Option<TabId>,
@@ -88,6 +89,7 @@ struct SharedState {
     disabled_extensions: HashSet<String>,
     shield_enabled: Arc<AtomicBool>,
     https_only_enabled: Arc<AtomicBool>,
+    block_third_party_cookies: Arc<AtomicBool>,
     blocked_requests: Arc<AtomicU64>,
     app_icon_png: Option<Vec<u8>>,
 }
@@ -124,7 +126,8 @@ impl WebView2Engine {
             extensions_dir.display()
         );
 
-        let env = create_shared_environment(&user_data_dir)?;
+        let net_cfg = crate::NetworkPrivacyConfig::load(cache_dir);
+        let env = create_shared_environment(&user_data_dir, &net_cfg)?;
         let (event_tx, event_rx) = mpsc::channel();
         Ok(Self {
             shared: Arc::new(Mutex::new(SharedState {
@@ -136,6 +139,7 @@ impl WebView2Engine {
                 tab_volumes: HashMap::new(),
                 tab_muted: HashMap::new(),
                 tab_themes: HashMap::new(),
+                tab_zooms: HashMap::new(),
                 favicon_cache_dir,
                 fetched_favicon_domains: HashSet::new(),
                 pending_visible: None,
@@ -151,6 +155,9 @@ impl WebView2Engine {
                 disabled_extensions: HashSet::new(),
                 shield_enabled: Arc::new(AtomicBool::new(true)),
                 https_only_enabled: Arc::new(AtomicBool::new(false)),
+                block_third_party_cookies: Arc::new(AtomicBool::new(
+                    net_cfg.block_third_party_cookies,
+                )),
                 blocked_requests: Arc::new(AtomicU64::new(0)),
                 app_icon_png: None,
             })),
@@ -371,15 +378,94 @@ impl WebView2Engine {
 
     pub fn open_detached_tab(&self, _url: &str) {}
 
+    /// Creates an independent `WebView2Engine` for a fresh full ZynkN window sharing the exact
+    /// same `CoreWebView2Environment` (cookies, logins, cache, extensions, shield, downloads dir).
+    pub fn spawn_sibling_engine(&self) -> Option<Self> {
+        let s = self.shared.lock().ok()?;
+        let env = s.env.clone()?;
+        let (event_tx, event_rx) = mpsc::channel();
+        Some(Self {
+            shared: Arc::new(Mutex::new(SharedState {
+                env: Some(env),
+                tabs: HashMap::new(),
+                creating_tabs: HashSet::new(),
+                closing_tabs: HashSet::new(),
+                detached_tabs: HashSet::new(),
+                tab_volumes: HashMap::new(),
+                tab_muted: HashMap::new(),
+                tab_themes: HashMap::new(),
+                tab_zooms: HashMap::new(),
+                favicon_cache_dir: s.favicon_cache_dir.clone(),
+                fetched_favicon_domains: HashSet::new(),
+                pending_visible: None,
+                pending_split: None,
+                pending_overlay: None,
+                pending_bounds: SurfaceBounds::new(0, 112, 1280, 720),
+                shutting_down: false,
+                canceled_downloads: s.canceled_downloads.clone(),
+                dl_last_emit: Arc::new(Mutex::new(HashMap::new())),
+                downloads_dir: s.downloads_dir.clone(),
+                extensions_dir: s.extensions_dir.clone(),
+                extensions: s.extensions.clone(),
+                disabled_extensions: s.disabled_extensions.clone(),
+                shield_enabled: s.shield_enabled.clone(),
+                https_only_enabled: s.https_only_enabled.clone(),
+                block_third_party_cookies: s.block_third_party_cookies.clone(),
+                blocked_requests: s.blocked_requests.clone(),
+                app_icon_png: s.app_icon_png.clone(),
+            })),
+            event_tx,
+            event_rx,
+            active_tab: None,
+            last_bounds: SurfaceBounds::new(0, 112, 1280, 720),
+            last_secondary_tab: None,
+            last_secondary_bounds: None,
+            last_overlay_tab: None,
+            last_overlay_bounds: None,
+            shut_down: false,
+        })
+    }
+
     pub fn hide_active(&mut self) {
-        if let Some(id) = self.active_tab {
+        if let Some(id) = self.active_tab.take() {
             self.set_tab_visibility(id, false, self.last_bounds, false);
         }
-        if let Some(id) = self.last_secondary_tab {
+        if let Some(id) = self.last_secondary_tab.take() {
             self.set_tab_visibility(id, false, self.last_bounds, false);
         }
-        if let Some(id) = self.last_overlay_tab {
+        if let Some(id) = self.last_overlay_tab.take() {
             self.set_tab_visibility(id, false, self.last_bounds, true);
+        }
+        self.last_secondary_bounds = None;
+        self.last_overlay_bounds = None;
+        if let Ok(mut s) = self.shared.lock() {
+            s.pending_visible = None;
+            s.pending_split = None;
+            s.pending_overlay = None;
+        }
+    }
+
+    pub fn set_zoom_factor(&self, tab_id: TabId, factor: f64) {
+        let clamped = factor.clamp(0.25, 5.0);
+        if let Ok(mut s) = self.shared.lock() {
+            s.tab_zooms.insert(tab_id, clamped);
+        }
+        if let Some(ctrl) = self.controller_for(tab_id) {
+            unsafe {
+                let _ = ctrl.SetZoomFactor(clamped);
+            }
+        }
+    }
+
+    pub fn set_block_third_party_cookies(&self, enabled: bool) {
+        if let Ok(s) = self.shared.lock() {
+            s.block_third_party_cookies.store(enabled, Ordering::Relaxed);
+        }
+    }
+
+    pub fn execute_js(&self, tab_id: TabId, js: &str) {
+        if let Some(wv) = self.webview_for(tab_id) {
+            exec_js(&wv, js);
         }
     }
 
@@ -884,12 +970,30 @@ impl DetachedBrowser {
     }
 }
 
-fn create_shared_environment(user_data_dir: &Path) -> Result<ICoreWebView2Environment> {
+fn create_shared_environment(
+    user_data_dir: &Path,
+    net_cfg: &crate::NetworkPrivacyConfig,
+) -> Result<ICoreWebView2Environment> {
     let options = webview2_com::CoreWebView2EnvironmentOptions::default();
+    let mut args = vec![
+        "--lang=es".to_string(),
+        "--disable-background-networking".to_string(),
+        "--disable-component-update".to_string(),
+        "--enable-features=HighEfficiencyModeAvailable".to_string(),
+    ];
+    if net_cfg.block_third_party_cookies {
+        args.push("--enable-features=ThirdPartyStoragePartitioning,TrackingProtection3pcd".to_string());
+    }
+    if let Some(tpl) = net_cfg.doh_provider.template() {
+        args.push("--dns-over-https-mode=secure".to_string());
+        args.push(format!("--dns-over-https-templates={tpl}"));
+    }
+    let proxy = net_cfg.proxy_url.trim();
+    if !proxy.is_empty() {
+        args.push(format!("--proxy-server={proxy}"));
+    }
     unsafe {
-        options.set_additional_browser_arguments(
-            "--lang=es --disable-background-networking --disable-component-update --enable-features=HighEfficiencyModeAvailable".to_string(),
-        );
+        options.set_additional_browser_arguments(args.join(" "));
         options.set_language("es".to_string());
     }
     let opts_iface: ICoreWebView2EnvironmentOptions = options.into();
@@ -1254,6 +1358,13 @@ fn wire_webview_events(
                     tab_id,
                     json: json_str.to_string(),
                 });
+            } else if let Some(ext_msg) = text.strip_prefix("__ZYNKN_EXT__:") {
+                if let Some((ext_id, payload)) = ext_msg.split_once(':') {
+                    let _ = tx.send(EngineEvent::ExtensionAction {
+                        ext_id: ext_id.to_string(),
+                        json: payload.to_string(),
+                    });
+                }
             } else if let Some(json_str) = text.strip_prefix("__ZYNKN_TR_REQ__:") {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
                     let lang = val.get("lang").and_then(|v| v.as_str()).unwrap_or("es").to_string();
@@ -1328,7 +1439,14 @@ fn wire_webview_events(
                 0x44 if alt => Some("focus_omnibox"),
                 0x54 if ctrl && shift => Some("reopen_tab"),
                 0x54 if ctrl => Some("new_tab"),
+                0x4E if ctrl => Some("new_window"),
                 0x57 if ctrl => Some("close_tab"),
+                0xBB if ctrl => Some("zoom_in"),
+                0x6B if ctrl => Some("zoom_in"),
+                0xBD if ctrl => Some("zoom_out"),
+                0x6D if ctrl => Some("zoom_out"),
+                0x30 if ctrl => Some("zoom_reset"),
+                0x60 if ctrl => Some("zoom_reset"),
                 0x09 if ctrl && shift => Some("prev_tab"),
                 0x09 if ctrl => Some("next_tab"),
                 0x42 if ctrl && shift => Some("bookmarks_drawer"),
@@ -1577,15 +1695,16 @@ fn wire_webview_events(
         }
         let h = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            let (shield_on, blocked_counter, env_opt) = match sh.lock() {
+            let (shield_on, block_3pc, blocked_counter, env_opt) = match sh.lock() {
                 Ok(s) => (
                     s.shield_enabled.load(Ordering::Relaxed),
+                    s.block_third_party_cookies.load(Ordering::Relaxed),
                     s.blocked_requests.clone(),
                     s.env.clone(),
                 ),
                 Err(_) => return Ok(()),
             };
-            if !shield_on {
+            if !shield_on && !block_3pc {
                 return Ok(());
             }
             let Ok(req) = (unsafe { args.Request() }) else {
@@ -1597,7 +1716,7 @@ fn wire_webview_events(
             } else {
                 String::new()
             };
-            if is_tracker_url(&url) {
+            if shield_on && is_tracker_url(&url) {
                 if let Some(env) = env_opt {
                     if let Ok(resp) = unsafe {
                         env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("Content-Type: text/plain"))
@@ -1605,6 +1724,22 @@ fn wire_webview_events(
                         unsafe { let _ = args.SetResponse(&resp); }
                         let total = blocked_counter.fetch_add(1, Ordering::Relaxed) + 1;
                         let _ = tx.send(EngineEvent::BlockedTracker { total_blocked: total });
+                        return Ok(());
+                    }
+                }
+            }
+            if block_3pc && (url.starts_with("http://") || url.starts_with("https://")) {
+                if let Ok(headers) = unsafe { req.Headers() } {
+                    let mut ref_pw = PWSTR::null();
+                    if unsafe { headers.GetHeader(w!("Referer"), &mut ref_pw) }.is_ok() {
+                        let referer = take_pwstr(ref_pw);
+                        let req_dom = extract_domain_raw(&url);
+                        let ref_dom = extract_domain_raw(&referer);
+                        if !req_dom.is_empty() && !ref_dom.is_empty() && !same_site_domain(&req_dom, &ref_dom) {
+                            unsafe {
+                                let _ = headers.RemoveHeader(w!("Cookie"));
+                            }
+                        }
                     }
                 }
             }
@@ -1612,6 +1747,21 @@ fn wire_webview_events(
         }));
         unsafe { let _ = webview.add_WebResourceRequested(&h, &mut token); }
     }
+}
+
+fn same_site_domain(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let tail2 = |s: &str| -> String {
+        let parts: Vec<&str> = s.split('.').collect();
+        if parts.len() >= 2 {
+            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+        } else {
+            s.to_string()
+        }
+    };
+    tail2(a) == tail2(b)
 }
 
 fn emit_download_op(

@@ -58,6 +58,182 @@ impl Default for SleepPolicy {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DohProvider {
+    #[default]
+    Auto,
+    Cloudflare,
+    Quad9,
+    AdGuard,
+}
+
+impl DohProvider {
+    pub const ALL: &[Self] = &[Self::Auto, Self::Cloudflare, Self::Quad9, Self::AdGuard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automático (Sistema)",
+            Self::Cloudflare => "Cloudflare (1.1.1.1)",
+            Self::Quad9 => "Quad9 (Seguridad)",
+            Self::AdGuard => "AdGuard DNS (Anti-ads)",
+        }
+    }
+
+    pub fn template(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Cloudflare => Some("https://cloudflare-dns.com/dns-query"),
+            Self::Quad9 => Some("https://dns.quad9.net/dns-query"),
+            Self::AdGuard => Some("https://dns.adguard-dns.com/dns-query"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    MidnightCosmic,
+    ObsidianOled,
+    NordAurora,
+    CatppuccinMocha,
+    SolarizedDaylight,
+    CyberViolet,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThemePalette {
+    pub bg_root: u32,
+    pub bg_tab_strip: u32,
+    pub bg_address_bar: u32,
+    pub bg_bookmarks: u32,
+    pub bg_panel: u32,
+    pub bg_pill: u32,
+    pub bg_pill_hover: u32,
+    pub border_subtle: u32,
+    pub border_strong: u32,
+    pub text_primary: u32,
+    pub text_muted: u32,
+    pub text_dim: u32,
+    pub is_light: bool,
+}
+
+impl ThemePreset {
+    pub const ALL: &[Self] = &[
+        Self::MidnightCosmic,
+        Self::ObsidianOled,
+        Self::NordAurora,
+        Self::CatppuccinMocha,
+        Self::SolarizedDaylight,
+        Self::CyberViolet,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MidnightCosmic => "Midnight Cosmic",
+            Self::ObsidianOled => "Obsidian OLED",
+            Self::NordAurora => "Nord Aurora",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::SolarizedDaylight => "Daylight (Claro)",
+            Self::CyberViolet => "Cyber Violet",
+        }
+    }
+
+    pub fn palette(self) -> ThemePalette {
+        match self {
+            Self::MidnightCosmic => ThemePalette {
+                bg_root: 0x0E0F12,
+                bg_tab_strip: 0x111215,
+                bg_address_bar: 0x1B1C20,
+                bg_bookmarks: 0x17181C,
+                bg_panel: 0x16181D,
+                bg_pill: 0x23252B,
+                bg_pill_hover: 0x2E313A,
+                border_subtle: 0x262830,
+                border_strong: 0x353844,
+                text_primary: 0xF3F4F6,
+                text_muted: 0x9CA3AF,
+                text_dim: 0x6B7280,
+                is_light: false,
+            },
+            Self::ObsidianOled => ThemePalette {
+                bg_root: 0x000000,
+                bg_tab_strip: 0x040406,
+                bg_address_bar: 0x0B0C0F,
+                bg_bookmarks: 0x07080A,
+                bg_panel: 0x0A0B0E,
+                bg_pill: 0x17191F,
+                bg_pill_hover: 0x242730,
+                border_subtle: 0x1D2028,
+                border_strong: 0x2F3340,
+                text_primary: 0xF9FAFB,
+                text_muted: 0xA1A7B3,
+                text_dim: 0x686F7E,
+                is_light: false,
+            },
+            Self::NordAurora => ThemePalette {
+                bg_root: 0x242933,
+                bg_tab_strip: 0x2E3440,
+                bg_address_bar: 0x343B48,
+                bg_bookmarks: 0x2B313C,
+                bg_panel: 0x2E3440,
+                bg_pill: 0x3B4252,
+                bg_pill_hover: 0x434C5E,
+                border_subtle: 0x3E4656,
+                border_strong: 0x4C566A,
+                text_primary: 0xECEFF4,
+                text_muted: 0xBCC5D6,
+                text_dim: 0x8894A8,
+                is_light: false,
+            },
+            Self::CatppuccinMocha => ThemePalette {
+                bg_root: 0x11111B,
+                bg_tab_strip: 0x181825,
+                bg_address_bar: 0x1E1E2E,
+                bg_bookmarks: 0x1B1B29,
+                bg_panel: 0x1E1E2E,
+                bg_pill: 0x313244,
+                bg_pill_hover: 0x45475A,
+                border_subtle: 0x2E2F42,
+                border_strong: 0x45475A,
+                text_primary: 0xCDD6F4,
+                text_muted: 0xA6ADC8,
+                text_dim: 0x7F849C,
+                is_light: false,
+            },
+            Self::SolarizedDaylight => ThemePalette {
+                bg_root: 0xF3F4F6,
+                bg_tab_strip: 0xE5E7EB,
+                bg_address_bar: 0xFFFFFF,
+                bg_bookmarks: 0xEEF0F4,
+                bg_panel: 0xFFFFFF,
+                bg_pill: 0xE5E7EB,
+                bg_pill_hover: 0xD1D5DB,
+                border_subtle: 0xD1D5DB,
+                border_strong: 0x9CA3AF,
+                text_primary: 0x111827,
+                text_muted: 0x4B5563,
+                text_dim: 0x6B7280,
+                is_light: true,
+            },
+            Self::CyberViolet => ThemePalette {
+                bg_root: 0x0C0716,
+                bg_tab_strip: 0x120B21,
+                bg_address_bar: 0x1A102E,
+                bg_bookmarks: 0x150D26,
+                bg_panel: 0x160E28,
+                bg_pill: 0x261A42,
+                bg_pill_hover: 0x342459,
+                border_subtle: 0x2E1F4F,
+                border_strong: 0x4A327A,
+                text_primary: 0xF5F3FF,
+                text_muted: 0xC4B5FD,
+                text_dim: 0x8B7BB8,
+                is_light: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageThemeMode {
     #[default]
     Auto,
@@ -641,7 +817,16 @@ mod tests {
         assert_eq!(state.workspaces.len(), 1);
         assert_eq!(state.active_workspace, ws2);
         let none = state.delete_workspace(ws2).unwrap();
-        assert!(none.is_empty());
+        assert_eq!(none.is_empty(), true);
         assert_eq!(state.workspaces.len(), 1);
+    }
+
+    #[test]
+    fn theme_presets_and_doh_templates_valid() {
+        assert_eq!(ThemePreset::ALL.len(), 6);
+        assert!(ThemePreset::SolarizedDaylight.palette().is_light);
+        assert!(!ThemePreset::ObsidianOled.palette().is_light);
+        assert!(DohProvider::Auto.template().is_none());
+        assert!(DohProvider::Cloudflare.template().unwrap().starts_with("https://"));
     }
 }

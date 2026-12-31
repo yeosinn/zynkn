@@ -45,6 +45,8 @@ pub const DOCK_COLLAPSED_WIDTH: f32 = 14.0;
 pub const DOCK_COLLAPSED_HEIGHT: f32 = 92.0;
 pub const SIDE_PANEL_WIDTH: f32 = 420.0;
 pub const SIDE_PANEL_HEADER_H: f32 = 36.0;
+pub const EXT_POPUP_WIDTH: f32 = 328.0;
+pub const EXT_POPUP_HEIGHT: f32 = 430.0;
 pub const TOOLTIP_WIDTH: f32 = 280.0;
 pub const TOOLTIP_HEIGHT: f32 = 32.0;
 
@@ -2494,6 +2496,89 @@ impl Render for SettingsPopup {
                                     })),
                             ),
                     )
+                    // Compact Zoom row inside Z menu (#16)
+                    .child({
+                        let sh_zm = self.shell.clone();
+                        let sh_zr = self.shell.clone();
+                        let sh_zp = self.shell.clone();
+                        let zpct = self.shell.upgrade().map(|e| e.read(cx).current_zoom_pct()).unwrap_or(100);
+                        div()
+                            .w_full()
+                            .h(px(30.0))
+                            .px(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(BG_PANEL))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Zoom"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id("set-zoom-out")
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let _ = sh_zm.update(cx, |s, cx| s.adjust_zoom(-1, cx));
+                                            })
+                                            .w(px(24.0))
+                                            .h(px(22.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgb(BG_PILL))
+                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .cursor_pointer()
+                                            .child("−"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("set-zoom-reset")
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let _ = sh_zr.update(cx, |s, cx| s.reset_zoom(cx));
+                                            })
+                                            .min_w(px(42.0))
+                                            .h(px(22.0))
+                                            .px(px(4.0))
+                                            .rounded(px(5.0))
+                                            .hover(|s| s.bg(rgb(BG_PILL)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .cursor_pointer()
+                                            .child(format!("{zpct}%")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("set-zoom-in")
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let _ = sh_zp.update(cx, |s, cx| s.adjust_zoom(1, cx));
+                                            })
+                                            .w(px(24.0))
+                                            .h(px(22.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgb(BG_PILL))
+                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .cursor_pointer()
+                                            .child("+"),
+                                    ),
+                            )
+                    })
                     // Action buttons
                     .child(
                         div()
@@ -2676,6 +2761,225 @@ fn settings_toggle_row(
 }
 
 /// Floating Downloads popup showing active & recent downloads with open/cancel controls.
+/// Floating Extensions popup (Chrome/Comet style) showing installed Manifest v2 extensions
+/// with live toggles and a 1-click button to open any extension's HTML/CSS/JS popup!
+pub struct ExtensionsPopup {
+    shell: WeakEntity<ZynknShell>,
+    captured_hwnd: bool,
+}
+
+impl ExtensionsPopup {
+    pub fn new(shell: WeakEntity<ZynknShell>) -> Self {
+        Self {
+            shell,
+            captured_hwnd: false,
+        }
+    }
+}
+
+impl Render for ExtensionsPopup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        register_hwnd!(self, window, cx, register_ext_popup_hwnd);
+        let Some(shell_entity) = self.shell.upgrade() else {
+            return div().size_full().bg(rgba(0x00000000)).into_any_element();
+        };
+        let (exts, disabled, accent) = shell_entity.read_with(cx, |s, _| {
+            let (_, _, accent, _) = s.current_workspace();
+            (s.extensions.clone(), s.disabled_extensions.clone(), accent)
+        });
+        let sh_manage = self.shell.clone();
+        let sh_close = self.shell.clone();
+
+        div()
+            .size_full()
+            .bg(rgba(0x00000000))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(14.0))
+                    .bg(rgba(0x161820FC))
+                    .border_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .p(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(icons::icon(icons::PUZZLE, 15.0, accent))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child(format!("Extensiones ({})", exts.len())),
+                                    ),
+                            )
+                            .child(popup_close_btn("ext-pop-close", sh_close, |s| {
+                                s.extensions_popup_open = false;
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ext-pop-list")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .children(exts.into_iter().map(|ext| {
+                                let eid = ext.manifest.id.clone();
+                                let enabled = !disabled.contains(&eid);
+                                let has_popup = ext.manifest.popup.is_some();
+                                let popup_url = ext.manifest.popup.as_ref().map(|rel| {
+                                    let norm = ext.dir.join(rel).to_string_lossy().replace('\\', "/");
+                                    format!("file:///{norm}")
+                                });
+                                let sh_tog = self.shell.clone();
+                                let sh_open = self.shell.clone();
+                                let eid_tog = eid.clone();
+                                let name = ext.manifest.name.clone();
+                                let name_open = name.clone();
+                                div()
+                                    .w_full()
+                                    .p(px(8.0))
+                                    .rounded(px(9.0))
+                                    .bg(rgb(BG_PANEL))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(if enabled {
+                                                        TEXT_PRIMARY
+                                                    } else {
+                                                        TEXT_DIM
+                                                    }))
+                                                    .truncate()
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(TEXT_DIM))
+                                                    .truncate()
+                                                    .child(if ext.manifest.category.is_empty() {
+                                                        ext.manifest.version.clone()
+                                                    } else {
+                                                        ext.manifest.category.clone()
+                                                    }),
+                                            ),
+                                    )
+                                    .when(has_popup && enabled, |el| {
+                                        let pu = popup_url.unwrap_or_default();
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!("ext-open-{eid}")))
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    let _ = sh_open.update(cx, |s, cx| {
+                                                        s.extensions_popup_open = false;
+                                                        s.open_extension_popup_panel(
+                                                            &name_open,
+                                                            &pu,
+                                                            cx,
+                                                        );
+                                                    });
+                                                })
+                                                .h(px(22.0))
+                                                .px(px(8.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgba((accent << 8) | 0x2E))
+                                                .hover(|s| s.bg(rgba((accent << 8) | 0x4E)))
+                                                .flex()
+                                                .items_center()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .cursor_pointer()
+                                                .child("Abrir"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("ext-tog-{eid}")))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let _ = sh_tog.update(cx, |s, cx| {
+                                                    s.toggle_extension(&eid_tog, cx);
+                                                });
+                                            })
+                                            .w(px(30.0))
+                                            .h(px(16.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(if enabled {
+                                                rgb(accent)
+                                            } else {
+                                                rgb(BG_PILL)
+                                            })
+                                            .p(px(2.0))
+                                            .flex()
+                                            .items_center()
+                                            .when(enabled, |d| d.justify_end())
+                                            .cursor_pointer()
+                                            .child(
+                                                div()
+                                                    .w(px(12.0))
+                                                    .h(px(12.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(0xFFFFFF)),
+                                            ),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ext-pop-manage")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_manage.update(cx, |s, cx| {
+                                    s.extensions_popup_open = false;
+                                    s.open_settings_section(
+                                        crate::settings_view::SettingsSection::Extensions,
+                                        cx,
+                                    );
+                                });
+                            })
+                            .h(px(28.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(BG_PILL))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .cursor_pointer()
+                            .child("Gestionar extensiones y carpeta…"),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 pub struct DownloadsPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
@@ -3107,39 +3411,36 @@ impl Render for DockPopup {
                                     .into_any_element()
                             })
                     }))
-                    .when(can_pin, |el| {
-                        el.child(
-                            div()
-                                .id("dock-pin-cur")
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    let _ = sh_pin.update(cx, |s, cx| {
+                    .child(
+                        div()
+                            .id("dock-pin-cur")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_pin.update(cx, |s, cx| {
+                                    if can_pin {
                                         s.pin_active_tab_to_dock(cx);
-                                    });
-                                })
-                                .w(px(34.0))
-                                .h(px(26.0))
-                                .flex_shrink_0()
-                                .rounded(px(8.0))
-                                .hover(|s| s.bg(rgba(0xFFFFFF12)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .child(icons::icon(icons::PLUS, 13.0, TEXT_DIM)),
-                        )
-                    })
-                    .when(!can_pin, |el| {
-                        el.child(
-                            div()
-                                .w(px(34.0))
-                                .h(px(26.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icons::icon(icons::PLUS, 13.0, 0x3A3E4B)),
-                        )
-                    })
+                                    } else {
+                                        s.open_settings_section(
+                                            crate::settings_view::SettingsSection::Dock,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            })
+                            .w(px(34.0))
+                            .h(px(26.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .hover(|s| s.bg(rgba(0xFFFFFF18)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icons::icon(
+                                icons::PLUS,
+                                13.0,
+                                if can_pin { TEXT_PRIMARY } else { TEXT_MUTED },
+                            )),
+                    )
                     .child(div().w(px(22.0)).h(px(1.0)).my(px(2.0)).bg(rgb(BORDER_SUBTLE)))
                     .child(
                         div()
@@ -3242,6 +3543,8 @@ impl Render for SidePanelHeaderPopup {
         };
 
         let sh_rl = self.shell.clone();
+        let sh_narrow = self.shell.clone();
+        let sh_wide = self.shell.clone();
         let sh_pop = self.shell.clone();
         let sh_close = self.shell.clone();
         let url_open = url.clone();
@@ -3307,11 +3610,50 @@ impl Render for SidePanelHeaderPopup {
                     )
                     .child(
                         div()
+                            .id("sp-narrow")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_narrow.update(cx, |s, cx| {
+                                    s.adjust_side_panel_width(-60.0, cx);
+                                });
+                            })
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .cursor_pointer()
+                            .child("−"),
+                    )
+                    .child(
+                        div()
+                            .id("sp-wide")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_wide.update(cx, |s, cx| {
+                                    s.adjust_side_panel_width(60.0, cx);
+                                });
+                            })
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .cursor_pointer()
+                            .child("+"),
+                    )
+                    .child(
+                        div()
                             .id("sp-open-tab")
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 let _ = sh_pop.update(cx, |s, cx| {
-                                    s.side_panel_tab = None;
-                                    s.glance_active = false;
+                                    s.close_side_panel(cx);
                                     s.open_url_in_new_tab(&url_open, cx);
                                 });
                             })
@@ -3325,10 +3667,24 @@ impl Render for SidePanelHeaderPopup {
                             .cursor_pointer()
                             .child(icons::icon(icons::EXTERNAL_LINK, 12.0, TEXT_MUTED)),
                     )
-                    .child(popup_close_btn("sp-close", sh_close, |s| {
-                        s.side_panel_tab = None;
-                        s.glance_active = false;
-                    })),
+                    .child(
+                        div()
+                            .id("sp-close")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_close.update(cx, |s, cx| {
+                                    s.close_side_panel(cx);
+                                });
+                            })
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(rgba(0xFFFFFF24)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
+                    ),
             )
             .into_any_element()
     }
@@ -3957,6 +4313,34 @@ impl Render for ContextMenuPopup {
                 ));
             }
             body = body
+                .child(sep())
+                .child(make_trow(
+                    "tctx-group-dom".into(),
+                    icons::SPARKLES,
+                    "Agrupar por dominio".into(),
+                    accent,
+                    Box::new(move |s, _, cx| {
+                        s.group_tabs_by_domain(cx);
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-close-dup".into(),
+                    icons::COPY,
+                    "Cerrar duplicadas".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, win, cx| {
+                        s.close_duplicate_tabs(win, cx);
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-sleep-all".into(),
+                    icons::MOON,
+                    "Dormir todas las inactivas".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, _, cx| {
+                        s.sleep_all_inactive_tabs(cx);
+                    }),
+                ))
                 .child(sep())
                 .child(make_trow(
                     "tctx-close-others".into(),

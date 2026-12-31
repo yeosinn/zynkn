@@ -626,6 +626,7 @@
 
   function go(nextIdx) {
     step = Math.max(0, Math.min(panels.length - 1, nextIdx));
+    try { sessionStorage.setItem('zynkn_onb_step', String(step)); } catch (_) {}
     if (step !== 0 && !video.paused) {
       video.pause();
     }
@@ -653,18 +654,26 @@
   btnPrev.addEventListener('click', () => go(step - 1));
   btnNext.addEventListener('click', () => {
     if (step === panels.length - 1) {
+      try { sessionStorage.removeItem('zynkn_onb_step'); } catch (_) {}
       sendToHost({ type: 'finish' });
     } else {
       go(step + 1);
     }
   });
-  btnSkip.addEventListener('click', () => sendToHost({ type: 'finish' }));
+  btnSkip.addEventListener('click', () => {
+    try { sessionStorage.removeItem('zynkn_onb_step'); } catch (_) {}
+    sendToHost({ type: 'finish' });
+  });
   document.getElementById('btnOpenSync').addEventListener('click', () => sendToHost({ type: 'open_sync' }));
   document.getElementById('btnNoAccount').addEventListener('click', () => go(4));
   document.querySelectorAll('.qchip').forEach(btn => {
-    btn.addEventListener('click', () => sendToHost({ type: 'finish', url: btn.dataset.url }));
+    btn.addEventListener('click', () => {
+      try { sessionStorage.removeItem('zynkn_onb_step'); } catch (_) {}
+      sendToHost({ type: 'finish', url: btn.dataset.url });
+    });
   });
-  go(0);
+  const savedStep = Number(params.get('step') ?? sessionStorage.getItem('zynkn_onb_step') ?? 0);
+  go(Number.isFinite(savedStep) ? savedStep : 0);
 
   // Subtle starfield + shooting stars (no planets!)
   const canvas = document.getElementById('stars');

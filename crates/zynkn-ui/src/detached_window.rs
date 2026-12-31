@@ -19,7 +19,8 @@ use std::time::Duration;
 use zynkn_core::{PageThemeMode, TabId, normalize_omnibox_input};
 use zynkn_engine::{DetachedBrowser, DetachedLauncher};
 use zynkn_engine::{
-    EngineEvent, NativeParentHandle, SurfaceBounds, apply_window_icon_png, focus_host_window,
+    EngineEvent, NativeParentHandle, SurfaceBounds, apply_window_icon_png,
+    begin_native_window_drag, focus_host_window, toggle_native_maximize,
 };
 
 pub struct DetachedBrowserWindow {
@@ -302,13 +303,22 @@ impl Render for DetachedBrowserWindow {
                     .id("det-drag-bar")
                     .flex_1()
                     .h_full()
-                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                        if ev.click_count == 2 {
-                            window.zoom_window();
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &gpui::MouseDownEvent, window, _| {
+                            if let Some(hwnd) = this.parent_hwnd {
+                                if ev.click_count == 2 {
+                                    toggle_native_maximize(hwnd);
+                                } else {
+                                    begin_native_window_drag(hwnd);
+                                }
+                            } else if ev.click_count == 2 {
+                                window.zoom_window();
+                            } else {
+                                window.start_window_move();
+                            }
+                        }),
+                    ),
             )
             .child(
                 div()
@@ -333,9 +343,13 @@ impl Render for DetachedBrowserWindow {
                             },
                             false,
                         )
-                        .on_click(|_, window, _| {
-                            window.zoom_window();
-                        }),
+                        .on_click(cx.listener(|this, _, window, _| {
+                            if let Some(hwnd) = this.parent_hwnd {
+                                toggle_native_maximize(hwnd);
+                            } else {
+                                window.zoom_window();
+                            }
+                        })),
                     )
                     .child(
                         window_control_btn("det-close", icons::WIN_CLOSE, true).on_click(

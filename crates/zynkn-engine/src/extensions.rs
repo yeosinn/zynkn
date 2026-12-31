@@ -21,6 +21,10 @@ pub struct ExtensionManifest {
     pub css: Vec<String>,
     #[serde(default)]
     pub js: Vec<String>,
+    #[serde(default)]
+    pub popup: Option<String>,
+    #[serde(default)]
+    pub category: String,
 }
 
 fn default_matches() -> Vec<String> {
@@ -134,7 +138,354 @@ a[title="Shorts"] {
         );
     }
 
+    seed_extended_catalog(&dir);
     dir
+}
+
+/// Seeds the expanded v0.3.0 catalog of 10 native extensions (with HTML/CSS/JS popups!).
+pub fn seed_extended_catalog(dir: &Path) {
+    let write_if_missing = |sub: &str, file: &str, content: &str| {
+        let folder = dir.join(sub);
+        let p = folder.join(file);
+        if !p.exists() {
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(p, content);
+        }
+    };
+    let overwrite_manifest_for_popup = |sub: &str, content: &str| {
+        let folder = dir.join(sub);
+        let p = folder.join("manifest.json");
+        let needs = std::fs::read_to_string(&p)
+            .map(|r| !r.contains("\"popup\""))
+            .unwrap_or(true);
+        if needs {
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(p, content);
+        }
+    };
+
+    let popup_css = r#"*{box-sizing:border-box;margin:0;padding:0;font-family:"Segoe UI",system-ui,sans-serif}
+body{background:#121319;color:#f3f4f6;padding:12px;font-size:12.5px}
+h3{font-size:13.5px;margin-bottom:4px;font-weight:650}
+p{color:#9ca3af;font-size:11.5px;margin-bottom:10px;line-height:1.4}
+.btn{display:flex;align-items:center;justify-content:center;width:100%;height:32px;border-radius:8px;border:1px solid #2e313c;background:#23252c;color:#f3f4f6;font-size:12px;font-weight:600;cursor:pointer;margin-top:6px;transition:.15s}
+.btn:hover{background:#2e313c}
+.btn.pri{background:#8b7cff;color:#0b0c12;border:none}
+.btn.pri:hover{filter:brightness(1.08)}
+.row{display:flex;gap:6px;margin-top:6px}
+input[type=range]{width:100%;accent-color:#e06c8a;margin:6px 0}
+.val{font-weight:700;color:#e06c8a}"#;
+
+    let bridge_js = |id: &str| {
+        format!(
+            r#"function runActive(js){{const m='__ZYNKN_EXT__:{id}:'+JSON.stringify({{type:'exec',js}});if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage(m);}}"#
+        )
+    };
+
+    // 1. YouTube Zen (with interactive popup!)
+    overwrite_manifest_for_popup(
+        "youtube-zen",
+        r#"{
+  "id": "youtube-zen",
+  "name": "YouTube Zen",
+  "version": "2.0.0",
+  "author": "ZynkN",
+  "category": "Productividad",
+  "description": "Oculta Shorts, comentarios y recomendaciones con interruptores rápidos en su popup.",
+  "matches": ["*://*.youtube.com/*"],
+  "css": ["style.css"],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "youtube-zen",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+<h3>YouTube Zen</h3><p>Limpia distracciones en la pestaña activa de YouTube.</p>
+<button class="btn pri" onclick="runActive(`document.querySelectorAll('#comments,ytd-comments').forEach(e=>e.style.display=e.style.display==='none'?'':'none')`)">Alternar comentarios</button>
+<button class="btn" onclick="runActive(`document.querySelectorAll('#related').forEach(e=>e.style.display=e.style.display==='none'?'':'none')`)">Alternar barra lateral</button>
+<button class="btn" onclick="runActive(`document.querySelectorAll('ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),ytd-reel-shelf-renderer').forEach(e=>e.style.display='none')`)">Ocultar Shorts ahora</button>
+<script>{}</script></body></html>"#,
+            bridge_js("youtube-zen")
+        ),
+    );
+
+    // 2. Dark Scrollbar & Dimmer
+    overwrite_manifest_for_popup(
+        "dark-scrollbar",
+        r#"{
+  "id": "dark-scrollbar",
+  "name": "Scroll Fino & Brillo",
+  "version": "2.0.0",
+  "author": "ZynkN",
+  "category": "Visual",
+  "description": "Barras de scroll redondeadas y regulador de brillo por pestaña.",
+  "matches": ["<all_urls>"],
+  "css": ["style.css"],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "dark-scrollbar",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+<h3>Regulador de brillo</h3><p>Ajusta la luminosidad de la página actual: <span class="val" id="v">100%</span></p>
+<input type="range" min="45" max="115" value="100" id="r" />
+<button class="btn" onclick="setB(100)">Restablecer (100%)</button>
+<script>{}function setB(x){{document.getElementById('r').value=x;document.getElementById('v').textContent=x+'%';runActive(`document.documentElement.style.filter='${{x==100?'':'brightness('+(x/100)+')'}}'`);}}
+document.getElementById('r').addEventListener('input',e=>setB(e.target.value));</script></body></html>"#,
+            bridge_js("dark-scrollbar")
+        ),
+    );
+
+    // 3. Video Speed Controller
+    write_if_missing(
+        "video-speed",
+        "manifest.json",
+        r#"{
+  "id": "video-speed",
+  "name": "Velocidad de Vídeo",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Multimedia",
+  "description": "Controla la velocidad de cualquier vídeo HTML5 (0.5× a 4×) desde su popup.",
+  "matches": ["<all_urls>"],
+  "css": [],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "video-speed",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+<h3>Velocidad HTML5</h3><p>Velocidad actual: <span class="val" id="v">1.0×</span></p>
+<div class="row">
+  <button class="btn" onclick="sp(0.75)">0.75×</button>
+  <button class="btn pri" onclick="sp(1)">1×</button>
+  <button class="btn" onclick="sp(1.5)">1.5×</button>
+</div>
+<div class="row">
+  <button class="btn" onclick="sp(2)">2×</button>
+  <button class="btn" onclick="sp(2.5)">2.5×</button>
+  <button class="btn" onclick="sp(3.5)">3.5×</button>
+</div>
+<script>{}function sp(v){{document.getElementById('v').textContent=v+'×';runActive(`document.querySelectorAll('video').forEach(x=>x.playbackRate=${{v}})`);}}</script></body></html>"#,
+            bridge_js("video-speed")
+        ),
+    );
+
+    // 4. Audio Booster 200%
+    write_if_missing(
+        "audio-boost",
+        "manifest.json",
+        r#"{
+  "id": "audio-boost",
+  "name": "Audio Booster 200%",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Multimedia",
+  "description": "Amplifica el volumen de la pestaña activa hasta un 200 % con Web Audio API.",
+  "matches": ["<all_urls>"],
+  "css": [],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "audio-boost",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+<h3>Audio Booster</h3><p>Ganancia activa: <span class="val" id="v">100%</span></p>
+<input type="range" min="100" max="200" step="10" value="100" id="r" />
+<button class="btn" onclick="setG(100)">Normal (100%)</button>
+<script>{}function setG(p){{document.getElementById('r').value=p;document.getElementById('v').textContent=p+'%';const g=p/100;runActive(`(function(){{if(!window.__zynknGain){{const m=document.querySelector('video,audio');if(!m)return;const ctx=new (window.AudioContext||window.webkitAudioContext)();const src=ctx.createMediaElementSource(m);const gn=ctx.createGain();src.connect(gn);gn.connect(ctx.destination);window.__zynknGain=gn;}}window.__zynknGain.gain.value=${{g}};}})()`);}}
+document.getElementById('r').addEventListener('input',e=>setG(e.target.value));</script></body></html>"#,
+            bridge_js("audio-boost")
+        ),
+    );
+
+    // 5. Twitch Theater+
+    write_if_missing(
+        "twitch-theater",
+        "manifest.json",
+        r#"{
+  "id": "twitch-theater",
+  "name": "Twitch Theater+",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Multimedia",
+  "description": "Oculta paneles promocionales y alterna el chat en directos de Twitch.",
+  "matches": ["*://*.twitch.tv/*"],
+  "css": ["style.css"],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "twitch-theater",
+        "style.css",
+        r#"[data-a-target="top-nav-get-bits-button"],.community-highlight-stack__scroll-area{display:none !important}"#,
+    );
+    write_if_missing(
+        "twitch-theater",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+<h3>Twitch Theater+</h3><p>Controles limpios para el directo abierto.</p>
+<button class="btn pri" onclick="runActive(`const b=document.querySelector('[aria-label*=\"chat\" i],[data-a-target=\"right-column__toggle-collapse-btn\"]');if(b)b.click();`)">Mostrar / Ocultar chat</button>
+<button class="btn" onclick="runActive(`const t=document.querySelector('[data-a-target=\"player-theatre-mode-button\"]');if(t)t.click();`)">Alternar modo teatro</button>
+<script>{}</script></body></html>"#,
+            bridge_js("twitch-theater")
+        ),
+    );
+
+    // 6. Auto-Dark OLED
+    write_if_missing(
+        "oled-dark",
+        "manifest.json",
+        r#"{
+  "id": "oled-dark",
+  "name": "OLED Negro Puro",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Visual",
+  "description": "Aplica fondo #000 puro en GitHub, Reddit, X y Wikipedia para pantallas OLED.",
+  "matches": ["*://*.github.com/*","*://*.reddit.com/*","*://*.x.com/*","*://*.wikipedia.org/*"],
+  "css": ["style.css"],
+  "js": []
+}
+"#,
+    );
+    write_if_missing(
+        "oled-dark",
+        "style.css",
+        r#"html,body{background:#000000 !important}"#,
+    );
+
+    // 7. Cosmetic Ad Filter
+    write_if_missing(
+        "cosmetic-filter",
+        "manifest.json",
+        r#"{
+  "id": "cosmetic-filter",
+  "name": "Filtro Cosmético",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Privacidad",
+  "description": "Oculta huecos vacíos de anuncios y avisos de cookies flotantes comunes.",
+  "matches": ["<all_urls>"],
+  "css": ["style.css"],
+  "js": []
+}
+"#,
+    );
+    write_if_missing(
+        "cosmetic-filter",
+        "style.css",
+        r#".adsbygoogle,ins.adsbygoogle,[id^="google_ads_"],[id^="div-gpt-ad"],.cookie-banner,#onetrust-banner-sdk,.cc-window{display:none !important}"#,
+    );
+
+    // 8. Pomodoro Cósmico
+    write_if_missing(
+        "pomodoro-timer",
+        "manifest.json",
+        r#"{
+  "id": "pomodoro-timer",
+  "name": "Pomodoro Cósmico",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Productividad",
+  "description": "Temporizador minimalista 25/5 directo en tu barra de extensiones.",
+  "matches": ["<all_urls>"],
+  "css": [],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "pomodoro-timer",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}.clock{{font-size:34px;font-weight:750;text-align:center;margin:10px 0;letter-spacing:-1px}}</style></head><body>
+<h3>Pomodoro Cósmico</h3><div class="clock" id="c">25:00</div>
+<div class="row"><button class="btn pri" onclick="toggle()" id="b">Iniciar</button><button class="btn" onclick="reset(25)">25m</button><button class="btn" onclick="reset(5)">5m</button></div>
+<script>let left=1500,t=null;function draw(){{const m=String(Math.floor(left/60)).padStart(2,'0'),s=String(left%60).padStart(2,'0');document.getElementById('c').textContent=m+':'+s;}}
+function reset(min){{clearInterval(t);t=null;left=min*60;document.getElementById('b').textContent='Iniciar';draw();}}
+function toggle(){{if(t){{clearInterval(t);t=null;document.getElementById('b').textContent='Seguir';return;}}document.getElementById('b').textContent='Pausar';t=setInterval(()=>{{if(left>0){{left--;draw();}}else{{clearInterval(t);t=null;document.getElementById('b').textContent='¡Hecho!';}}}},1000);}}</script></body></html>"#
+        ),
+    );
+
+    // 9. Modo Lectura (instant clean article reader toggle!)
+    write_if_missing(
+        "reader-mode",
+        "manifest.json",
+        r#"{
+  "id": "reader-mode",
+  "name": "Modo Lectura",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Productividad",
+  "description": "Simplifica artículos largos para leer cómodo en modo oscuro o sepia.",
+  "matches": ["<all_urls>"],
+  "css": [],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "reader-mode",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+<h3>Modo Lectura</h3><p>Limpia barras y ajusta el ancho de texto del artículo.</p>
+<button class="btn pri" onclick="runActive(`document.querySelectorAll('nav,aside,footer,header').forEach(e=>e.style.display='none');document.body.style.maxWidth='720px';document.body.style.margin='0 auto';document.body.style.padding='32px';document.body.style.fontSize='18px';document.body.style.lineHeight='1.65';`)">Activar lectura limpia</button>
+<button class="btn" onclick="runActive(`location.reload()`)">Restaurar página</button>
+<script>{}</script></body></html>"#,
+            bridge_js("reader-mode")
+        ),
+    );
+
+    // 10. Notas Rápidas (Scratchpad offline!)
+    write_if_missing(
+        "quick-notes",
+        "manifest.json",
+        r#"{
+  "id": "quick-notes",
+  "name": "Notas Rápidas",
+  "version": "1.0.0",
+  "author": "ZynkN",
+  "category": "Productividad",
+  "description": "Bloc de notas persistente en tu barra de extensiones (guardado automático).",
+  "matches": ["<all_urls>"],
+  "css": [],
+  "js": [],
+  "popup": "popup.html"
+}
+"#,
+    );
+    write_if_missing(
+        "quick-notes",
+        "popup.html",
+        &format!(
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}textarea{{width:100%;height:165px;border-radius:10px;border:1px solid #2e313c;background:#0d0e14;color:#f3f4f6;padding:9px;font-size:12px;resize:none;outline:none}}</style></head><body>
+<h3>Notas rápidas</h3><textarea id="n" placeholder="Escribe algo… se guarda solo."></textarea>
+<script>const el=document.getElementById('n');el.value=localStorage.getItem('zynkn_notes')||'';el.addEventListener('input',()=>localStorage.setItem('zynkn_notes',el.value));</script></body></html>"#
+        ),
+    );
 }
 
 /// Reads all valid unpacked extensions from `extensions_dir`.

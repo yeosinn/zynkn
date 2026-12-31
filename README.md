@@ -40,6 +40,12 @@
 | :--- | :--- |
 | **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
 | **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
+| **Ventanas completas (`Ctrl+N` / Tear-off)** | Arrastra cualquier pestaña fuera o pulsa `Ctrl+N` para abrir una **ventana ZynkN completa** compartiendo cookies y logins |
+| **Extensiones Manifest v2 con UI** | **11 extensiones incluidas** con botón **Puzzle** junto a la estrella y popups HTML/CSS/JS interactivos (*YouTube Zen*, *Velocidad de Vídeo*, *Audio Booster 200%*, *Twitch Theater+*, *Modo Lectura*, *Pomodoro*, *Notas*, *Brillo*, *OLED*, *Filtro Cosmético* y *Modo Lectura Sutil*) |
+| **6 Paquetes de tema + Zoom + Dock** | *Midnight Cosmic*, *Obsidian OLED*, *Nord Aurora*, *Catppuccin Mocha*, *Daylight (Claro)* y *Cyber Violet*, lupa de zoom (`Ctrl++`/`-`/`0`), dock lateral con gestor propio y cierre real para ahorrar RAM |
+| **Privacidad y Red** | Escudo anti-rastreadores, **bloqueo de cookies de terceros**, **Forzar HTTPS**, **DNS sobre HTTPS (DoH)**, **Proxy SOCKS5/HTTP** y detector de **Cloudflare WARP** |
+| **Organizador de pestañas** | Agrupar por dominio automáticamente, cerrar duplicadas, dormir inactivas y soltar pestañas sobre carpetas vacías o colapsadas |
+| **Nueva `zynkn://inicio` v2** | Reloj en vivo, búsqueda con `@yt`/`@tw`/`@gh`/`@g`/`@p`, accesos directos editables, fondos *Estrellas / Aurora / Minimal* y métricas reales |
 | **Importador de navegadores** | Importa marcadores (con carpetas) e historial desde **Chrome, Comet, Edge, Brave, Opera y Firefox**, más `bookmarks.html` y CSV de contraseñas cifrado en `vault.dpapi` |
 | **Grupos cápsula & Auto-sleep** | Grupos colapsables con color por espacio, liberación real de pestañas inactivas e indicador de RAM |
 | **Pestañas adaptativas & Tear-off** | Arrastra pestañas para reordenar o sácalas fuera de la barra para abrir una ventana ZynkN independiente |
@@ -106,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend 
 
 ## Extensiones (Manifest v1)
 
-Crea una carpeta dentro de `.zynkn-profile/extensions/` con un `manifest.json` y pulsa **Recargar** en **Ajustes → Extensiones**:
+- `11` extensiones en `.zynkn-profile/extensions/` con soporte Manifest v2 (`"popup": "popup.html"` + puente seguro hacia la pestaña activa):
 
 ```json
 {

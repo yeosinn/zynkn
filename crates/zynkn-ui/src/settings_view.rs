@@ -18,6 +18,7 @@ pub(crate) enum SettingsSection {
     Passwords,
     Extensions,
     Downloads,
+    Dock,
     Import,
     Sync,
     Updates,
@@ -28,6 +29,7 @@ impl SettingsSection {
         Self::Sync,
         Self::General,
         Self::Appearance,
+        Self::Dock,
         Self::Privacy,
         Self::Passwords,
         Self::Import,
@@ -40,7 +42,8 @@ impl SettingsSection {
         match self {
             Self::General => "General",
             Self::Appearance => "Apariencia",
-            Self::Privacy => "Privacidad y Seguridad",
+            Self::Dock => "Panel lateral",
+            Self::Privacy => "Privacidad y Red",
             Self::Passwords => "Contraseñas",
             Self::Import => "Importar datos",
             Self::Extensions => "Extensiones",
@@ -54,6 +57,7 @@ impl SettingsSection {
         match self {
             Self::General => icons::SETTINGS,
             Self::Appearance => icons::SPARKLES,
+            Self::Dock => icons::SPLIT_VIEW,
             Self::Privacy => icons::SHIELD,
             Self::Passwords => icons::KEY,
             Self::Import => icons::EXTERNAL_LINK,
@@ -219,6 +223,7 @@ pub(crate) fn render_settings_page(
     let body = match section {
         SettingsSection::General => render_general(shell, accent, cx).into_any_element(),
         SettingsSection::Appearance => render_appearance(shell, accent, cx).into_any_element(),
+        SettingsSection::Dock => render_dock_settings(shell, accent, cx).into_any_element(),
         SettingsSection::Privacy => render_privacy(shell, accent, cx).into_any_element(),
         SettingsSection::Passwords => render_passwords(shell, accent, cx).into_any_element(),
         SettingsSection::Import => render_import(shell, accent, cx).into_any_element(),
@@ -534,6 +539,69 @@ fn render_appearance(
         .flex_col()
         .gap(px(12.0))
         .child(
+            card()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Paquete de tema (UI de ZynkN)"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .children(zynkn_core::ThemePreset::ALL.iter().copied().map(|preset| {
+                            let pal = preset.palette();
+                            let active = shell.theme_preset == preset;
+                            div()
+                                .id(SharedString::from(format!("theme-{}", preset.label())))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.theme_preset = preset;
+                                    s.session_dirty = true;
+                                    cx.notify();
+                                }))
+                                .w(px(176.0))
+                                .p(px(10.0))
+                                .rounded(px(10.0))
+                                .bg(rgb(pal.bg_panel))
+                                .border_1()
+                                .border_color(if active {
+                                    rgb(accent)
+                                } else {
+                                    rgb(pal.border_strong)
+                                })
+                                .hover(|s| s.border_color(rgb(accent)))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .w(px(18.0))
+                                        .h(px(18.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgb(pal.bg_tab_strip))
+                                        .border_1()
+                                        .border_color(rgb(accent)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rgb(pal.text_primary))
+                                        .child(preset.label()),
+                                )
+                        })),
+                ),
+        )
+        .child(
             card().child(toggle_item(
                 "sa-compact-mode",
                 "Modo compacto (estilo Zen)",
@@ -711,6 +779,245 @@ fn render_privacy(
         )
         .child(
             card()
+                .gap(px(10.0))
+                .child(toggle_item(
+                    "sp-block-3pc",
+                    "Bloquear cookies de terceros",
+                    "Bloquea cookies cross-site al instante en peticiones de terceros y activa particionado al reiniciar.",
+                    shell.network_cfg.block_third_party_cookies,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        let next = !s.network_cfg.block_third_party_cookies;
+                        s.network_cfg.block_third_party_cookies = next;
+                        s.network_cfg.save(&crate::resolve_profile_dir());
+                        s.engine.set_block_third_party_cookies(next);
+                        cx.notify();
+                    },
+                ))
+                .child(
+                    div()
+                        .pt(px(8.0))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child("DNS sobre HTTPS (DoH · aplica al reiniciar)"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(zynkn_core::DohProvider::ALL.iter().copied().map(|prov| {
+                                    let active = shell.network_cfg.doh_provider == prov;
+                                    div()
+                                        .id(SharedString::from(format!("doh-{}", prov.label())))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.network_cfg.doh_provider = prov;
+                                            s.network_cfg.save(&crate::resolve_profile_dir());
+                                            cx.notify();
+                                        }))
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(if active {
+                                            rgba((accent << 8) | 0x30)
+                                        } else {
+                                            rgb(BG_PILL)
+                                        })
+                                        .border_1()
+                                        .border_color(if active {
+                                            rgb(accent)
+                                        } else {
+                                            rgb(BORDER_SUBTLE)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child(prov.label())
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .pt(px(8.0))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child("Proxy SOCKS5 / HTTP personalizado (opcional · aplica al reiniciar)"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child({
+                                    let pf = shell.proxy_focus.clone();
+                                    let pv = shell.proxy_input.clone();
+                                    div()
+                                        .id("sp-proxy-input")
+                                        .flex_1()
+                                        .track_focus(&pf)
+                                        .on_key_down(cx.listener(ZynknShell::handle_proxy_key))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |s, _, window, cx| {
+                                                if let Some(a) = s.state.active_tab {
+                                                    s.engine.set_browser_focus(a, false);
+                                                }
+                                                window.focus(&pf, cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .h(px(30.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgb(0x101218))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(if pv.is_empty() {
+                                            TEXT_DIM
+                                        } else {
+                                            TEXT_PRIMARY
+                                        }))
+                                        .child(if pv.is_empty() {
+                                            "socks5://127.0.0.1:1080  (vacío = directo)".to_string()
+                                        } else {
+                                            pv
+                                        })
+                                })
+                                .child(
+                                    div()
+                                        .id("sp-proxy-save")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.network_cfg.proxy_url =
+                                                s.proxy_input.trim().to_string();
+                                            s.network_cfg.save(&crate::resolve_profile_dir());
+                                            cx.notify();
+                                        }))
+                                        .h(px(30.0))
+                                        .px(px(12.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgba((accent << 8) | 0x33))
+                                        .hover(|s| s.bg(rgba((accent << 8) | 0x55)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child("Guardar"),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            card()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(icons::icon(icons::CLOUD, 16.0, 0xF97316))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child("Cloudflare WARP (cifrado gratuito sin usar tu VPS)"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded_full()
+                                .bg(rgb(BG_PILL))
+                                .text_xs()
+                                .text_color(rgb(match shell.warp_status {
+                                    zynkn_engine::WarpStatus::Connected => 0x34D399,
+                                    zynkn_engine::WarpStatus::InstalledDisconnected => 0xFBBF24,
+                                    zynkn_engine::WarpStatus::NotInstalled => TEXT_MUTED,
+                                }))
+                                .child(shell.warp_status.label()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("WARP cifra tu conexión frente a tu ISP y Wi-Fi públicos con WireGuard/MASQUE (muy rápido y gratuito). Ten en cuenta que no está pensado para cambiar de país ni saltar geobloqueos."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("sp-warp-refresh")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.refresh_warp_status(cx);
+                                }))
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(7.0))
+                                .bg(rgb(BG_PILL))
+                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child("Comprobar estado"),
+                        )
+                        .child(
+                            div()
+                                .id("sp-warp-get")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.settings_page = None;
+                                    s.open_url_in_new_tab("https://1.1.1.1/", cx);
+                                }))
+                                .h(px(28.0))
+                                .px(px(12.0))
+                                .rounded(px(7.0))
+                                .bg(rgba((accent << 8) | 0x2E))
+                                .hover(|s| s.bg(rgba((accent << 8) | 0x4E)))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child("Abrir 1.1.1.1 (oficial)"),
+                        ),
+                ),
+        )
+        .child(
+            card()
                 .child(
                     div()
                         .flex()
@@ -722,15 +1029,322 @@ fn render_privacy(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(TEXT_PRIMARY))
-                                .child("Llaves USB (FIDO2 / YubiKey / Passkeys) y Sandbox"),
+                                .child("Llaves USB (FIDO2 / YubiKey / Passkeys)"),
                         ),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED))
-                        .child("WebAuthn y los diálogos nativos de llaves USB / Windows Hello requieren migrar de Alloy a RuntimeStyle::CHROME para soporte completo. El sandbox de Chromium se activará en las builds de producción junto con el empaquetado del helper binario."),
+                        .child("En Windows, el motor WebView2 soporta de forma nativa Windows Hello, Passkeys y llaves físicas FIDO2/USB."),
                 ),
+        )
+}
+
+fn render_dock_settings(
+    shell: &ZynknShell,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+) -> impl IntoElement {
+    let df = shell.dock_form_focus.clone();
+    let dlabel = shell.dock_new_label.clone();
+    let durl = shell.dock_new_url.clone();
+    let cur_w = shell.side_panel_width.round() as u32;
+    let apps = shell.dock_apps.clone();
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            card()
+                .gap(px(10.0))
+                .child(toggle_item(
+                    "sd-dock-enabled",
+                    "Mostrar dock lateral flotante",
+                    "Acceso rápido auto-ocultable en el borde izquierdo de la ventana.",
+                    shell.dock_enabled,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        s.dock_enabled = !s.dock_enabled;
+                        s.session_dirty = true;
+                        cx.notify();
+                    },
+                ))
+                .child(toggle_item(
+                    "sd-sleep-close",
+                    "Cerrar panel lateral al ocultarlo (ahorrar RAM)",
+                    "Libera inmediatamente el proceso WebView2 al pulsar × en un panel lateral (ahorra ~100–300 MB).",
+                    shell.side_panel_sleep_on_close,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        s.side_panel_sleep_on_close = !s.side_panel_sleep_on_close;
+                        s.session_dirty = true;
+                        cx.notify();
+                    },
+                ))
+                .child(
+                    div()
+                        .pt(px(6.0))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("Ancho del panel lateral: {cur_w} px")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("sd-w-minus")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.adjust_side_panel_width(-60.0, cx);
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(BG_PILL))
+                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child("− 60"),
+                                )
+                                .child(
+                                    div()
+                                        .id("sd-w-reset")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.side_panel_width = 420.0;
+                                            s.session_dirty = true;
+                                            cx.notify();
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(BG_PILL))
+                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .cursor_pointer()
+                                        .child("420 px"),
+                                )
+                                .child(
+                                    div()
+                                        .id("sd-w-plus")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.adjust_side_panel_width(60.0, cx);
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(BG_PILL))
+                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child("+ 60"),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            card()
+                .id("dock-add-form")
+                .track_focus(&df)
+                .on_key_down(cx.listener(ZynknShell::handle_dock_form_key))
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Añadir sitio al dock lateral"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("df-label")
+                                .w(px(140.0))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener({
+                                        let f = df.clone();
+                                        move |s, _, window, cx| {
+                                            s.dock_active_field = 0;
+                                            window.focus(&f, cx);
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .h(px(30.0))
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(0x101218))
+                                .border_1()
+                                .border_color(if shell.dock_active_field == 0 {
+                                    rgb(accent)
+                                } else {
+                                    rgb(BORDER_SUBTLE)
+                                })
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(if dlabel.is_empty() {
+                                    TEXT_DIM
+                                } else {
+                                    TEXT_PRIMARY
+                                }))
+                                .child(if dlabel.is_empty() {
+                                    "Nombre (Discord)".to_string()
+                                } else {
+                                    dlabel
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("df-url")
+                                .flex_1()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener({
+                                        let f = df.clone();
+                                        move |s, _, window, cx| {
+                                            s.dock_active_field = 1;
+                                            window.focus(&f, cx);
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .h(px(30.0))
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(0x101218))
+                                .border_1()
+                                .border_color(if shell.dock_active_field == 1 {
+                                    rgb(accent)
+                                } else {
+                                    rgb(BORDER_SUBTLE)
+                                })
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(if durl.is_empty() {
+                                    TEXT_DIM
+                                } else {
+                                    TEXT_PRIMARY
+                                }))
+                                .child(if durl.is_empty() {
+                                    "https://discord.com/app".to_string()
+                                } else {
+                                    durl
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("df-add-btn")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    let l = s.dock_new_label.clone();
+                                    let u = s.dock_new_url.clone();
+                                    s.add_dock_app_custom(&l, &u, cx);
+                                }))
+                                .h(px(30.0))
+                                .px(px(14.0))
+                                .rounded(px(8.0))
+                                .bg(rgba((accent << 8) | 0x38))
+                                .hover(|s| s.bg(rgba((accent << 8) | 0x55)))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child("Añadir"),
+                        ),
+                ),
+        )
+        .child(
+            card()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(format!("Apps fijadas ({})", apps.len())),
+                )
+                .children(apps.into_iter().enumerate().map(|(idx, app)| {
+                    div()
+                        .w_full()
+                        .p(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(0x101218))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(10.0))
+                                        .h(px(10.0))
+                                        .rounded_full()
+                                        .bg(rgb(app.color)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(app.label),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_DIM))
+                                        .child(app.url),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("sd-rm-{idx}")))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.remove_dock_app(idx, cx);
+                                }))
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .hover(|s| s.bg(rgba(0xF8717133)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .child(icons::icon(icons::TRASH, 13.0, 0xF87171)),
+                        )
+                })),
         )
 }
 

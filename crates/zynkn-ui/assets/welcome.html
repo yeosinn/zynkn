@@ -8,85 +8,91 @@
   :root {
     --accent: #e06c8a;
     --accent-2: #8b7cff;
-    --bg: #08090e;
-    --surface: rgba(20, 22, 32, 0.62);
+    --surface: rgba(18, 20, 30, 0.62);
     --border: rgba(255, 255, 255, 0.11);
-    --text: #f3f5fa;
+    --text: #f4f6fb;
     --muted: #9aa3b8;
     --dim: #667085;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
-    background: radial-gradient(circle at 75% 15%, rgba(224, 108, 138, 0.14), transparent 42%),
-                radial-gradient(circle at 20% 82%, rgba(139, 124, 255, 0.18), transparent 46%),
-                radial-gradient(circle at 50% 45%, #0e1120 0%, #07080d 72%);
+    background: #07080d;
     color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     user-select: none;
+    transition: background 0.35s ease;
   }
-  canvas#stars {
-    position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none;
+  body.bg-stars {
+    background:
+      radial-gradient(circle at 76% 16%, rgba(224, 108, 138, 0.15), transparent 42%),
+      radial-gradient(circle at 20% 82%, rgba(139, 124, 255, 0.19), transparent 46%),
+      radial-gradient(circle at 50% 45%, #0e1120 0%, #07080d 72%);
   }
+  body.bg-aurora {
+    background:
+      radial-gradient(ellipse at 20% 20%, rgba(34, 211, 238, 0.22), transparent 50%),
+      radial-gradient(ellipse at 82% 28%, rgba(139, 124, 255, 0.25), transparent 52%),
+      radial-gradient(ellipse at 50% 90%, rgba(52, 211, 153, 0.16), transparent 48%),
+      #060912;
+  }
+  body.bg-minimal {
+    background: radial-gradient(circle at 50% 35%, #16181f 0%, #0b0c10 75%);
+  }
+  canvas#stars { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .top-widgets {
+    position: fixed; top: 18px; left: 22px; right: 22px; z-index: 4;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .stats-pill {
+    display: inline-flex; align-items: center; gap: 12px;
+    padding: 7px 14px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    backdrop-filter: blur(18px);
+    font-size: 11.5px; color: var(--muted);
+  }
+  .stats-pill strong { color: var(--text); font-weight: 650; }
+  .bg-picker {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 4px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    backdrop-filter: blur(18px);
+  }
+  .bg-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11px; font-weight: 560; padding: 5px 10px; border-radius: 999px;
+    cursor: pointer; transition: all .15s ease;
+  }
+  .bg-btn.active { background: rgba(255,255,255,0.12); color: var(--text); }
   .shell {
     position: relative; z-index: 2;
     width: 100%; height: 100%;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     padding: 32px;
   }
-  .hero, .tour {
-    width: 100%; max-width: 780px;
-    display: flex; flex-direction: column; align-items: center; text-align: center;
-    transition: opacity 0.36s cubic-bezier(.22,1,.36,1), transform 0.36s cubic-bezier(.22,1,.36,1);
-  }
-  .hidden { opacity: 0; transform: translateY(18px) scale(0.98); pointer-events: none; position: absolute; }
-  .brand-mark {
-    width: 78px; height: 78px; border-radius: 22px;
-    background: linear-gradient(135deg, #171928 0%, #0a0c13 100%);
-    border: 1px solid rgba(255,255,255,0.16);
-    box-shadow: 0 20px 60px rgba(0,0,0,0.55), 0 0 42px rgba(224,108,138,0.22), 0 0 80px rgba(139,124,255,0.16);
-    display: grid; place-items: center; margin-bottom: 24px;
-    position: relative;
-  }
-  .brand-mark::after {
-    content: ""; position: absolute; inset: -1px; border-radius: 22px;
-    background: radial-gradient(circle at 80% 18%, rgba(255,244,214,0.28), transparent 46%);
-    pointer-events: none;
-  }
-  .eyebrow {
-    display: inline-flex; align-items: center; gap: 7px;
-    padding: 5px 12px; border-radius: 999px;
-    background: rgba(255,255,255,0.06);
-    border: 1px solid var(--border);
-    font-size: 12px; letter-spacing: 0.04em; color: var(--muted);
-    margin-bottom: 18px; backdrop-filter: blur(14px);
-  }
-  .eyebrow .spark { color: #fff4d6; }
-  h1 {
-    font-size: clamp(32px, 4.8vw, 52px);
-    font-weight: 680; letter-spacing: -0.03em; line-height: 1.06;
-    background: linear-gradient(180deg, #ffffff 0%, #d8dce8 100%);
+  .clock {
+    font-size: clamp(44px, 7vw, 76px);
+    font-weight: 700; letter-spacing: -0.04em; line-height: 1;
+    background: linear-gradient(180deg, #ffffff 0%, #cdd5e7 100%);
     -webkit-background-clip: text; color: transparent;
-    margin-bottom: 12px;
+    margin-bottom: 6px;
   }
-  .subtitle {
-    font-size: 15.5px; color: var(--muted); max-width: 520px; line-height: 1.55;
-    margin-bottom: 28px;
+  .date-lbl {
+    font-size: 13px; color: var(--muted); margin-bottom: 26px; text-transform: capitalize;
   }
   .search-wrap {
-    width: 100%; max-width: 560px;
+    width: 100%; max-width: 600px;
     display: flex; align-items: center; gap: 10px;
-    padding: 8px 10px 8px 16px; border-radius: 16px;
-    background: var(--surface);
-    border: 1px solid rgba(255,255,255,0.14);
-    box-shadow: 0 18px 50px rgba(0,0,0,0.42);
+    padding: 8px 10px 8px 16px; border-radius: 17px;
+    background: var(--surface); border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 18px 52px rgba(0,0,0,0.44);
     backdrop-filter: blur(22px);
-    margin-bottom: 22px;
+    margin-bottom: 10px;
     transition: border-color .18s ease, box-shadow .18s ease;
   }
   .search-wrap:focus-within {
     border-color: var(--accent);
-    box-shadow: 0 18px 52px rgba(0,0,0,0.5), 0 0 0 3px rgba(224,108,138,0.18);
+    box-shadow: 0 18px 52px rgba(0,0,0,0.52), 0 0 0 3px rgba(224,108,138,0.18);
   }
   .search-wrap input {
     flex: 1; background: transparent; border: none; outline: none;
@@ -94,67 +100,78 @@
   }
   .search-wrap input::placeholder { color: var(--dim); }
   .search-go {
-    height: 36px; padding: 0 16px; border-radius: 11px; border: none; cursor: pointer;
+    height: 36px; padding: 0 17px; border-radius: 11px; border: none; cursor: pointer;
     background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
-    color: #0b0c12; font-weight: 650; font-size: 13px;
+    color: #0b0c12; font-weight: 680; font-size: 13px;
     transition: transform .14s ease, filter .14s ease;
   }
   .search-go:hover { transform: translateY(-1px); filter: brightness(1.08); }
-  .shortcuts {
-    display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
-    max-width: 620px; margin-bottom: 30px;
+  .bang-hints {
+    font-size: 11px; color: var(--dim); margin-bottom: 24px;
+    display: flex; gap: 12px; flex-wrap: wrap; justify-content: center;
   }
-  .chip {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 8px 14px; border-radius: 12px;
-    background: rgba(255,255,255,0.045);
-    border: 1px solid rgba(255,255,255,0.09);
-    color: #dfe4f0; font-size: 12.5px; text-decoration: none;
-    backdrop-filter: blur(12px);
+  .bang-hints code {
+    color: var(--muted); background: rgba(255,255,255,0.06);
+    padding: 2px 6px; border-radius: 5px; font-family: inherit;
+  }
+  .shortcuts {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+    gap: 10px; width: 100%; max-width: 680px; margin-bottom: 22px;
+  }
+  .tile {
+    position: relative;
+    display: flex; flex-direction: column; align-items: center; gap: 7px;
+    padding: 13px 8px; border-radius: 15px;
+    background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.09);
+    color: #dfe4f0; font-size: 12px; text-decoration: none;
+    backdrop-filter: blur(14px); cursor: pointer;
     transition: background .16s ease, border-color .16s ease, transform .16s ease;
   }
-  .chip:hover {
-    background: rgba(255,255,255,0.10);
-    border-color: rgba(255,255,255,0.22);
+  .tile:hover {
+    background: rgba(255,255,255,0.10); border-color: rgba(255,255,255,0.22);
     transform: translateY(-2px);
   }
-  .chip .dot { width: 8px; height: 8px; border-radius: 99px; }
-  .actions { display: flex; gap: 12px; align-items: center; }
-  .btn-ghost, .btn-primary {
-    height: 38px; padding: 0 18px; border-radius: 11px; font-size: 13px; font-weight: 560;
-    cursor: pointer; transition: transform .15s ease, background .15s ease, border-color .15s ease;
+  .tile .dot {
+    width: 34px; height: 34px; border-radius: 11px;
+    display: grid; place-items: center; font-weight: 700; font-size: 14px; color: #fff;
   }
+  .tile .rm {
+    position: absolute; top: 5px; right: 6px; opacity: 0; border: none;
+    background: rgba(0,0,0,0.65); color: #fff; width: 18px; height: 18px;
+    border-radius: 99px; font-size: 11px; cursor: pointer; line-height: 1;
+    transition: opacity .15s ease;
+  }
+  .tile:hover .rm { opacity: 0.85; }
+  .tile .rm:hover { opacity: 1; background: #e06c75; }
+  .tile-label { max-width: 82px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions { display: flex; gap: 10px; align-items: center; }
   .btn-ghost {
+    height: 36px; padding: 0 16px; border-radius: 11px; font-size: 12.5px; font-weight: 560;
     background: rgba(255,255,255,0.055); border: 1px solid var(--border); color: var(--text);
+    cursor: pointer; transition: background .15s ease, border-color .15s ease;
   }
   .btn-ghost:hover { background: rgba(255,255,255,0.11); border-color: rgba(255,255,255,0.22); }
-  .btn-primary {
-    background: var(--text); border: none; color: #090a10;
+  .modal-bg {
+    position: fixed; inset: 0; z-index: 10; display: none; place-items: center;
+    background: rgba(0,0,0,0.6); backdrop-filter: blur(8px);
   }
-  .btn-primary:hover { transform: translateY(-1px); background: #ffffff; }
-  .cards {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;
-    width: 100%; margin: 26px 0 28px;
+  .modal-bg.open { display: grid; }
+  .modal {
+    width: 340px; padding: 20px; border-radius: 16px;
+    background: #14161f; border: 1px solid rgba(255,255,255,0.15);
+    display: flex; flex-direction: column; gap: 10px;
   }
-  @media (max-width: 720px) { .cards { grid-template-columns: 1fr; } }
-  .card {
-    text-align: left; padding: 18px; border-radius: 16px;
-    background: var(--surface); border: 1px solid var(--border);
-    backdrop-filter: blur(18px);
-    transition: transform .18s ease, border-color .18s ease;
+  .modal h3 { font-size: 14px; font-weight: 650; }
+  .modal input {
+    height: 36px; padding: 0 12px; border-radius: 10px;
+    background: #0b0d13; border: 1px solid var(--border); color: var(--text);
+    font-size: 13px; outline: none;
   }
-  .card:hover { transform: translateY(-3px); border-color: rgba(255,255,255,0.22); }
-  .card-ico {
-    width: 34px; height: 34px; border-radius: 10px;
-    display: grid; place-items: center; margin-bottom: 12px;
-    background: rgba(255,255,255,0.07); color: #fff4d6; font-size: 16px;
-  }
-  .card h3 { font-size: 14px; font-weight: 620; margin-bottom: 6px; color: #f4f6fb; }
-  .card p { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  .modal input:focus { border-color: var(--accent); }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   .footer-hint {
-    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
-    font-size: 11.5px; color: var(--dim); letter-spacing: 0.02em;
-    display: flex; gap: 16px; align-items: center;
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    font-size: 11.5px; color: var(--dim); display: flex; gap: 16px; align-items: center;
   }
   .kbd {
     padding: 2px 6px; border-radius: 5px;
@@ -163,267 +180,233 @@
   }
 </style>
 </head>
-<body>
+<body class="bg-stars">
 <canvas id="stars"></canvas>
+
+<div class="top-widgets">
+  <div class="stats-pill">
+    <span><strong id="statEngine">WebView2</strong></span>
+    <span><strong id="statBlocked">0</strong> rastreadores bloqueados</span>
+    <span><strong id="statSaved">0 MB</strong> RAM ahorrada</span>
+  </div>
+  <div class="bg-picker" role="group" aria-label="Fondo">
+    <button class="bg-btn" data-bg="stars">Estrellas</button>
+    <button class="bg-btn" data-bg="aurora">Aurora</button>
+    <button class="bg-btn" data-bg="minimal">Minimal</button>
+  </div>
+</div>
+
 <div class="shell">
-  <section class="hero" id="heroView">
-    <div class="brand-mark">
-      <svg width="46" height="46" viewBox="0 0 64 64" fill="none">
-        <defs>
-          <linearGradient id="zg" x1="12" y1="14" x2="52" y2="52" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#F0BED0"/>
-          </linearGradient>
-        </defs>
-        <path d="M14 18H49V25L27 42H49V49H14V42L36 25H14V18Z" fill="url(#zg)"/>
-        <path d="M51 6L52.8 11.2L58 13L52.8 14.8L51 20L49.2 14.8L44 13L49.2 11.2L51 6Z" fill="#FFF5DC"/>
-        <circle cx="12" cy="40" r="2.6" fill="#80E0FF"/>
-      </svg>
-    </div>
-    <h1>Navega entre estrellas.</h1>
-    <p class="subtitle">Un navegador rápido, ultra ligero y silencioso, diseñado para mantener tu flujo en orden con grupos inteligentes, pantalla dividida y control real de memoria.</p>
+  <div class="clock" id="clock">00:00</div>
+  <div class="date-lbl" id="dateLbl"></div>
 
-    <form class="search-wrap" id="searchForm">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8C94A8" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-      <input id="q" type="text" placeholder="Escribe una URL o busca en la web…" autocomplete="off" />
-      <button class="search-go" type="submit">Ir</button>
-    </form>
+  <form class="search-wrap" id="searchForm">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8C94A8" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+    <input id="q" type="text" placeholder="Escribe una URL o busca… (prueba @yt, @gh o @tw)" autocomplete="off" autofocus />
+    <button class="search-go" type="submit">Ir</button>
+  </form>
+  <div class="bang-hints">
+    <span><code>@yt</code> YouTube</span>
+    <span><code>@tw</code> Twitch</span>
+    <span><code>@gh</code> GitHub</span>
+    <span><code>@g</code> Google</span>
+    <span><code>@p</code> Perplexity</span>
+  </div>
 
-    <div class="shortcuts">
-      <a class="chip" href="https://www.youtube.com/"><span class="dot" style="background:#ff4e45"></span>YouTube</a>
-      <a class="chip" href="https://www.twitch.tv/"><span class="dot" style="background:#9146ff"></span>Twitch</a>
-      <a class="chip" href="https://github.com/"><span class="dot" style="background:#c9d1d9"></span>GitHub</a>
-      <a class="chip" href="https://www.rust-lang.org/"><span class="dot" style="background:#fbbf24"></span>Rust</a>
-      <a class="chip" href="https://www.gpui.rs/"><span class="dot" style="background:#8b7cff"></span>GPUI</a>
-      <a class="chip" href="https://chatgpt.com/"><span class="dot" style="background:#10a37f"></span>ChatGPT</a>
-      <a class="chip" href="https://developer.mozilla.org/"><span class="dot" style="background:#34d399"></span>MDN</a>
-    </div>
+  <div class="shortcuts" id="shortcutGrid"></div>
 
-    <div class="actions">
-      <button class="btn-ghost" id="btnTour" type="button">Explorar funciones ✦</button>
-      <button class="btn-primary" id="btnExplore" type="button">Empezar a navegar</button>
-    </div>
-  </section>
+  <div class="actions">
+    <button class="btn-ghost" id="btnAddTile" type="button">+ Añadir acceso</button>
+    <button class="btn-ghost" id="btnTour" type="button">Ver tutorial y tráiler ✦</button>
+  </div>
+</div>
 
-  <section class="tour hidden" id="tourView">
-    <div class="eyebrow"><span class="spark">✦</span><span>Tour rápido de ZynkN</span></div>
-    <h1 style="font-size: clamp(26px, 3.8vw, 40px);">Todo lo que hace especial a ZynkN</h1>
-    <div class="cards">
-      <div class="card">
-        <div class="card-ico">☾</div>
-        <h3>Grupos + Memoria Real</h3>
-        <p>Agrupa pestañas en cápsulas elegantes. Pasa el cursor para ver su vista previa y MB exactos, o abre el monitor de RAM arriba para dormir las más pesadas.</p>
-      </div>
-      <div class="card">
-        <div class="card-ico">◫</div>
-        <h3>Pantalla Dividida + Audio</h3>
-        <p>Divide la ventana en dos páginas al instante. El centro multimedia flotante solo muestra pestañas con audio real y deja ajustar volumen o pausar desde cualquier lado.</p>
-      </div>
-      <div class="card">
-        <div class="card-ico">✦</div>
-        <h3>Tema, Traductor y Espacios</h3>
-        <p>Cambia entre Espacios con tu propio acento, fuerza modo oscuro o claro en cualquier web y tradúcela con un clic. Todo sobre un núcleo nativo en Rust.</p>
-      </div>
+<div class="modal-bg" id="addModal">
+  <div class="modal">
+    <h3>Nuevo acceso rápido</h3>
+    <input id="mLabel" type="text" placeholder="Nombre (ej. Netflix)" />
+    <input id="mUrl" type="text" placeholder="https://www.netflix.com" />
+    <div class="modal-actions">
+      <button class="btn-ghost" id="mCancel" type="button">Cancelar</button>
+      <button class="search-go" id="mSave" type="button">Guardar</button>
     </div>
-    <div class="actions">
-      <button class="btn-ghost" id="btnBack" type="button">← Volver</button>
-      <button class="btn-primary" id="btnDone" type="button">Ir al inicio</button>
-    </div>
-  </section>
+  </div>
 </div>
 
 <div class="footer-hint">
   <span><span class="kbd">Ctrl+L</span> Buscar</span>
-  <span><span class="kbd">Ctrl+T</span> Nueva pestaña</span>
+  <span><span class="kbd">Ctrl+N</span> Nueva ventana</span>
+  <span><span class="kbd">Ctrl++/-</span> Zoom</span>
   <span><span class="kbd">F12</span> DevTools</span>
 </div>
 
 <script>
 (function() {
-  // Interactive multi-layer starfield + constellations + shooting stars (no planets!)
+  const params = new URLSearchParams(location.search);
+  const searchPrefix = params.get('search_prefix') || 'https://duckduckgo.com/?q=';
+  document.getElementById('statEngine').textContent = params.get('engine') || 'WebView2';
+  document.getElementById('statBlocked').textContent = params.get('blocked') || '0';
+  document.getElementById('statSaved').textContent = (params.get('saved_mb') || '0') + ' MB';
+
+  // Live clock
+  function updateClock() {
+    const now = new Date();
+    document.getElementById('clock').textContent =
+      now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    document.getElementById('dateLbl').textContent =
+      now.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+  }
+  updateClock();
+  setInterval(updateClock, 15000);
+
+  // Background picker
+  function applyBg(bg) {
+    document.body.className = 'bg-' + bg;
+    localStorage.setItem('zynkn_home_bg', bg);
+    document.querySelectorAll('.bg-btn').forEach(b => b.classList.toggle('active', b.dataset.bg === bg));
+    showStars = (bg !== 'minimal');
+  }
+  let showStars = true;
+  document.querySelectorAll('.bg-btn').forEach(b => b.addEventListener('click', () => applyBg(b.dataset.bg)));
+  applyBg(localStorage.getItem('zynkn_home_bg') || 'stars');
+
+  // Editable shortcuts
+  const DEFAULT_TILES = [
+    { label: 'YouTube', url: 'https://www.youtube.com/', color: '#e53935' },
+    { label: 'Twitch', url: 'https://www.twitch.tv/', color: '#9146ff' },
+    { label: 'GitHub', url: 'https://github.com/', color: '#334155' },
+    { label: 'Netflix', url: 'https://www.netflix.com/', color: '#b91c1c' },
+    { label: 'ChatGPT', url: 'https://chatgpt.com/', color: '#059669' },
+    { label: 'X', url: 'https://x.com/', color: '#1e293b' },
+    { label: 'Rust', url: 'https://www.rust-lang.org/', color: '#d97706' },
+  ];
+  function loadTiles() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('zynkn_home_tiles') || 'null');
+      return Array.isArray(raw) && raw.length ? raw : DEFAULT_TILES;
+    } catch { return DEFAULT_TILES; }
+  }
+  let tiles = loadTiles();
+  const grid = document.getElementById('shortcutGrid');
+  function renderTiles() {
+    grid.innerHTML = '';
+    tiles.forEach((t, idx) => {
+      const a = document.createElement('a');
+      a.className = 'tile';
+      a.href = t.url;
+      const dot = document.createElement('div');
+      dot.className = 'dot';
+      dot.style.background = t.color || '#8b7cff';
+      dot.textContent = (t.label || '?')[0].toUpperCase();
+      const lbl = document.createElement('span');
+      lbl.className = 'tile-label';
+      lbl.textContent = t.label;
+      const rm = document.createElement('button');
+      rm.className = 'rm';
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.addEventListener('click', e => {
+        e.preventDefault(); e.stopPropagation();
+        tiles.splice(idx, 1);
+        localStorage.setItem('zynkn_home_tiles', JSON.stringify(tiles));
+        renderTiles();
+      });
+      a.append(dot, lbl, rm);
+      grid.appendChild(a);
+    });
+  }
+  renderTiles();
+
+  const modal = document.getElementById('addModal');
+  document.getElementById('btnAddTile').addEventListener('click', () => {
+    modal.classList.add('open');
+    document.getElementById('mLabel').focus();
+  });
+  document.getElementById('mCancel').addEventListener('click', () => modal.classList.remove('open'));
+  document.getElementById('mSave').addEventListener('click', () => {
+    const label = document.getElementById('mLabel').value.trim();
+    let url = document.getElementById('mUrl').value.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    const palette = ['#e06c8a', '#8b7cff', '#22d3ee', '#10b981', '#f59e0b', '#3b82f6'];
+    tiles.push({ label: label || url.replace(/^https?:\/\/(www\.)?/,'').split('/')[0], url, color: palette[tiles.length % palette.length] });
+    localStorage.setItem('zynkn_home_tiles', JSON.stringify(tiles));
+    document.getElementById('mLabel').value = '';
+    document.getElementById('mUrl').value = '';
+    modal.classList.remove('open');
+    renderTiles();
+  });
+
+  // Search with @bangs
+  const BANGS = {
+    '@yt ': 'https://www.youtube.com/results?search_query=',
+    '@tw ': 'https://www.twitch.tv/search?term=',
+    '@gh ': 'https://github.com/search?q=',
+    '@g ': 'https://www.google.com/search?q=',
+    '@p ': 'https://www.perplexity.ai/search?q=',
+  };
+  document.getElementById('searchForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const raw = document.getElementById('q').value.trim();
+    if (!raw) return;
+    for (const [prefix, dest] of Object.entries(BANGS)) {
+      if (raw.toLowerCase().startsWith(prefix)) {
+        location.href = dest + encodeURIComponent(raw.slice(prefix.length).trim());
+        return;
+      }
+    }
+    if (/^https?:\/\//i.test(raw)) location.href = raw;
+    else if (!raw.includes(' ') && raw.includes('.')) location.href = 'https://' + raw;
+    else location.href = searchPrefix + encodeURIComponent(raw);
+  });
+
+  document.getElementById('btnTour').addEventListener('click', () => {
+    const msg = '__ZYNKN_ONB__:' + JSON.stringify({ type: 'open_onboarding' });
+    if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+  });
+
+  // Subtle starfield (zero planets!)
   const canvas = document.getElementById('stars');
   const ctx = canvas.getContext('2d');
   let W = 0, H = 0, dpr = 1;
-  let mouse = { x: -9999, y: -9999, tx: -9999, ty: -9999 };
   const stars = [];
-  const comets = [];
-
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = W * dpr; canvas.height = H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-
   function initStars() {
     stars.length = 0;
-    const count = Math.min(240, Math.floor((W * H) / 6000));
-    const tints = ['#ffffff', '#fff5dc', '#dbe8ff', '#ffd9e6', '#c9d7ff'];
+    const count = Math.min(180, Math.floor((W * H) / 8000));
+    const tints = ['#ffffff', '#fff5dc', '#dbe8ff', '#ffd9e6'];
     for (let i = 0; i < count; i++) {
-      const layer = Math.random() < 0.14 ? 2 : (Math.random() < 0.45 ? 1 : 0);
       stars.push({
-        x: Math.random() * W,
-        y: Math.random() * H,
-        r: layer === 2 ? Math.random() * 1.6 + 1.1 : (layer === 1 ? Math.random() * 1.0 + 0.55 : Math.random() * 0.7 + 0.25),
-        alpha: Math.random() * 0.65 + 0.22,
-        phase: Math.random() * Math.PI * 2,
-        speed: Math.random() * 0.9 + 0.35,
-        vx: (Math.random() - 0.5) * (0.04 + layer * 0.045),
-        vy: (Math.random() - 0.5) * (0.04 + layer * 0.045),
-        layer,
-        color: tints[i % tints.length],
-        sparkle: layer === 2 && Math.random() < 0.35
+        x: Math.random() * W, y: Math.random() * H,
+        r: Math.random() * 1.2 + 0.3, a: Math.random() * 0.58 + 0.2,
+        p: Math.random() * Math.PI * 2, s: Math.random() * 0.8 + 0.3,
+        vx: (Math.random() - 0.5) * 0.05, vy: (Math.random() - 0.5) * 0.05,
+        c: tints[i % tints.length]
       });
     }
   }
-
-  function spawnComet() {
-    const startX = Math.random() * W * 0.75 + W * 0.15;
-    const startY = -20;
-    const angle = (Math.PI * 0.62) + Math.random() * 0.28;
-    const speed = 7 + Math.random() * 5;
-    comets.push({
-      x: startX, y: startY,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      len: 90 + Math.random() * 80,
-      life: 1.0,
-      hue: Math.random() < 0.5 ? '255,244,218' : '228,150,185'
-    });
-  }
-
-  function drawFourPointStar(x, y, size, alpha) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.fillStyle = `rgba(255,245,220,${alpha})`;
-    ctx.beginPath();
-    ctx.moveTo(0, -size); ctx.lineTo(size * 0.26, -size * 0.26);
-    ctx.lineTo(size, 0); ctx.lineTo(size * 0.26, size * 0.26);
-    ctx.lineTo(0, size); ctx.lineTo(-size * 0.26, size * 0.26);
-    ctx.lineTo(-size, 0); ctx.lineTo(-size * 0.26, -size * 0.26);
-    ctx.closePath(); ctx.fill();
-    ctx.restore();
-  }
-
-  let last = performance.now();
-  let cometTimer = 2.2;
   function tick(now) {
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    mouse.x += (mouse.tx - mouse.x) * 0.08;
-    mouse.y += (mouse.ty - mouse.y) * 0.08;
-
     ctx.clearRect(0, 0, W, H);
-
-    // Draw constellation links around cursor
-    const near = [];
-    for (const s of stars) {
-      s.x += s.vx; s.y += s.vy;
-      if (s.x < -10) s.x = W + 10; if (s.x > W + 10) s.x = -10;
-      if (s.y < -10) s.y = H + 10; if (s.y > H + 10) s.y = -10;
-
-      const px = mouse.x > -999 ? (mouse.x - W / 2) * (0.008 * (s.layer + 1)) : 0;
-      const py = mouse.y > -999 ? (mouse.y - H / 2) * (0.008 * (s.layer + 1)) : 0;
-      const sx = s.x - px, sy = s.y - py;
-      const tw = 0.6 + 0.4 * Math.sin(now * 0.0018 * s.speed + s.phase);
-      const a = s.alpha * tw;
-
-      if (s.sparkle) {
-        drawFourPointStar(sx, sy, s.r * 3.1, a * 0.9);
-      } else {
-        ctx.globalAlpha = a;
-        ctx.fillStyle = s.color;
-        ctx.beginPath();
-        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
-        ctx.fill();
+    if (showStars) {
+      for (const s of stars) {
+        s.x += s.vx; s.y += s.vy;
+        if (s.x < -8) s.x = W + 8; if (s.x > W + 8) s.x = -8;
+        if (s.y < -8) s.y = H + 8; if (s.y > H + 8) s.y = -8;
+        ctx.globalAlpha = s.a * (0.6 + 0.4 * Math.sin(now * 0.0016 * s.s + s.p));
+        ctx.fillStyle = s.c;
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
       }
-      if (mouse.x > -999 && Math.hypot(sx - mouse.x, sy - mouse.y) < 165) {
-        near.push({ x: sx, y: sy });
-      }
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
-    for (let i = 0; i < near.length; i++) {
-      for (let j = i + 1; j < near.length; j++) {
-        const d = Math.hypot(near[i].x - near[j].x, near[i].y - near[j].y);
-        if (d < 105) {
-          ctx.strokeStyle = `rgba(180, 175, 255, ${(1 - d / 105) * 0.24})`;
-          ctx.lineWidth = 0.8;
-          ctx.beginPath();
-          ctx.moveTo(near[i].x, near[i].y);
-          ctx.lineTo(near[j].x, near[j].y);
-          ctx.stroke();
-        }
-      }
-    }
-
-    // Periodic shooting stars
-    cometTimer -= dt;
-    if (cometTimer <= 0) {
-      spawnComet();
-      cometTimer = 3.2 + Math.random() * 4.5;
-    }
-    for (let i = comets.length - 1; i >= 0; i--) {
-      const c = comets[i];
-      c.x += c.vx; c.y += c.vy; c.life -= dt * 0.65;
-      const tailX = c.x - (c.vx / Math.hypot(c.vx, c.vy)) * c.len;
-      const tailY = c.y - (c.vy / Math.hypot(c.vx, c.vy)) * c.len;
-      const grad = ctx.createLinearGradient(c.x, c.y, tailX, tailY);
-      grad.addColorStop(0, `rgba(${c.hue},${Math.max(0, c.life * 0.9)})`);
-      grad.addColorStop(1, `rgba(${c.hue},0)`);
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(c.x, c.y); ctx.lineTo(tailX, tailY);
-      ctx.stroke();
-      if (c.life <= 0 || c.y > H + 120 || c.x < -120) comets.splice(i, 1);
-    }
-
     requestAnimationFrame(tick);
   }
-
   window.addEventListener('resize', () => { resize(); initStars(); });
-  window.addEventListener('mousemove', e => { mouse.tx = e.clientX; mouse.ty = e.clientY; });
-  window.addEventListener('mouseleave', () => { mouse.tx = -9999; mouse.ty = -9999; });
-  resize(); initStars(); spawnComet(); requestAnimationFrame(tick);
-
-  // Search box navigation (respects selected SearchEngine passed via query param)
-  const searchParams = new URLSearchParams(location.search);
-  const searchPrefix = searchParams.get('search_prefix') || 'https://duckduckgo.com/?q=';
-  document.getElementById('searchForm').addEventListener('submit', e => {
-    e.preventDefault();
-    const raw = document.getElementById('q').value.trim();
-    if (!raw) return;
-    if (/^https?:\/\//i.test(raw)) location.href = raw;
-    else if (!raw.includes(' ') && raw.includes('.')) location.href = 'https://' + raw;
-    else location.href = searchPrefix + encodeURIComponent(raw);
-  });
-
-  // Onboarding tour transition / full trailer onboarding trigger
-  const hero = document.getElementById('heroView');
-  const tour = document.getElementById('tourView');
-  document.getElementById('btnTour').addEventListener('click', () => {
-    const msg = '__ZYNKN_ONB__:' + JSON.stringify({ type: 'open_onboarding' });
-    if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(msg);
-    } else {
-      hero.classList.add('hidden');
-      tour.classList.remove('hidden');
-    }
-  });
-  document.getElementById('btnBack').addEventListener('click', () => {
-    tour.classList.add('hidden');
-    hero.classList.remove('hidden');
-  });
-  document.getElementById('btnDone').addEventListener('click', () => {
-    localStorage.setItem('zynkn_onboarded', '1');
-    tour.classList.add('hidden');
-    hero.classList.remove('hidden');
-    document.getElementById('q').focus();
-  });
-  document.getElementById('btnExplore').addEventListener('click', () => {
-    localStorage.setItem('zynkn_onboarded', '1');
-    document.getElementById('q').focus();
-  });
+  resize(); initStars(); requestAnimationFrame(tick);
 })();
 </script>
 </body>

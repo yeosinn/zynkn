@@ -825,6 +825,32 @@ impl CefEngine {
         }
     }
 
+    pub fn spawn_sibling_engine(&self) -> Option<Self> {
+        None
+    }
+
+    pub fn set_zoom_factor(&self, tab_id: TabId, factor: f64) {
+        let Some(browser) = self.browser_for(tab_id) else {
+            return;
+        };
+        if let Some(host) = browser.host() {
+            // Chromium zoom level uses 1.2^level == factor
+            let level = factor.clamp(0.25, 5.0).ln() / 1.2f64.ln();
+            host.set_zoom_level(level);
+        }
+    }
+
+    pub fn set_block_third_party_cookies(&self, _enabled: bool) {}
+
+    pub fn execute_js(&self, tab_id: TabId, js: &str) {
+        let Some(browser) = self.browser_for(tab_id) else {
+            return;
+        };
+        if let Some(frame) = browser.main_frame() {
+            frame.execute_java_script(Some(&CefString::from(js)), None, 0);
+        }
+    }
+
     pub fn blocked_requests_count(&self) -> u64 {
         self.shared
             .lock()

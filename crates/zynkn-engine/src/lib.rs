@@ -174,6 +174,10 @@ pub enum EngineEvent {
         tab_id: TabId,
         json: String,
     },
+    ExtensionAction {
+        ext_id: String,
+        json: String,
+    },
     TabClosed {
         tab_id: TabId,
     },
@@ -455,6 +459,149 @@ pub fn active_engine_label() -> &'static str {
     #[cfg(not(all(feature = "webview2-backend", target_os = "windows")))]
     {
         "CEF 158"
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct NetworkPrivacyConfig {
+    #[serde(default)]
+    pub block_third_party_cookies: bool,
+    #[serde(default)]
+    pub doh_provider: zynkn_core::DohProvider,
+    #[serde(default)]
+    pub proxy_url: String,
+}
+
+impl NetworkPrivacyConfig {
+    pub fn config_path(profile_dir: &std::path::Path) -> std::path::PathBuf {
+        profile_dir.join("network_config.json")
+    }
+
+    pub fn load(profile_dir: &std::path::Path) -> Self {
+        let p = Self::config_path(profile_dir);
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, profile_dir: &std::path::Path) {
+        let _ = std::fs::create_dir_all(profile_dir);
+        if let Ok(raw) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(Self::config_path(profile_dir), raw);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarpStatus {
+    NotInstalled,
+    InstalledDisconnected,
+    Connected,
+}
+
+impl WarpStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "No instalado",
+            Self::InstalledDisconnected => "Instalado (desconectado)",
+            Self::Connected => "Activo y protegiendo",
+        }
+    }
+}
+
+/// Non-invasive check whether Cloudflare WARP is installed or connected on Windows.
+pub fn detect_cloudflare_warp() -> WarpStatus {
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = [
+            r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+            r"C:\Program Files (x86)\Cloudflare\Cloudflare WARP\warp-cli.exe",
+        ];
+        let Some(cli) = candidates.iter().find(|p| std::path::Path::new(p).exists()) else {
+            return WarpStatus::NotInstalled;
+        };
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new(cli)
+            .args(["status"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if txt.contains("connected") && !txt.contains("disconnected") {
+                return WarpStatus::Connected;
+            }
+        }
+        WarpStatus::InstalledDisconnected
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        WarpStatus::NotInstalled
+    }
+}
+
+/// Initiates a native OS window drag on Windows (works reliably with transparent custom titlebars
+/// and enables native Aero Snap to screen edges!).
+pub fn begin_native_window_drag(handle: NativeParentHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+        use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, SendMessageW, WM_NCLBUTTONDOWN};
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+    }
+}
+
+/// Reliable Win32 maximize/restore toggle (fixes GPUI `zoom_window()` staying stuck on Windows).
+pub fn toggle_native_maximize(handle: NativeParentHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindow,
+        };
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            if IsZoomed(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+    }
+}
+
+/// Returns true if the native OS window is currently maximized.
+pub fn is_native_window_maximized(handle: NativeParentHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe { IsZoomed(hwnd).as_bool() }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        false
     }
 }
 
