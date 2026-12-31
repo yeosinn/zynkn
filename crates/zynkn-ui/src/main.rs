@@ -55,9 +55,9 @@ use zynkn_engine::{
     ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, NetworkPrivacyConfig,
     SurfaceBounds, WarpStatus, apply_window_icon_png, begin_native_window_drag, client_to_screen,
     cursor_client_pos, cursor_screen_pos, detect_cloudflare_warp, execute_subprocess_if_needed,
-    focus_host_window, hide_window, is_app_foreground, is_cursor_outside_window,
-    is_left_mouse_down, is_native_window_maximized, is_window_minimized, place_popup_window,
-    toggle_native_maximize,
+    focus_host_window, force_window_repaint, hide_window, is_app_foreground,
+    is_cursor_outside_window, is_left_mouse_down, is_native_window_maximized, is_window_minimized,
+    place_popup_window, toggle_native_maximize,
 };
 use zynkn_storage::{InMemoryStore, StorageStore};
 
@@ -445,6 +445,8 @@ pub(crate) struct ZynknShell {
     pub(crate) is_secondary_window: bool,
     pending_new_window: Option<(Option<String>, i32, i32)>,
     ext_popup_active: bool,
+    pub(crate) resizing_side_panel: bool,
+    side_panel_spring: SpringState,
     pub(crate) downloads: Vec<DownloadInfo>,
     pub(crate) downloads_dir: String,
     pub(crate) extensions: Vec<LoadedExtension>,
@@ -860,6 +862,11 @@ impl ZynknShell {
             is_secondary_window,
             pending_new_window: None,
             ext_popup_active: false,
+            resizing_side_panel: false,
+            side_panel_spring: SpringState {
+                position: 0.0,
+                velocity: 0.0,
+            },
             downloads,
             downloads_dir,
             extensions,
@@ -986,6 +993,41 @@ impl ZynknShell {
                     if !fg && fg_changed {
                         shell.tooltip = None;
                         shell.hovered_tab = None;
+                        shell.resizing_side_panel = false;
+                    }
+
+                    // Smooth OS-level drag resizing for the floating side panel (works even over WebView2!).
+                    let mut panel_resized = false;
+                    if shell.resizing_side_panel {
+                        if let Some(parent) = shell.parent_handle {
+                            if is_left_mouse_down() {
+                                if let Some((cx_px, _)) = cursor_client_pos(parent) {
+                                    let scale = shell.last_scale.max(1.0);
+                                    let next_w = ((cx_px as f32 / scale) - 66.0).clamp(280.0, 820.0);
+                                    if (next_w - shell.side_panel_width).abs() > 2.0 {
+                                        shell.side_panel_width = next_w;
+                                        shell.session_dirty = true;
+                                        panel_resized = true;
+                                    }
+                                }
+                            } else {
+                                shell.resizing_side_panel = false;
+                                shell.session_dirty = true;
+                            }
+                        } else {
+                            shell.resizing_side_panel = false;
+                        }
+                    }
+
+                    // Detect maximize/restore changes asynchronously and force clean D3D11 repaint (#7).
+                    let mut max_changed = false;
+                    if let Some(parent) = shell.parent_handle {
+                        let cur_max = is_native_window_maximized(parent);
+                        if cur_max != shell.last_is_maximized {
+                            shell.last_is_maximized = cur_max;
+                            shell.engine.force_resize_active();
+                            max_changed = true;
+                        }
                     }
 
                     // Opt-in Zen Compact Mode hover reveal at top edge of window.
@@ -1205,6 +1247,8 @@ impl ZynknShell {
                     let dirty = fg_changed
                         || dock_changed
                         || compact_changed
+                        || panel_resized
+                        || max_changed
                         || ctx_dismissed
                         || drag_changed
                         || flash_active
@@ -1229,6 +1273,18 @@ impl ZynknShell {
                     break;
                 };
                 last_sleep_ms = next_sleep;
+                // Track maximize state to repaint outside the GPUI App borrow!
+                if let Ok(Some(parent)) = this.read_with(cx, |s, _| {
+                    if s.last_is_maximized {
+                        s.parent_handle
+                    } else {
+                        None
+                    }
+                }) {
+                    if dirty {
+                        force_window_repaint(parent);
+                    }
+                }
                 // Snapshot popup plans while briefly reading, then drop ALL GPUI borrows before
                 // calling Win32 `SetWindowPos`/`ShowWindow`. Same-thread `SWP_ASYNCWINDOWPOS` is
                 // ignored by Windows, so calling Win32 inside `cx.update` caused re-entrant
@@ -3883,11 +3939,19 @@ impl ZynknShell {
                     let mut hist: Option<(String, String)> = None;
                     if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
                         let url = tab.url.clone();
-                        tab.title = if title.trim().is_empty() {
-                            url.clone()
+                        let is_ext_popup = url.to_ascii_lowercase().ends_with("/popup.html");
+                        if is_ext_popup
+                            && (title.trim().is_empty()
+                                || title.eq_ignore_ascii_case("popup.html"))
+                        {
+                            // Preserve the extension's friendly display name instead of "popup.html"!
                         } else {
-                            title
-                        };
+                            tab.title = if title.trim().is_empty() {
+                                url.clone()
+                            } else {
+                                title
+                            };
+                        }
                         if !url.starts_with("file://") {
                             let _ = self.store.record_visit(tab_id, &url, &tab.title, now_secs);
                             hist = Some((url, tab.title.clone()));
@@ -4088,6 +4152,19 @@ impl ZynknShell {
                                     self.engine.execute_js(active, js);
                                 }
                             }
+                        }
+                    }
+                }
+                EngineEvent::ZoomChanged { tab_id, factor } => {
+                    if let Some(url) = self.state.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()) {
+                        let dom = extract_domain(&url).to_lowercase();
+                        if !dom.is_empty() {
+                            if (factor - 1.0).abs() < 0.01 {
+                                self.zoom_by_domain.remove(&dom);
+                            } else {
+                                self.zoom_by_domain.insert(dom, factor);
+                            }
+                            self.session_dirty = true;
                         }
                     }
                 }
@@ -4357,6 +4434,9 @@ impl ZynknShell {
             .filter(|&sid| sid != primary.id)
             .and_then(|sid| self.state.tabs.iter().find(|t| t.id == sid).cloned());
 
+        let is_ext_panel = self.ext_popup_active;
+        let _ = &self.side_panel_spring;
+        let _ = is_ext_panel;
         let overlay_opt = self
             .side_panel_tab
             .filter(|&oid| oid != primary.id && Some(oid) != self.split_tab)
@@ -4675,10 +4755,11 @@ impl ZynknShell {
         // Header strip sitting directly above the open Dock Side Web-Panel or centered Glance overlay
         let sph = if self.side_panel_tab.is_some() && !minimized && self.settings_page.is_none() {
             if self.glance_active {
+                let avail_h = (vp_h - chrome_h).max(1.0);
                 let gw = (vp_w * 0.76).clamp(420.0, 1080.0).min((vp_w - 40.0).max(260.0));
-                let gh = (vp_h * 0.80).clamp(300.0, 760.0).min((vp_h - 48.0).max(200.0));
+                let gh = (avail_h * 0.80).clamp(300.0, 760.0).min((avail_h - 48.0).max(200.0));
                 let gx = ((vp_w - gw) * 0.5).max(16.0);
-                let gy = chrome_h + ((vp_h - gh) * 0.5).max(12.0);
+                let gy = chrome_h + ((avail_h - gh) * 0.5).max(12.0);
                 make_plan(gx, gy, gw, SIDE_PANEL_HEADER_H)
             } else {
                 let target_w = if self.ext_popup_active {
@@ -5315,8 +5396,7 @@ impl ZynknShell {
 
         if key == "escape" {
             if self.glance_active {
-                self.side_panel_tab = None;
-                self.glance_active = false;
+                self.close_side_panel(cx);
             }
             self.close_all_popups_except(None);
             self.context_menu_opened_at = None;
@@ -5751,6 +5831,10 @@ impl Render for ZynknShell {
         if is_max != self.last_is_maximized {
             self.last_is_maximized = is_max;
             self.engine.force_resize_active();
+            if let Some(parent) = self.parent_handle {
+                force_window_repaint(parent);
+            }
+            window.request_animation_frame();
         }
         let ws_est_w = 64.0 + ws_name.chars().count() as f32 * 6.8;
         let tab_viewport_w =

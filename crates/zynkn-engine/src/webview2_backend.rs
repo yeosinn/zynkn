@@ -38,7 +38,8 @@ use webview2_com::{
     FaviconChangedEventHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Com::{
@@ -975,14 +976,20 @@ fn create_shared_environment(
     net_cfg: &crate::NetworkPrivacyConfig,
 ) -> Result<ICoreWebView2Environment> {
     let options = webview2_com::CoreWebView2EnvironmentOptions::default();
+    let mut features = vec!["HighEfficiencyModeAvailable"];
+    if net_cfg.block_third_party_cookies {
+        features.push("ThirdPartyStoragePartitioning");
+        features.push("TrackingProtection3pcd");
+    }
     let mut args = vec![
         "--lang=es".to_string(),
         "--disable-background-networking".to_string(),
         "--disable-component-update".to_string(),
-        "--enable-features=HighEfficiencyModeAvailable".to_string(),
+        format!("--enable-features={}", features.join(",")),
     ];
-    if net_cfg.block_third_party_cookies {
-        args.push("--enable-features=ThirdPartyStoragePartitioning,TrackingProtection3pcd".to_string());
+    if !net_cfg.hardware_acceleration {
+        args.push("--disable-gpu".to_string());
+        args.push("--disable-gpu-compositing".to_string());
     }
     if let Some(tpl) = net_cfg.doh_provider.template() {
         args.push("--dns-over-https-mode=secure".to_string());
@@ -1296,6 +1303,25 @@ fn wire_webview_events(
             Ok(())
         }));
         unsafe { let _ = controller.add_GotFocus(&h, &mut token); }
+    }
+
+    // ZoomFactorChanged -> sync Ctrl+Wheel zoom live back to ZynkN's omnibox zoom pill!
+    {
+        let tx = event_tx.clone();
+        let sh = shared.clone();
+        let h = ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
+            if let Some(c) = ctrl {
+                let mut z = 1.0f64;
+                if unsafe { c.ZoomFactor(&mut z) }.is_ok() {
+                    if let Ok(mut s) = sh.lock() {
+                        s.tab_zooms.insert(tab_id, z);
+                    }
+                    let _ = tx.send(EngineEvent::ZoomChanged { tab_id, factor: z });
+                }
+            }
+            Ok(())
+        }));
+        unsafe { let _ = controller.add_ZoomFactorChanged(&h, &mut token); }
     }
 
     // NewWindowRequested -> OpenUrlInNewTab (except OAuth popups!)

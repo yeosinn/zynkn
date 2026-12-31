@@ -366,6 +366,19 @@ fn render_general(
         .child(
             card()
                 .child(toggle_item(
+                    "sg-hw-accel",
+                    "Aceleración por hardware (GPU)",
+                    "Desactívala si notas parpadeos gráficos o pantallas blancas (aplica al reiniciar).",
+                    shell.network_cfg.hardware_acceleration,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        s.network_cfg.hardware_acceleration = !s.network_cfg.hardware_acceleration;
+                        s.network_cfg.save(&crate::resolve_profile_dir());
+                        cx.notify();
+                    },
+                ))
+                .child(toggle_item(
                     "sg-autosleep",
                     "Auto-sleep de pestañas inactivas",
                     "Cierra procesos de pestañas en segundo plano para liberar RAM real.",
@@ -752,8 +765,8 @@ fn render_privacy(
                 )
                 .child(toggle_item(
                     "sp-shield",
-                    "Bloquear anuncios y rastreadores conocidos",
-                    "Cancela peticiones a redes de tracking y publicidad antes de conectar.",
+                    "Escudo: anuncios, rastreadores, phishing y criptomineros",
+                    "Bloquea redes de ads, tracking, mineros y dominios phishing antes de conectar. Windows Defender protege archivos locales.",
                     shell.shield_enabled,
                     accent,
                     cx,

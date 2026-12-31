@@ -178,6 +178,10 @@ pub enum EngineEvent {
         ext_id: String,
         json: String,
     },
+    ZoomChanged {
+        tab_id: TabId,
+        factor: f64,
+    },
     TabClosed {
         tab_id: TabId,
     },
@@ -341,10 +345,12 @@ pub fn hide_window(handle: NativeParentHandle) {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SW_HIDE, ShowWindow};
         let hwnd = HWND(handle.0 as *mut _);
         unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -462,7 +468,11 @@ pub fn active_engine_label() -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+fn default_hw_accel() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NetworkPrivacyConfig {
     #[serde(default)]
     pub block_third_party_cookies: bool,
@@ -470,6 +480,19 @@ pub struct NetworkPrivacyConfig {
     pub doh_provider: zynkn_core::DohProvider,
     #[serde(default)]
     pub proxy_url: String,
+    #[serde(default = "default_hw_accel")]
+    pub hardware_acceleration: bool,
+}
+
+impl Default for NetworkPrivacyConfig {
+    fn default() -> Self {
+        Self {
+            block_third_party_cookies: false,
+            doh_provider: zynkn_core::DohProvider::Auto,
+            proxy_url: String::new(),
+            hardware_acceleration: true,
+        }
+    }
 }
 
 impl NetworkPrivacyConfig {
@@ -541,22 +564,22 @@ pub fn detect_cloudflare_warp() -> WarpStatus {
     }
 }
 
-/// Initiates a native OS window drag on Windows (works reliably with transparent custom titlebars
-/// and enables native Aero Snap to screen edges!).
+/// Initiates a native OS window drag on Windows asynchronously via `PostMessageW` so GPUI's
+/// `App` RefCell is released BEFORE Windows enters the modal move loop (preventing re-entrant panics!).
 pub fn begin_native_window_drag(handle: NativeParentHandle) {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
         use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-        use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, SendMessageW, WM_NCLBUTTONDOWN};
+        use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, PostMessageW, WM_NCLBUTTONDOWN};
         let hwnd = HWND(handle.0 as *mut _);
         unsafe {
             let _ = ReleaseCapture();
-            let _ = SendMessageW(
-                hwnd,
+            let _ = PostMessageW(
+                Some(hwnd),
                 WM_NCLBUTTONDOWN,
-                Some(WPARAM(HTCAPTION as usize)),
-                Some(LPARAM(0)),
+                WPARAM(HTCAPTION as usize),
+                LPARAM(0),
             );
         }
     }
@@ -566,21 +589,47 @@ pub fn begin_native_window_drag(handle: NativeParentHandle) {
     }
 }
 
-/// Reliable Win32 maximize/restore toggle (fixes GPUI `zoom_window()` staying stuck on Windows).
+/// Asynchronous Win32 maximize/restore toggle + forced repaint (fixes both GPUI stuck maximize
+/// AND half-white unrepainted frames right after maximizing!).
 pub fn toggle_native_maximize(handle: NativeParentHandle) {
     #[cfg(target_os = "windows")]
     {
-        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindow,
+            IsZoomed, PostMessageW, SC_MAXIMIZE, SC_RESTORE, WM_SYSCOMMAND,
         };
         let hwnd = HWND(handle.0 as *mut _);
         unsafe {
-            if IsZoomed(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+            let cmd = if IsZoomed(hwnd).as_bool() {
+                SC_RESTORE
             } else {
-                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-            }
+                SC_MAXIMIZE
+            };
+            let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+    }
+}
+
+/// Forces Windows to invalidate and redraw the client area cleanly after maximize/restore.
+pub fn force_window_repaint(handle: NativeParentHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{
+            RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+        };
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            let _ = RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
+            );
         }
     }
     #[cfg(not(target_os = "windows"))]

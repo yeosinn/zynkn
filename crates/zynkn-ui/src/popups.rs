@@ -3531,20 +3531,30 @@ impl Render for SidePanelHeaderPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let Some((tid, title, url, fav, accent, is_glance)) = shell_entity.read_with(cx, |s, _| {
+        let Some((tid, title, url, fav, accent, is_glance, is_ext)) = shell_entity.read_with(cx, |s, _| {
             let tid = s.side_panel_tab?;
             let tab = s.state.tabs.iter().find(|t| t.id == tid)?;
             let dom = extract_domain(&tab.url).to_lowercase();
             let fav = s.favicon_cache.get(&dom).cloned();
             let (_, _, accent, _) = s.current_workspace();
-            Some((tid, tab.title.clone(), tab.url.clone(), fav, accent, s.glance_active))
+            let ext_mode = s.ext_popup_active || tab.url.to_ascii_lowercase().ends_with("/popup.html");
+            let disp_title = if ext_mode && (tab.title.eq_ignore_ascii_case("popup.html") || tab.title.trim().is_empty()) {
+                tab.url
+                    .replace('\\', "/")
+                    .rsplit('/')
+                    .nth(1)
+                    .map(|slug| slug.replace('-', " "))
+                    .unwrap_or_else(|| "Extensión".to_string())
+            } else {
+                tab.title.clone()
+            };
+            Some((tid, disp_title, tab.url.clone(), fav, accent, s.glance_active, ext_mode))
         }) else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
 
         let sh_rl = self.shell.clone();
-        let sh_narrow = self.shell.clone();
-        let sh_wide = self.shell.clone();
+        let sh_resize = self.shell.clone();
         let sh_pop = self.shell.clone();
         let sh_close = self.shell.clone();
         let url_open = url.clone();
@@ -3579,7 +3589,11 @@ impl Render for SidePanelHeaderPopup {
                                 .child("Glance"),
                         )
                     })
-                    .child(favicon_element(fav, 14.0, accent))
+                    .child(if is_ext {
+                        icons::icon(icons::PUZZLE, 13.5, accent).into_any_element()
+                    } else {
+                        favicon_element(fav, 14.0, accent)
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -3608,46 +3622,28 @@ impl Render for SidePanelHeaderPopup {
                             .cursor_pointer()
                             .child(icons::icon(icons::REFRESH, 12.0, TEXT_MUTED)),
                     )
-                    .child(
-                        div()
-                            .id("sp-narrow")
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = sh_narrow.update(cx, |s, cx| {
-                                    s.adjust_side_panel_width(-60.0, cx);
-                                });
-                            })
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(6.0))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .cursor_pointer()
-                            .child("−"),
-                    )
-                    .child(
-                        div()
-                            .id("sp-wide")
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = sh_wide.update(cx, |s, cx| {
-                                    s.adjust_side_panel_width(60.0, cx);
-                                });
-                            })
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(6.0))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .cursor_pointer()
-                            .child("+"),
-                    )
+                    .when(!is_glance, |el| {
+                        el.child(
+                            div()
+                                .id("sp-drag-resize")
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = sh_resize.update(cx, |s, _| {
+                                        s.resizing_side_panel = true;
+                                    });
+                                })
+                                .h(px(22.0))
+                                .px(px(6.0))
+                                .rounded(px(6.0))
+                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .cursor_col_resize()
+                                .child("⋮"),
+                        )
+                    })
                     .child(
                         div()
                             .id("sp-open-tab")

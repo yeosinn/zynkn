@@ -203,7 +203,7 @@ input[type=range]{width:100%;accent-color:#e06c8a;margin:6px 0}
         "youtube-zen",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>YouTube Zen</title><style>{popup_css}</style></head><body>
 <h3>YouTube Zen</h3><p>Limpia distracciones en la pestaña activa de YouTube.</p>
 <button class="btn pri" onclick="runActive(`document.querySelectorAll('#comments,ytd-comments').forEach(e=>e.style.display=e.style.display==='none'?'':'none')`)">Alternar comentarios</button>
 <button class="btn" onclick="runActive(`document.querySelectorAll('#related').forEach(e=>e.style.display=e.style.display==='none'?'':'none')`)">Alternar barra lateral</button>
@@ -234,7 +234,8 @@ input[type=range]{width:100%;accent-color:#e06c8a;margin:6px 0}
         "dark-scrollbar",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Scroll Fino & Brillo</title><style>{popup_css}</style></head><body>
+<h3>Regulador de brillo</h3><body>
 <h3>Regulador de brillo</h3><p>Ajusta la luminosidad de la página actual: <span class="val" id="v">100%</span></p>
 <input type="range" min="45" max="115" value="100" id="r" />
 <button class="btn" onclick="setB(100)">Restablecer (100%)</button>
@@ -266,7 +267,8 @@ document.getElementById('r').addEventListener('input',e=>setB(e.target.value));<
         "video-speed",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Velocidad de Vídeo</title><style>{popup_css}</style></head><body>
+<h3>Velocidad HTML5</h3><body>
 <h3>Velocidad HTML5</h3><p>Velocidad actual: <span class="val" id="v">1.0×</span></p>
 <div class="row">
   <button class="btn" onclick="sp(0.75)">0.75×</button>
@@ -305,7 +307,8 @@ document.getElementById('r').addEventListener('input',e=>setB(e.target.value));<
         "audio-boost",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Audio Booster 200%</title><style>{popup_css}</style></head><body>
+<h3>Audio Booster</h3><body>
 <h3>Audio Booster</h3><p>Ganancia activa: <span class="val" id="v">100%</span></p>
 <input type="range" min="100" max="200" step="10" value="100" id="r" />
 <button class="btn" onclick="setG(100)">Normal (100%)</button>
@@ -342,7 +345,8 @@ document.getElementById('r').addEventListener('input',e=>setG(e.target.value));<
         "twitch-theater",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Twitch Theater+</title><style>{popup_css}</style></head><body>
+<h3>Twitch Theater+</h3><body>
 <h3>Twitch Theater+</h3><p>Controles limpios para el directo abierto.</p>
 <button class="btn pri" onclick="runActive(`const b=document.querySelector('[aria-label*=\"chat\" i],[data-a-target=\"right-column__toggle-collapse-btn\"]');if(b)b.click();`)">Mostrar / Ocultar chat</button>
 <button class="btn" onclick="runActive(`const t=document.querySelector('[data-a-target=\"player-theatre-mode-button\"]');if(t)t.click();`)">Alternar modo teatro</button>
@@ -419,7 +423,7 @@ document.getElementById('r').addEventListener('input',e=>setG(e.target.value));<
         "pomodoro-timer",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}.clock{{font-size:34px;font-weight:750;text-align:center;margin:10px 0;letter-spacing:-1px}}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Pomodoro Cósmico</title><style>{popup_css}.clock{{font-size:34px;font-weight:750;text-align:center;margin:10px 0;letter-spacing:-1px}}</style></head><body>
 <h3>Pomodoro Cósmico</h3><div class="clock" id="c">25:00</div>
 <div class="row"><button class="btn pri" onclick="toggle()" id="b">Iniciar</button><button class="btn" onclick="reset(25)">25m</button><button class="btn" onclick="reset(5)">5m</button></div>
 <script>let left=1500,t=null;function draw(){{const m=String(Math.floor(left/60)).padStart(2,'0'),s=String(left%60).padStart(2,'0');document.getElementById('c').textContent=m+':'+s;}}
@@ -450,7 +454,8 @@ function toggle(){{if(t){{clearInterval(t);t=null;document.getElementById('b').t
         "reader-mode",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Modo Lectura</title><style>{popup_css}</style></head><body>
+<h3>Modo Lectura</h3><body>
 <h3>Modo Lectura</h3><p>Limpia barras y ajusta el ancho de texto del artículo.</p>
 <button class="btn pri" onclick="runActive(`document.querySelectorAll('nav,aside,footer,header').forEach(e=>e.style.display='none');document.body.style.maxWidth='720px';document.body.style.margin='0 auto';document.body.style.padding='32px';document.body.style.fontSize='18px';document.body.style.lineHeight='1.65';`)">Activar lectura limpia</button>
 <button class="btn" onclick="runActive(`location.reload()`)">Restaurar página</button>
@@ -481,7 +486,7 @@ function toggle(){{if(t){{clearInterval(t);t=null;document.getElementById('b').t
         "quick-notes",
         "popup.html",
         &format!(
-            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><style>{popup_css}textarea{{width:100%;height:165px;border-radius:10px;border:1px solid #2e313c;background:#0d0e14;color:#f3f4f6;padding:9px;font-size:12px;resize:none;outline:none}}</style></head><body>
+            r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Notas Rápidas</title><style>{popup_css}textarea{{width:100%;height:165px;border-radius:10px;border:1px solid #2e313c;background:#0d0e14;color:#f3f4f6;padding:9px;font-size:12px;resize:none;outline:none}}</style></head><body>
 <h3>Notas rápidas</h3><textarea id="n" placeholder="Escribe algo… se guarda solo."></textarea>
 <script>const el=document.getElementById('n');el.value=localStorage.getItem('zynkn_notes')||'';el.addEventListener('input',()=>localStorage.setItem('zynkn_notes',el.value));</script></body></html>"#
         ),

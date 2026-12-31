@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use zynkn_core::PageThemeMode;
 
 pub const TRACKER_DOMAINS: &[&str] = &[
+    // Ads & ad exchanges
     "doubleclick.net",
     "googlesyndication.com",
     "google-analytics.com",
@@ -16,14 +17,48 @@ pub const TRACKER_DOMAINS: &[&str] = &[
     "outbrain.com",
     "taboola.com",
     "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "adsrvr.org",
+    "adform.net",
+    "advertising.com",
+    "amazon-adsystem.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "adsterra.com",
+    "exoclick.com",
+    "juicyads.com",
+    // Tracking & telemetry
     "scorecardresearch.com",
     "hotjar.com",
     "mixpanel.com",
+    "amplitude.com",
+    "segment.io",
     "analytics.tiktok.com",
     "ads.twitter.com",
     "pixel.advertising.com",
     "quantserve.com",
     "moatads.com",
+    "fullstory.com",
+    "clarity.ms",
+    "mouseflow.com",
+    "bugsnag.com",
+    "bat.bing.com",
+    "ads-twitter.com",
+    "tr.snapchat.com",
+    "sc-static.net",
+    // Cryptominers & known malicious/phishing beacons
+    "coinhive.com",
+    "coin-hive.com",
+    "jsecoin.com",
+    "cryptoloot.pro",
+    "minero.cc",
+    "webminepool.com",
+    "ppoi.org",
+    "authedmine.com",
+    "malware-check.disconnect.me",
 ];
 
 pub fn extract_domain_raw(url: &str) -> String {
@@ -49,9 +84,35 @@ pub fn sanitize_domain(domain: &str) -> String {
         .collect()
 }
 
+pub fn is_suspicious_phishing_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let host = extract_domain_raw(&lower);
+    if host.is_empty() || host.contains("localhost") || host == "127.0.0.1" {
+        return false;
+    }
+    // Punycode lookalike / classic credential phishing heuristics
+    if host.contains("xn--") && (host.contains("paypa") || host.contains("googl") || host.contains("steam") || host.contains("microsof") || host.contains("discor")) {
+        return true;
+    }
+    let bad_combos = [
+        ("paypal-", ".xyz"),
+        ("steamcommunlty", ""),
+        ("discorcl", ""),
+        ("rnicrosoft", ""),
+        ("login-verify-", ""),
+        ("secure-account-update", ""),
+    ];
+    bad_combos
+        .iter()
+        .any(|(a, b)| host.contains(a) && (b.is_empty() || host.ends_with(b)))
+}
+
 pub fn is_tracker_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     if lower.contains("connect.facebook.net/") && lower.contains("fbevents.js") {
+        return true;
+    }
+    if is_suspicious_phishing_url(&lower) {
         return true;
     }
     let host = extract_domain_raw(&lower);
