@@ -345,6 +345,63 @@ pub fn cursor_client_pos(parent: NativeParentHandle) -> Option<(i32, i32)> {
     }
 }
 
+/// Returns true if the physical left mouse button is currently held down anywhere on the OS.
+pub fn is_left_mouse_down() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Returns true when the OS cursor lies outside the screen rectangle of `hwnd`.
+pub fn is_cursor_outside_window(handle: NativeParentHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, POINT, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+        let mut pt = POINT::default();
+        let mut wr = RECT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok()
+                && GetWindowRect(HWND(handle.0 as *mut _), &mut wr).is_ok()
+            {
+                return pt.x < wr.left || pt.x > wr.right || pt.y < wr.top || pt.y > wr.bottom;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        false
+    }
+}
+
+/// Returns the OS cursor position in physical screen coordinates.
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() {
+                return Some((pt.x, pt.y));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Restores Win32 OS keyboard focus from a child CEF HWND back to the host GPUI window.
 pub fn focus_host_window(parent: NativeParentHandle) {
     #[cfg(target_os = "windows")]

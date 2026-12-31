@@ -496,15 +496,16 @@ h1 {
 
 /* Promo video */
 .promo-wrap {
-  margin-top: 8px;
+  max-width: 780px;
+  margin: 0 auto;
 }
 
 .promo-video {
   width: 100%;
   display: block;
-  border-radius: 18px;
+  border-radius: 16px;
   border: 1px solid var(--border-strong);
-  box-shadow: 0 24px 68px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.52);
   background: #090a0e;
 }
 

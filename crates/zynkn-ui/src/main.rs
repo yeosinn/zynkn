@@ -50,8 +50,9 @@ use zynkn_engine::extensions::LoadedExtension;
 use zynkn_engine::metrics::sample_process_tree_memory;
 use zynkn_engine::{
     ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, SurfaceBounds,
-    apply_window_icon_png, client_to_screen, cursor_client_pos, execute_subprocess_if_needed,
-    focus_host_window, hide_window, is_app_foreground, is_window_minimized, place_popup_window,
+    apply_window_icon_png, client_to_screen, cursor_client_pos, cursor_screen_pos,
+    execute_subprocess_if_needed, focus_host_window, hide_window, is_app_foreground,
+    is_cursor_outside_window, is_left_mouse_down, is_window_minimized, place_popup_window,
 };
 use zynkn_storage::{InMemoryStore, StorageStore};
 
@@ -361,6 +362,10 @@ pub(crate) struct ZynknShell {
     pub(crate) translation_state: HashMap<TabId, (String, usize, usize, Option<String>)>,
     pub(crate) auto_translate_domains: HashMap<String, String>,
     pub(crate) context_menu: Option<ContextMenuInfo>,
+    context_menu_opened_at: Option<Instant>,
+    closed_tabs_stack: Vec<(WorkspaceId, String, String)>,
+    bookmark_flash_until: Option<Instant>,
+    pending_detach_tab: Option<(TabId, i32, i32)>,
     pub(crate) downloads_popup_open: bool,
     pub(crate) downloads: Vec<DownloadInfo>,
     pub(crate) extensions: Vec<LoadedExtension>,
@@ -581,7 +586,7 @@ impl ZynknShell {
                 },
                 velocity: 0.0,
             },
-            bookmarks_config: SpringConfig::new(460.0, 38.0, 1.0),
+            bookmarks_config: SpringConfig::new(280.0, 24.0, 1.0),
             bookmarks_drawer_open: false,
             creating_folder: false,
             new_folder_name: String::new(),
@@ -594,6 +599,10 @@ impl ZynknShell {
             translation_state: HashMap::new(),
             auto_translate_domains,
             context_menu: None,
+            context_menu_opened_at: None,
+            closed_tabs_stack: Vec::new(),
+            bookmark_flash_until: None,
+            pending_detach_tab: None,
             downloads_popup_open: false,
             downloads,
             extensions,
@@ -705,10 +714,71 @@ impl ZynknShell {
                         }
                     }
 
+                    // Bulletproof context menu dismiss: clicking ANYWHERE outside the menu (even on Chromium!) closes it.
+                    let mut ctx_dismissed = false;
+                    if shell.context_menu.is_some()
+                        && shell
+                            .context_menu_opened_at
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(120))
+                        && is_left_mouse_down()
+                    {
+                        if let Some(ctx_hwnd) = shell.ctx_popup.hwnd {
+                            if is_cursor_outside_window(ctx_hwnd) {
+                                shell.context_menu = None;
+                                shell.context_menu_opened_at = None;
+                                ctx_dismissed = true;
+                            }
+                        }
+                    }
+
+                    // OS-level tab drag tracking: never gets stuck when cursor enters Chromium or leaves window!
+                    let mut drag_changed = false;
+                    if let Some((drag_id, start_x, start_y)) = shell.dragging_tab {
+                        if let Some(parent) = shell.parent_handle {
+                            let scale = 1.0_f32;
+                            if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
+                                let mx = cx_px as f32 / scale;
+                                let my = cy_px as f32 / scale;
+                                if is_left_mouse_down() {
+                                    if (mx - shell.drag_last_x).abs() > 1.0
+                                        || (my - shell.drag_last_y).abs() > 1.0
+                                    {
+                                        shell.drag_last_x = mx;
+                                        shell.drag_last_y = my;
+                                        if (mx - start_x).abs() > 6.0 || (my - start_y).abs() > 6.0 {
+                                            shell.drag_moved = true;
+                                        }
+                                        drag_changed = true;
+                                    }
+                                } else {
+                                    // Mouse released outside GPUI (e.g., over Chromium or on desktop!)
+                                    shell.dragging_tab = None;
+                                    let was_moved = shell.drag_moved;
+                                    shell.drag_moved = false;
+                                    drag_changed = true;
+                                    let outside_strip = my > TAB_STRIP_HEIGHT + 28.0
+                                        || my < -18.0
+                                        || is_cursor_outside_window(parent);
+                                    if was_moved && outside_strip {
+                                        let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
+                                        shell.pending_detach_tab = Some((drag_id, sx, sy));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     let tip_pending = shell.tooltip.is_some();
+                    let flash_active = shell
+                        .bookmark_flash_until
+                        .is_some_and(|t| t > Instant::now());
                     let dirty = fg_changed
                         || dock_changed
+                        || ctx_dismissed
+                        || drag_changed
+                        || flash_active
                         || tip_pending
+                        || shell.pending_detach_tab.is_some()
                         || shell.drain_engine_events()
                         || shell.pending_suggestion_action.is_some()
                         || shell.pending_switch_tab.is_some()
@@ -938,7 +1008,7 @@ impl ZynknShell {
         let Some((drag_id, start_x, start_y)) = self.dragging_tab else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button != Some(MouseButton::Left) && !is_left_mouse_down() {
             self.dragging_tab = None;
             self.drag_moved = false;
             cx.notify();
@@ -952,35 +1022,19 @@ impl ZynknShell {
             self.drag_moved = true;
         }
         let mut new_start_x = start_x;
-        if my <= TAB_STRIP_HEIGHT + 24.0 && (mx - start_x).abs() > 22.0 {
-            let mut closest: Option<(TabId, f32)> = None;
-            for (&tid, &tx) in &self.tab_bounds_x {
-                if tid == drag_id || self.side_panel_tabs.contains(&tid) {
-                    continue;
-                }
-                let center_x = tx + self.current_tab_w * 0.5;
-                let dist = (mx - center_x).abs();
-                if dist < (self.current_tab_w * 0.45).max(26.0)
-                    && closest.is_none_or(|(_, d)| dist < d)
-                {
-                    closest = Some((tid, dist));
-                }
-            }
-            if let Some((target_id, _)) = closest {
-                if let (Some(i), Some(j)) = (
-                    self.state.tabs.iter().position(|t| t.id == drag_id),
-                    self.state.tabs.iter().position(|t| t.id == target_id),
-                ) {
-                    if i != j
-                        && self.state.tabs[i].workspace_id == self.state.tabs[j].workspace_id
+        if my <= TAB_STRIP_HEIGHT + 24.0 && (mx - start_x).abs() > (self.current_tab_w * 0.55).max(32.0) {
+            if let Some(cur_idx) = self.state.tabs.iter().position(|t| t.id == drag_id) {
+                let ws = self.state.tabs[cur_idx].workspace_id;
+                let step = self.current_tab_w + 5.0;
+                let dir: isize = if mx > start_x { 1 } else { -1 };
+                let target_pos = (cur_idx as isize + dir).max(0) as usize;
+                if let Some(target_tab) = self.state.tabs.get(target_pos) {
+                    if target_tab.workspace_id == ws
+                        && target_tab.group_id == self.state.tabs[cur_idx].group_id
+                        && !self.side_panel_tabs.contains(&target_tab.id)
                     {
-                        self.state.tabs.swap(i, j);
-                        let step = self.current_tab_w + 5.0;
-                        new_start_x = if j > i {
-                            start_x + step
-                        } else {
-                            start_x - step
-                        };
+                        self.state.tabs.swap(cur_idx, target_pos);
+                        new_start_x = start_x + dir as f32 * step;
                     }
                 }
             }
@@ -1003,55 +1057,71 @@ impl ZynknShell {
         let was_moved = self.drag_moved;
         self.drag_moved = false;
         let my = f32::from(event.position.y);
-        if was_moved && (my - start_y) > 48.0 && my > TAB_STRIP_HEIGHT + 20.0 {
-            let tab_info = self
-                .state
-                .tabs
-                .iter()
-                .find(|t| t.id == drag_id)
-                .map(|t| (t.url.clone(), t.title.clone()));
-            if let Some((url, title)) = tab_info {
-                let (_, _, accent, _) = self.current_workspace();
-                let launcher = self.engine.detached_launcher();
-                let app_icon = self.app_icon_image.clone();
-                let new_tab_id = TabId(900_000 + drag_id.0 + (Instant::now().elapsed().subsec_nanos() as u64 % 9_999));
-                let pop_bounds = Bounds::centered(None, size(px(1140.0), px(740.0)), cx);
-                let opts = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("ZynkN".into()),
-                        appears_transparent: true,
-                        traffic_light_position: None,
-                    }),
-                    ..Default::default()
-                };
-                let _ = cx.open_window(opts, move |win, cx| {
-                    let view = cx.new(|cx| {
-                        DetachedBrowserWindow::new(
-                            launcher, new_tab_id, url, title, accent, app_icon, cx,
-                        )
-                    });
-                    let weak_det = view.downgrade();
-                    win.on_window_should_close(cx, move |_, cx| {
-                        if let Some(v) = weak_det.upgrade() {
-                            v.update(cx, |w, _| w.close_browser());
-                        }
-                        true
-                    });
-                    view
-                });
-                let visible_count = self
-                    .state
-                    .tabs
-                    .iter()
-                    .filter(|t| !self.side_panel_tabs.contains(&t.id))
-                    .count();
-                if visible_count > 1 {
-                    self.close_tab(drag_id, window, cx);
-                }
-            }
+        if was_moved && ((my - start_y) > 48.0 && my > TAB_STRIP_HEIGHT + 20.0 || my < -18.0) {
+            let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
+            self.detach_tab_to_window(drag_id, sx, sy, window, cx);
         }
         cx.notify();
+    }
+
+    fn detach_tab_to_window(
+        &mut self,
+        drag_id: TabId,
+        screen_x: i32,
+        screen_y: i32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab_info = self
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == drag_id)
+            .map(|t| (t.url.clone(), t.title.clone()));
+        let Some((url, title)) = tab_info else {
+            return;
+        };
+        let (_, _, accent, _) = self.current_workspace();
+        let launcher = self.engine.detached_launcher();
+        let app_icon = self.app_icon_image.clone();
+        let new_tab_id = TabId(
+            900_000 + drag_id.0 + (Instant::now().elapsed().subsec_nanos() as u64 % 9_999),
+        );
+        let scale = window.scale_factor().max(1.0);
+        let lx = ((screen_x as f32 / scale) - 220.0).max(20.0);
+        let ly = ((screen_y as f32 / scale) - 24.0).max(20.0);
+        let pop_bounds = Bounds::new(point(px(lx), px(ly)), size(px(1140.0), px(740.0)));
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("ZynkN".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+        let _ = cx.open_window(opts, move |win, cx| {
+            let view = cx.new(|cx| {
+                DetachedBrowserWindow::new(launcher, new_tab_id, url, title, accent, app_icon, cx)
+            });
+            let weak_det = view.downgrade();
+            win.on_window_should_close(cx, move |_, cx| {
+                if let Some(v) = weak_det.upgrade() {
+                    v.update(cx, |w, _| w.close_browser());
+                }
+                true
+            });
+            view
+        });
+        let visible_count = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| !self.side_panel_tabs.contains(&t.id))
+            .count();
+        if visible_count > 1 {
+            self.close_tab(drag_id, window, cx);
+        }
     }
 
     fn drag_offset_for(&self, tab_id: TabId) -> Option<(f32, f32, bool)> {
@@ -2132,6 +2202,7 @@ impl ZynknShell {
                 EngineEvent::ContextMenuRequested(info) => {
                     self.close_all_popups_except(Some(PopupKind::Ctx));
                     self.context_menu = Some(info);
+                    self.context_menu_opened_at = Some(Instant::now());
                 }
                 EngineEvent::TranslationBatchReady {
                     tab_id,
@@ -2684,6 +2755,9 @@ impl ZynknShell {
         if let Some(ws_id) = self.pending_switch_workspace.take() {
             self.switch_to_workspace(ws_id, window, cx);
         }
+        if let Some((tid, sx, sy)) = self.pending_detach_tab.take() {
+            self.detach_tab_to_window(tid, sx, sy, window, cx);
+        }
     }
 
     fn focus_omnibox_from_click(
@@ -2992,6 +3066,13 @@ impl ZynknShell {
     }
 
     fn close_tab(&mut self, tab_id: TabId, _window: &Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.state.tabs.iter().find(|t| t.id == tab_id) {
+            self.closed_tabs_stack
+                .push((t.workspace_id, t.title.clone(), t.url.clone()));
+            if self.closed_tabs_stack.len() > 25 {
+                self.closed_tabs_stack.remove(0);
+            }
+        }
         self.engine.close_tab(tab_id);
         self.mru_tabs.retain(|&id| id != tab_id);
         self.tab_thumbnails.remove(&tab_id);
@@ -3074,7 +3155,36 @@ impl ZynknShell {
         };
         self.state
             .add_bookmark(folder_id, &label, &tab.url, GroupColor::Iris);
+        self.bookmark_flash_until = Some(Instant::now() + Duration::from_millis(450));
         cx.notify();
+    }
+
+    fn reopen_last_closed_tab(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some((ws, title, url)) = self.closed_tabs_stack.pop() {
+            let id = self.state.create_tab(ws, None, &title, &url);
+            self.select_tab(id, window, cx);
+        }
+    }
+
+    fn cycle_active_tab(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        let ws = self.state.active_workspace;
+        let ids: Vec<TabId> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws && !self.side_panel_tabs.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+        if ids.len() <= 1 {
+            return;
+        }
+        let cur = self
+            .state
+            .active_tab
+            .and_then(|id| ids.iter().position(|&x| x == id))
+            .unwrap_or(0);
+        let next = (cur as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        self.select_tab(ids[next], window, cx);
     }
 
     fn handle_global_shortcut(
@@ -3085,17 +3195,72 @@ impl ZynknShell {
     ) {
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let shift = event.keystroke.modifiers.shift;
+        let alt = event.keystroke.modifiers.alt;
         let key = event.keystroke.key.as_str();
 
         if key.eq_ignore_ascii_case("f12") || (ctrl && shift && key.eq_ignore_ascii_case("i")) {
             self.toggle_devtools(cx);
         } else if key == "escape" {
             self.close_all_popups_except(None);
+            self.context_menu_opened_at = None;
             cx.notify();
-        } else if ctrl && key.eq_ignore_ascii_case("l") {
+        } else if key.eq_ignore_ascii_case("f5") || (ctrl && key.eq_ignore_ascii_case("r")) {
+            if let Some(id) = self.state.active_tab {
+                self.engine.reload(id);
+            }
+        } else if (ctrl && key.eq_ignore_ascii_case("l")) || (alt && key.eq_ignore_ascii_case("d")) {
             self.focus_omnibox_select_all(window, cx);
+        } else if ctrl && shift && key.eq_ignore_ascii_case("t") {
+            self.reopen_last_closed_tab(window, cx);
         } else if ctrl && key.eq_ignore_ascii_case("t") {
             self.new_tab(window, cx);
+        } else if ctrl && key.eq_ignore_ascii_case("w") {
+            if let Some(id) = self.state.active_tab {
+                self.close_tab(id, window, cx);
+            }
+        } else if ctrl && key.eq_ignore_ascii_case("tab") {
+            self.cycle_active_tab(if shift { -1 } else { 1 }, window, cx);
+        } else if ctrl && shift && key.eq_ignore_ascii_case("b") {
+            let open = !self.bookmarks_drawer_open;
+            self.close_all_popups_except(open.then_some(PopupKind::Bm));
+            self.bookmarks_drawer_open = open;
+            cx.notify();
+        } else if ctrl && key.eq_ignore_ascii_case("b") {
+            self.bookmarks_open = !self.bookmarks_open;
+            self.last_anim_tick = Instant::now();
+            cx.notify();
+        } else if ctrl && shift && key.eq_ignore_ascii_case("d") {
+            self.toggle_split_view(cx);
+        } else if ctrl && key.eq_ignore_ascii_case("d") {
+            self.bookmark_active_tab(None, cx);
+        } else if ctrl && key.eq_ignore_ascii_case("j") {
+            let open = !self.downloads_popup_open;
+            self.close_all_popups_except(open.then_some(PopupKind::Dl));
+            self.downloads_popup_open = open;
+            cx.notify();
+        } else if ctrl && key == "," {
+            self.open_settings_section(SettingsSection::General, cx);
+        } else if ctrl && key.len() == 1 {
+            if let Some(ch) = key.chars().next() {
+                if ('1'..='9').contains(&ch) {
+                    let ws = self.state.active_workspace;
+                    let ids: Vec<TabId> = self
+                        .state
+                        .tabs
+                        .iter()
+                        .filter(|t| t.workspace_id == ws && !self.side_panel_tabs.contains(&t.id))
+                        .map(|t| t.id)
+                        .collect();
+                    if !ids.is_empty() {
+                        let idx = if ch == '9' {
+                            ids.len() - 1
+                        } else {
+                            (ch as usize - '1' as usize).min(ids.len() - 1)
+                        };
+                        self.select_tab(ids[idx], window, cx);
+                    }
+                }
+            }
         }
     }
 
@@ -4410,7 +4575,20 @@ impl Render for ZynknShell {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icons::icon(icons::STAR, 13.5, TEXT_MUTED)),
+                            .child(icons::icon(
+                                icons::STAR,
+                                13.5,
+                                if self
+                                    .bookmark_flash_until
+                                    .is_some_and(|t| t > Instant::now())
+                                {
+                                    0xFBBF24
+                                } else if self.bookmarks_open {
+                                    accent
+                                } else {
+                                    TEXT_MUTED
+                                },
+                            )),
                     ),
             )
             // Custom ZynkN Icon Settings Button
@@ -4451,20 +4629,21 @@ impl Render for ZynknShell {
             );
 
         // Row 3: Slim Bookmarks Bar (right button toggles floating BookmarksPopup ON TOP of web!)
+        let bm_progress = (bookmarks_height / BOOKMARKS_BAR_HEIGHT).clamp(0.0, 1.0);
         let bookmarks_bar = div()
             .h(px(bookmarks_height))
             .w_full()
             .overflow_hidden()
             .bg(rgb(BG_BOOKMARKS))
-            .when(bookmarks_height > 2.0, |el| {
+            .when(bookmarks_height > 1.0, |el| {
                 el.border_b_1().border_color(rgb(BORDER_SUBTLE))
             })
             .px(px(10.0))
             .flex()
             .items_center()
             .justify_between()
-            .when(bookmarks_height > 12.0, |el| {
-                el.child(
+            .when(bookmarks_height > 2.0, |el| {
+                el.opacity(bm_progress).child(
                     div()
                         .flex()
                         .items_center()
@@ -4789,6 +4968,12 @@ fn word_bounds_around(s: &str, char_idx: usize) -> (usize, usize) {
 }
 
 pub(crate) fn extract_domain(url: &str) -> String {
+    if url.starts_with("file://") {
+        if url.ends_with("/welcome.html") {
+            return "zynkn://inicio".to_string();
+        }
+        return "Archivo local".to_string();
+    }
     let without_scheme = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
@@ -5068,7 +5253,9 @@ fn render_tab_pill(
             if let Some(b) = bounds_vec.first() {
                 let x = f32::from(b.origin.x);
                 let _ = weak.update(cx, |s, _| {
-                    s.tab_bounds_x.insert(tab_id, x);
+                    if s.dragging_tab.is_none() {
+                        s.tab_bounds_x.insert(tab_id, x);
+                    }
                 });
             }
         })

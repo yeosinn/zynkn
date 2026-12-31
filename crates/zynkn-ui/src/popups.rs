@@ -661,11 +661,18 @@ impl Render for TabPreviewPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let preview = shell_entity.read_with(cx, |shell, _| shell.hovered_tab_preview_data());
+        let (preview, app_icon) = shell_entity.read_with(cx, |shell, _| {
+            (shell.hovered_tab_preview_data(), shell.app_icon_image.clone())
+        });
         let Some((tab, ram_mb, is_live, fav, thumb, accent)) = preview else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         let domain = extract_domain(&tab.url);
+        let fav = if tab.url.starts_with("file://") && tab.url.ends_with("/welcome.html") {
+            Some(app_icon)
+        } else {
+            fav
+        };
         let is_sleeping = tab.status == TabStatus::Sleeping;
 
         div()
