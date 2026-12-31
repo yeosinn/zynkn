@@ -7,9 +7,9 @@
 
 use crate::extensions::{LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions};
 use crate::shared::{
-    COSMETIC_SHIELD_CSS, PIP_JS, WV2_INIT_WATCHER_JS, build_theme_js, build_translate_start_js,
-    default_downloads_dir, extract_domain_raw, is_oauth_popup_url, is_tracker_url, sanitize_domain,
-    should_upgrade_https, unique_download_path,
+    COSMETIC_SHIELD_CSS, GPU_HEALTH_PROBE_JS, PIP_JS, WV2_INIT_WATCHER_JS, build_theme_js,
+    build_translate_start_js, default_downloads_dir, extract_domain_raw, is_oauth_popup_url,
+    is_tracker_url, sanitize_domain, should_upgrade_https, unique_download_path,
 };
 use crate::{ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, SurfaceBounds};
 use anyhow::{Context, Result};
@@ -24,9 +24,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_4, ICoreWebView2_8,
-    ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_19,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_4,
+    ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_19,
     ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
     ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
 };
@@ -37,9 +40,9 @@ use webview2_com::{
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
     FaviconChangedEventHandler, FocusChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Com::{
@@ -47,9 +50,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_TOP, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, HWND_TOP, IsWindow, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
 use zynkn_core::{PageThemeMode, TabId};
@@ -71,6 +74,7 @@ struct SharedState {
     creating_tabs: HashSet<TabId>,
     closing_tabs: HashSet<TabId>,
     detached_tabs: HashSet<TabId>,
+    suspended_tabs: HashSet<TabId>,
     tab_volumes: HashMap<TabId, f32>,
     tab_muted: HashMap<TabId, bool>,
     tab_themes: HashMap<TabId, PageThemeMode>,
@@ -92,6 +96,7 @@ struct SharedState {
     https_only_enabled: Arc<AtomicBool>,
     block_third_party_cookies: Arc<AtomicBool>,
     blocked_requests: Arc<AtomicU64>,
+    boot_hardware_accel: bool,
     app_icon_png: Option<Vec<u8>>,
 }
 
@@ -137,6 +142,7 @@ impl WebView2Engine {
                 creating_tabs: HashSet::new(),
                 closing_tabs: HashSet::new(),
                 detached_tabs: HashSet::new(),
+                suspended_tabs: HashSet::new(),
                 tab_volumes: HashMap::new(),
                 tab_muted: HashMap::new(),
                 tab_themes: HashMap::new(),
@@ -160,6 +166,7 @@ impl WebView2Engine {
                     net_cfg.block_third_party_cookies,
                 )),
                 blocked_requests: Arc::new(AtomicU64::new(0)),
+                boot_hardware_accel: net_cfg.hardware_acceleration,
                 app_icon_png: None,
             })),
             event_tx,
@@ -358,16 +365,33 @@ impl WebView2Engine {
             .shared
             .lock()
             .ok()
-            .and_then(|s| {
+            .and_then(|mut s| {
                 if s.closing_tabs.contains(&tab_id) {
                     return None;
                 }
+                let was_suspended = if visible {
+                    s.suspended_tabs.remove(&tab_id)
+                } else {
+                    false
+                };
                 let e = s.tabs.get(&tab_id)?;
-                Some((e.controller.clone(), e.webview.clone(), e.overlay_host))
+                Some((
+                    e.controller.clone(),
+                    e.webview.clone(),
+                    e.overlay_host,
+                    was_suspended,
+                ))
             });
-        let Some((controller, webview, overlay_host)) = entry else {
+        let Some((controller, webview, overlay_host, was_suspended)) = entry else {
             return;
         };
+        if visible && was_suspended {
+            if let Ok(wv3) = webview.cast::<ICoreWebView2_3>() {
+                unsafe {
+                    let _ = wv3.Resume();
+                }
+            }
+        }
         apply_controller_state(&controller, &webview, overlay_host, visible, bounds, raise_top);
     }
 
@@ -392,6 +416,7 @@ impl WebView2Engine {
                 creating_tabs: HashSet::new(),
                 closing_tabs: HashSet::new(),
                 detached_tabs: HashSet::new(),
+                suspended_tabs: HashSet::new(),
                 tab_volumes: HashMap::new(),
                 tab_muted: HashMap::new(),
                 tab_themes: HashMap::new(),
@@ -413,6 +438,7 @@ impl WebView2Engine {
                 https_only_enabled: s.https_only_enabled.clone(),
                 block_third_party_cookies: s.block_third_party_cookies.clone(),
                 blocked_requests: s.blocked_requests.clone(),
+                boot_hardware_accel: s.boot_hardware_accel,
                 app_icon_png: s.app_icon_png.clone(),
             })),
             event_tx,
@@ -464,6 +490,57 @@ impl WebView2Engine {
         }
     }
 
+    pub fn boot_hardware_acceleration(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|s| s.boot_hardware_accel)
+            .unwrap_or(true)
+    }
+
+    /// Suspends a hidden tab via `ICoreWebView2_3::TrySuspend()` so JS timers freeze and memory
+    /// can be paged out without losing DOM/scroll state or requiring a reload on switch.
+    pub fn suspend_tab(&self, tab_id: TabId) {
+        let wv = self.shared.lock().ok().and_then(|s| {
+            if s.closing_tabs.contains(&tab_id) || s.suspended_tabs.contains(&tab_id) {
+                return None;
+            }
+            s.tabs.get(&tab_id).map(|e| e.webview.clone())
+        });
+        let Some(wv) = wv else {
+            return;
+        };
+        if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
+            let sh = self.shared.clone();
+            let h = TrySuspendCompletedHandler::create(Box::new(move |hr, ok| {
+                if hr.is_ok() && ok {
+                    if let Ok(mut s) = sh.lock() {
+                        if !s.closing_tabs.contains(&tab_id) {
+                            s.suspended_tabs.insert(tab_id);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            unsafe {
+                let _ = wv3.TrySuspend(&h);
+            }
+        }
+    }
+
+    pub fn resume_tab(&self, tab_id: TabId) {
+        let wv = self.shared.lock().ok().and_then(|mut s| {
+            s.suspended_tabs.remove(&tab_id);
+            s.tabs.get(&tab_id).map(|e| e.webview.clone())
+        });
+        if let Some(wv) = wv {
+            if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
+                unsafe {
+                    let _ = wv3.Resume();
+                }
+            }
+        }
+    }
+
     pub fn execute_js(&self, tab_id: TabId, js: &str) {
         if let Some(wv) = self.webview_for(tab_id) {
             exec_js(&wv, js);
@@ -475,6 +552,7 @@ impl WebView2Engine {
             s.creating_tabs.remove(&tab_id);
             s.closing_tabs.insert(tab_id);
             s.detached_tabs.remove(&tab_id);
+            s.suspended_tabs.remove(&tab_id);
             s.tab_volumes.remove(&tab_id);
             s.tab_muted.remove(&tab_id);
             s.tab_themes.remove(&tab_id);
@@ -809,7 +887,9 @@ impl WebView2Engine {
             unsafe {
                 let _ = entry.controller.Close();
                 if let Some(h) = entry.overlay_host {
-                    let _ = DestroyWindow(h);
+                    if IsWindow(Some(h)).as_bool() {
+                        let _ = DestroyWindow(h);
+                    }
                 }
             }
         }
@@ -1121,6 +1201,16 @@ fn create_tab_controller(
                 &HSTRING::from(WV2_INIT_WATCHER_JS),
                 None,
             );
+            let gpu_on = shared
+                .lock()
+                .map(|s| s.boot_hardware_accel)
+                .unwrap_or(true);
+            if !gpu_on {
+                let _ = webview.AddScriptToExecuteOnDocumentCreated(
+                    &HSTRING::from(GPU_HEALTH_PROBE_JS),
+                    None,
+                );
+            }
         }
 
         wire_webview_events(&shared, &event_tx, tab_id, &controller, &webview);
@@ -1395,6 +1485,19 @@ fn wire_webview_events(
                         json: payload.to_string(),
                     });
                 }
+            } else if let Some(warn_msg) = text.strip_prefix("__ZYNKN_GPU_WARN__:") {
+                let mut parts = warn_msg.splitn(3, '|');
+                let kind = parts.next().unwrap_or("").trim().to_string();
+                let domain = parts.next().unwrap_or("").trim().to_string();
+                let detail = parts.next().unwrap_or("").trim().to_string();
+                if !kind.is_empty() && !detail.is_empty() {
+                    let _ = tx.send(EngineEvent::GpuHealthWarning {
+                        tab_id,
+                        kind,
+                        domain,
+                        detail,
+                    });
+                }
             } else if let Some(json_str) = text.strip_prefix("__ZYNKN_TR_REQ__:") {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
                     let lang = val.get("lang").and_then(|v| v.as_str()).unwrap_or("es").to_string();
@@ -1639,6 +1742,39 @@ fn wire_webview_events(
         unsafe { let _ = wv4.add_DownloadStarting(&h, &mut token); }
     }
 
+    // ProcessFailed -> detect GPU crashes / hung renderers (especially when GPU accel is off!)
+    {
+        let tx = event_tx.clone();
+        let h = ProcessFailedEventHandler::create(Box::new(move |wv, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+            let (kind_str, detail) = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                ("gpu_crash", "El proceso gráfico de WebView2 se cerró inesperadamente.".to_string())
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                ("renderer_hung", "La pestaña dejó de responder (posible saturación de CPU sin GPU).".to_string())
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                ("renderer_crash", "El proceso de renderizado de esta pestaña falló.".to_string())
+            } else {
+                return Ok(());
+            };
+            let dom = wv
+                .and_then(|w| {
+                    let mut u = PWSTR::null();
+                    unsafe { w.Source(&mut u) }.ok().map(|_| extract_domain_raw(&take_pwstr(u)))
+                })
+                .unwrap_or_default();
+            let _ = tx.send(EngineEvent::GpuHealthWarning {
+                tab_id,
+                kind: kind_str.to_string(),
+                domain: dom,
+                detail,
+            });
+            Ok(())
+        }));
+        unsafe { let _ = webview.add_ProcessFailed(&h, &mut token); }
+    }
+
     // Native audio playing state changed
     if let Ok(wv8) = webview.cast::<ICoreWebView2_8>() {
         let tx = event_tx.clone();
@@ -1876,6 +2012,9 @@ fn apply_controller_state(
 ) {
     unsafe {
         if let Some(host) = overlay_host {
+            if !IsWindow(Some(host)).as_bool() {
+                return;
+            }
             if visible {
                 let flags = if raise_top {
                     SWP_NOACTIVATE

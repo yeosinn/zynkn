@@ -367,17 +367,78 @@ fn render_general(
             card()
                 .child(toggle_item(
                     "sg-hw-accel",
-                    "Aceleración por hardware (GPU)",
-                    "Desactívala si notas parpadeos gráficos o pantallas blancas (aplica al reiniciar).",
+                    "Aceleración por hardware (GPU de WebView2)",
+                    "Desactívala si notas parpadeos gráficos o pantallas blancas en webs. La interfaz nativa sigue usando Direct3D 11 (requiere reiniciar).",
                     shell.network_cfg.hardware_acceleration,
                     accent,
                     cx,
                     |s, cx| {
                         s.network_cfg.hardware_acceleration = !s.network_cfg.hardware_acceleration;
                         s.network_cfg.save(&crate::resolve_profile_dir());
+                        if s.needs_gpu_restart() {
+                            let title = if s.network_cfg.hardware_acceleration {
+                                "Aceleración GPU reactivada"
+                            } else {
+                                "Aceleración GPU desactivada"
+                            };
+                            s.push_toast(
+                                crate::ToastSeverity::Warning,
+                                title,
+                                "Reinicia ZynkN para aplicar el cambio en WebView2.",
+                                Some(crate::ToastAction::RestartNow),
+                                Some(std::time::Duration::from_secs(10)),
+                                cx,
+                            );
+                        }
                         cx.notify();
                     },
                 ))
+                .when(shell.needs_gpu_restart(), |el| {
+                    el.child(
+                        div()
+                            .mx(px(10.0))
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(10.0))
+                            .bg(rgba(0xF59E0B1E))
+                            .border_1()
+                            .border_color(rgba(0xF59E0B66))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icons::icon(icons::REFRESH, 13.0, 0xF59E0B))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child("El cambio de aceleración por hardware se aplicará al reiniciar ZynkN."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("sg-hw-restart-btn")
+                                    .px(px(11.0))
+                                    .py(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(0xF59E0B))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x111318))
+                                    .cursor_pointer()
+                                    .hover(|st| st.opacity(0.9))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.request_restart(cx);
+                                    }))
+                                    .child("Reiniciar ahora"),
+                            ),
+                    )
+                })
                 .child(toggle_item(
                     "sg-autosleep",
                     "Auto-sleep de pestañas inactivas",

@@ -31,9 +31,9 @@ use popups::{
     PREVIEW_POPUP_HEIGHT_COMPACT, PREVIEW_POPUP_HEIGHT_WITH_THUMB, PREVIEW_POPUP_WIDTH,
     RAM_POPUP_WIDTH, RamPopup, SETTINGS_POPUP_HEIGHT, SETTINGS_POPUP_WIDTH, SIDE_PANEL_HEADER_H,
     SIDE_PANEL_WIDTH, SUG_CHROME_PAD, SUG_ROW_HEIGHT, SettingsPopup, SidePanelHeaderPopup,
-    SuggestionsPopup, TOOLTIP_HEIGHT, TOOLTIP_WIDTH, TRANSLATE_POPUP_HEIGHT,
-    TRANSLATE_POPUP_WIDTH, TabPreviewPopup, TooltipPopup, TranslatePopup, WORKSPACES_POPUP_WIDTH,
-    WorkspacesPopup,
+    SuggestionsPopup, TOAST_CARD_HEIGHT, TOAST_GAP, TOAST_POPUP_WIDTH, TOOLTIP_HEIGHT,
+    TOOLTIP_WIDTH, TRANSLATE_POPUP_HEIGHT, TRANSLATE_POPUP_WIDTH, TabPreviewPopup, ToastPopup,
+    TooltipPopup, TranslatePopup, WORKSPACES_POPUP_WIDTH, WorkspacesPopup,
 };
 use raw_window_handle::HasWindowHandle;
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,7 @@ struct AllPopupPlans {
     dock_edge: PopupPlan,
     sph: PopupPlan,
     tip: PopupPlan,
+    toast: PopupPlan,
 }
 
 #[derive(Clone, Copy)]
@@ -187,6 +188,41 @@ enum PopupKind {
     DockEdge,
     Sph,
     Tip,
+    Toast,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToastSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ToastAction {
+    RestartNow,
+    EnableGpuAndRestart,
+    ReloadTab(TabId),
+}
+
+impl ToastAction {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::RestartNow => "Reiniciar ahora",
+            Self::EnableGpuAndRestart => "Reactivar GPU y reiniciar",
+            Self::ReloadTab(_) => "Recargar pestaña",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ToastItem {
+    pub(crate) id: u64,
+    pub(crate) severity: ToastSeverity,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) action: Option<ToastAction>,
+    pub(crate) expires_at: Option<Instant>,
 }
 
 pub(crate) struct TooltipState {
@@ -534,7 +570,15 @@ pub(crate) struct ZynknShell {
     dock_edge_popup: PopupSlot,
     sph_popup: PopupSlot,
     tip_popup: PopupSlot,
+    toast_popup: PopupSlot,
     popup_plans: AllPopupPlans,
+    boot_hardware_accel: bool,
+    pending_restart: bool,
+    pub(crate) toasts: Vec<ToastItem>,
+    next_toast_id: u64,
+    gpu_warned_keys: HashSet<String>,
+    tab_hidden_since: HashMap<TabId, Instant>,
+    suspended_tabs: HashSet<TabId>,
     pub(crate) last_vp_w: f32,
     pub(crate) last_vp_h: f32,
     current_tab_w: f32,
@@ -601,6 +645,7 @@ impl ZynknShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let is_secondary_window = secondary_initial.is_some();
+        let boot_hardware_accel = engine.boot_hardware_acceleration();
         OPEN_SHELL_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (
             mut state,
@@ -967,7 +1012,15 @@ impl ZynknShell {
             dock_edge_popup: PopupSlot::new(),
             sph_popup: PopupSlot::new(),
             tip_popup: PopupSlot::new(),
+            toast_popup: PopupSlot::new(),
             popup_plans: AllPopupPlans::default(),
+            boot_hardware_accel,
+            pending_restart: false,
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            gpu_warned_keys: HashSet::new(),
+            tab_hidden_since: HashMap::new(),
+            suspended_tabs: HashSet::new(),
             last_vp_w: 1360.0,
             last_vp_h: 840.0,
             current_tab_w: 164.0,
@@ -999,18 +1052,22 @@ impl ZynknShell {
         };
 
         // Drain engine events + sync floating popups cleanly OUTSIDE any Window::render borrow.
-        // Adapts polling cadence automatically: 50 ms when active, 200 ms when unfocused/minimized.
+        // Adaptive cadence: 50 ms during active drag/resize/hover-arm, 120 ms focused idle, 350 ms unfocused.
         cx.spawn(async move |this, cx| {
-            let mut last_sleep_ms = 50u64;
-            let mut last_popup_mask = 0u16;
+            let mut last_sleep_ms = 80u64;
+            let mut last_popup_mask = 0u32;
             let mut last_media_tick = Instant::now();
+            let mut last_suspend_check = Instant::now();
+            let mut last_tip_shown: Option<(String, i32, i32)> = None;
+            let mut last_hover_shown: Option<(TabId, bool)> = None;
+            let mut last_toast_sig = 0u64;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(last_sleep_ms))
                     .await;
                 let loop_opt = this.update(cx, |shell, cx| {
                     if shell.shutting_down {
-                        return (false, 200);
+                        return (false, 250);
                     }
                     let fg = if let Some(parent) = shell.parent_handle {
                         let popups: Vec<NativeParentHandle> = [
@@ -1029,6 +1086,7 @@ impl ZynknShell {
                             shell.dock_edge_popup.hwnd,
                             shell.sph_popup.hwnd,
                             shell.tip_popup.hwnd,
+                            shell.toast_popup.hwnd,
                         ]
                         .into_iter()
                         .flatten()
@@ -1267,29 +1325,98 @@ impl ZynknShell {
                         }
                     }
 
-                    let tip_pending = shell.tooltip.is_some();
+                    let now = Instant::now();
+                    // Auto-expire floating toasts
+                    let prev_toasts = shell.toasts.len();
+                    shell.toasts.retain(|t| t.expires_at.is_none_or(|exp| exp > now));
+                    let toast_sig: u64 = shell.toasts.iter().fold(shell.toasts.len() as u64, |acc, t| {
+                        acc.wrapping_mul(131).wrapping_add(t.id)
+                    });
+                    let toast_changed = shell.toasts.len() != prev_toasts || toast_sig != last_toast_sig;
+                    last_toast_sig = toast_sig;
+
+                    // Edge-triggered tooltip visibility & position (eliminates 20 Hz redundant redraws!)
+                    let tip_arming = shell
+                        .tooltip
+                        .as_ref()
+                        .is_some_and(|t| t.since.elapsed() < Duration::from_millis(220));
+                    let cur_tip_shown = shell
+                        .tooltip
+                        .as_ref()
+                        .filter(|t| t.since.elapsed() >= Duration::from_millis(220))
+                        .map(|t| (t.text.clone(), t.x.round() as i32, t.y.round() as i32));
+                    let tip_changed = cur_tip_shown != last_tip_shown;
+                    last_tip_shown = cur_tip_shown;
+
+                    // Edge-triggered hovered tab preview (only notify when entering/leaving or revealing >=160 ms)
+                    let hover_arming = shell
+                        .hovered_tab
+                        .is_some_and(|(_, since)| since.elapsed() < Duration::from_millis(160));
+                    let cur_hover_shown = shell
+                        .hovered_tab
+                        .map(|(tid, since)| (tid, since.elapsed() >= Duration::from_millis(160)));
+                    let hover_changed = cur_hover_shown != last_hover_shown;
+                    last_hover_shown = cur_hover_shown;
+
+                    // Periodically suspend hidden background tabs via ICoreWebView2_3::TrySuspend() after 45 s
+                    if last_suspend_check.elapsed() >= Duration::from_secs(3) {
+                        last_suspend_check = now;
+                        let live_ids: HashSet<TabId> = shell.state.tabs.iter().map(|t| t.id).collect();
+                        shell.tab_hidden_since.retain(|id, _| live_ids.contains(id));
+                        shell.suspended_tabs.retain(|id| live_ids.contains(id));
+                        let mut to_suspend = Vec::new();
+                        for tab in &shell.state.tabs {
+                            let is_visible = shell.state.active_tab == Some(tab.id)
+                                || shell.split_tab == Some(tab.id)
+                                || shell.side_panel_tab == Some(tab.id);
+                            if is_visible {
+                                shell.tab_hidden_since.remove(&tab.id);
+                                shell.suspended_tabs.remove(&tab.id);
+                                continue;
+                            }
+                            if tab.status == TabStatus::Sleeping
+                                || tab.is_playing_audio
+                                || !shell.engine.has_live_browser(tab.id)
+                            {
+                                shell.tab_hidden_since.remove(&tab.id);
+                                continue;
+                            }
+                            let since = *shell.tab_hidden_since.entry(tab.id).or_insert(now);
+                            if now.duration_since(since) >= Duration::from_secs(45)
+                                && !shell.suspended_tabs.contains(&tab.id)
+                            {
+                                to_suspend.push(tab.id);
+                            }
+                        }
+                        for tid in to_suspend {
+                            shell.engine.suspend_tab(tid);
+                            shell.suspended_tabs.insert(tid);
+                        }
+                    }
+
                     let flash_active = shell
                         .bookmark_flash_until
-                        .is_some_and(|t| t > Instant::now());
-                    let popup_mask: u16 = ((shell.omnibox_editing as u16) << 0)
-                        | ((shell.media_popup_open as u16) << 1)
-                        | ((shell.settings_popup_open as u16) << 2)
-                        | ((shell.bookmarks_drawer_open as u16) << 3)
-                        | ((shell.ram_popup_open as u16) << 4)
-                        | ((shell.workspaces_popup_open as u16) << 5)
-                        | ((shell.translate_popup_open as u16) << 6)
-                        | ((shell.downloads_popup_open as u16) << 7)
-                        | ((shell.extensions_popup_open as u16) << 12)
-                        | ((shell.side_panel_tab.is_some() as u16) << 8)
-                        | ((shell.context_menu.is_some() as u16) << 9)
-                        | ((shell.tab_context_menu.is_some() as u16) << 10)
-                        | ((shell.hovered_tab.is_some() as u16) << 11);
+                        .is_some_and(|t| t > now);
+                    let popup_mask: u32 = ((shell.omnibox_editing as u32) << 0)
+                        | ((shell.media_popup_open as u32) << 1)
+                        | ((shell.settings_popup_open as u32) << 2)
+                        | ((shell.bookmarks_drawer_open as u32) << 3)
+                        | ((shell.ram_popup_open as u32) << 4)
+                        | ((shell.workspaces_popup_open as u32) << 5)
+                        | ((shell.translate_popup_open as u32) << 6)
+                        | ((shell.downloads_popup_open as u32) << 7)
+                        | ((shell.extensions_popup_open as u32) << 12)
+                        | ((shell.side_panel_tab.is_some() as u32) << 8)
+                        | ((shell.context_menu.is_some() as u32) << 9)
+                        | ((shell.tab_context_menu.is_some() as u32) << 10)
+                        | ((shell.hovered_tab.is_some() as u32) << 11)
+                        | ((!shell.toasts.is_empty() as u32) << 13);
                     let popup_changed = popup_mask != last_popup_mask;
                     last_popup_mask = popup_mask;
                     let media_tick = shell.media_popup_open
                         && last_media_tick.elapsed() >= Duration::from_millis(500);
                     if media_tick {
-                        last_media_tick = Instant::now();
+                        last_media_tick = now;
                     }
                     let events_arrived = shell.drain_engine_events(cx);
                     if events_arrived {
@@ -1303,7 +1430,9 @@ impl ZynknShell {
                         || ctx_dismissed
                         || drag_changed
                         || flash_active
-                        || tip_pending
+                        || tip_changed
+                        || hover_changed
+                        || toast_changed
                         || popup_changed
                         || media_tick
                         || shell.pending_detach_tab.is_some()
@@ -1312,12 +1441,22 @@ impl ZynknShell {
                         || events_arrived
                         || shell.pending_suggestion_action.is_some()
                         || shell.pending_switch_tab.is_some()
-                        || shell.pending_switch_workspace.is_some()
-                        || shell.hovered_tab.is_some();
+                        || shell.pending_switch_workspace.is_some();
                     if dirty {
                         cx.notify();
                     }
-                    let next_sleep = if fg { 50 } else { 200 };
+                    let interactive_fast = shell.dragging_tab.is_some()
+                        || shell.resizing_side_panel
+                        || flash_active
+                        || tip_arming
+                        || hover_arming;
+                    let next_sleep = if !fg {
+                        350
+                    } else if interactive_fast {
+                        50
+                    } else {
+                        120
+                    };
                     (dirty, next_sleep)
                 });
                 let Ok((dirty, next_sleep)) = loop_opt else {
@@ -1695,6 +1834,77 @@ impl ZynknShell {
     pub(crate) fn register_tooltip_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
         self.tip_popup.hwnd = Some(hwnd);
         self.tip_popup.opening = false;
+    }
+    pub(crate) fn register_toast_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.toast_popup.hwnd = Some(hwnd);
+        self.toast_popup.opening = false;
+    }
+
+    pub(crate) fn needs_gpu_restart(&self) -> bool {
+        self.network_cfg.hardware_acceleration != self.boot_hardware_accel
+    }
+
+    pub(crate) fn push_toast(
+        &mut self,
+        severity: ToastSeverity,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        action: Option<ToastAction>,
+        ttl: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let title_s = title.into();
+        let body_s = body.into();
+        // Replace identical active toast instead of stacking duplicates
+        self.toasts.retain(|t| !(t.title == title_s && t.body == body_s));
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastItem {
+            id,
+            severity,
+            title: title_s,
+            body: body_s,
+            action,
+            expires_at: ttl.map(|d| Instant::now() + d),
+        });
+        while self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|t| t.id != id);
+        cx.notify();
+    }
+
+    pub(crate) fn trigger_toast_action(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.toasts.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let action = self.toasts.remove(pos).action;
+        match action {
+            Some(ToastAction::RestartNow) => self.request_restart(cx),
+            Some(ToastAction::EnableGpuAndRestart) => {
+                self.network_cfg.hardware_acceleration = true;
+                self.network_cfg.save(&resolve_profile_dir());
+                self.request_restart(cx);
+            }
+            Some(ToastAction::ReloadTab(tid)) => {
+                self.engine.reload(tid);
+                cx.notify();
+            }
+            None => cx.notify(),
+        }
+    }
+
+    pub(crate) fn request_restart(&mut self, cx: &mut Context<Self>) {
+        if self.shutting_down {
+            return;
+        }
+        self.network_cfg.save(&resolve_profile_dir());
+        self.pending_restart = true;
+        self.begin_close(cx);
     }
 
     pub(crate) fn toggle_side_panel_app(
@@ -4490,6 +4700,62 @@ impl ZynknShell {
                     self.state.perf.blocked_requests = total_blocked;
                 }
                 EngineEvent::TabClosed { .. } => {}
+                EngineEvent::GpuHealthWarning {
+                    tab_id,
+                    kind,
+                    domain,
+                    detail,
+                } => {
+                    let dedupe = format!("{kind}:{domain}");
+                    if self.gpu_warned_keys.insert(dedupe) {
+                        if !self.boot_hardware_accel {
+                            let (sev, title, ttl) = match kind.as_str() {
+                                "gpu_crash" | "renderer_crash" => (
+                                    ToastSeverity::Critical,
+                                    "Inestabilidad sin aceleración GPU",
+                                    None,
+                                ),
+                                "renderer_hung" | "webgl_lost" => (
+                                    ToastSeverity::Critical,
+                                    "Problema gráfico detectado (GPU off)",
+                                    Some(Duration::from_secs(16)),
+                                ),
+                                _ => (
+                                    ToastSeverity::Warning,
+                                    "Rendimiento reducido sin GPU",
+                                    Some(Duration::from_secs(12)),
+                                ),
+                            };
+                            let msg = if domain.is_empty() {
+                                detail
+                            } else {
+                                format!("{domain}: {detail}")
+                            };
+                            self.push_toast(
+                                sev,
+                                title,
+                                msg,
+                                Some(ToastAction::EnableGpuAndRestart),
+                                ttl,
+                                cx,
+                            );
+                        } else if matches!(kind.as_str(), "renderer_crash" | "renderer_hung") {
+                            let msg = if domain.is_empty() {
+                                detail
+                            } else {
+                                format!("{domain}: {detail}")
+                            };
+                            self.push_toast(
+                                ToastSeverity::Warning,
+                                "La pestaña dejó de responder",
+                                msg,
+                                Some(ToastAction::ReloadTab(tab_id)),
+                                Some(Duration::from_secs(12)),
+                                cx,
+                            );
+                        }
+                    }
+                }
             }
         }
         if !pending_onb.is_empty() {
@@ -5112,6 +5378,16 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
+        let toast = if !minimized && !self.toasts.is_empty() {
+            let n = self.toasts.len().min(3) as f32;
+            let th = n * TOAST_CARD_HEIGHT + (n - 1.0).max(0.0) * TOAST_GAP;
+            let lx = (vp_w - TOAST_POPUP_WIDTH - 14.0).max(8.0);
+            let ly = (chrome_h + 10.0).min((vp_h - th - 12.0).max(8.0));
+            make_plan(lx, ly, TOAST_POPUP_WIDTH, th)
+        } else {
+            PopupPlan::default()
+        };
+
         self.popup_plans = AllPopupPlans {
             sug,
             med,
@@ -5128,6 +5404,7 @@ impl ZynknShell {
             dock_edge,
             sph,
             tip,
+            toast,
         };
     }
 
@@ -5975,6 +6252,7 @@ impl ZynknShell {
             &mut self.dock_edge_popup,
             &mut self.sph_popup,
             &mut self.tip_popup,
+            &mut self.toast_popup,
         ] {
             slot.visible = false;
             slot.last_plan = PopupPlan::default();
@@ -6008,7 +6286,7 @@ impl ZynknShell {
             }
 
             let _ = cx.update(|app| {
-                let (popup_handles, main_handle) = this
+                let (popup_handles, main_handle, should_restart) = this
                     .update(app, |shell, _| {
                         let popups: Vec<AnyWindowHandle> = [
                             &mut shell.sug_popup,
@@ -6026,13 +6304,15 @@ impl ZynknShell {
                             &mut shell.dock_edge_popup,
                             &mut shell.sph_popup,
                             &mut shell.tip_popup,
+                            &mut shell.toast_popup,
                         ]
                         .into_iter()
                         .filter_map(|slot| slot.handle.take())
                         .collect();
+                        let should_restart = shell.pending_restart;
                         shell.close_ready = true;
                         shell.engine.finish_shutdown(timed_out);
-                        (popups, shell.main_window_handle.take())
+                        (popups, shell.main_window_handle.take(), should_restart)
                     })
                     .unwrap_or_default();
 
@@ -6041,6 +6321,17 @@ impl ZynknShell {
                 }
                 if let Some(h) = main_handle {
                     let _ = app.update_window(h, |_, w, _| w.remove_window());
+                }
+                if should_restart {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe)
+                            .arg("--relaunch-after")
+                            .arg(std::process::id().to_string())
+                            .spawn();
+                    }
+                    let _ = OPEN_SHELL_WINDOWS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    app.quit();
+                    return;
                 }
                 let remaining = OPEN_SHELL_WINDOWS
                     .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
@@ -7497,6 +7788,7 @@ fn collect_popup_ops(
         (PopupKind::DockEdge, s.dock_edge_popup.hwnd, s.dock_edge_popup.opening, s.dock_edge_popup.visible, s.dock_edge_popup.last_plan),
         (PopupKind::Sph, s.sph_popup.hwnd, s.sph_popup.opening, s.sph_popup.visible, s.sph_popup.last_plan),
         (PopupKind::Tip, s.tip_popup.hwnd, s.tip_popup.opening, s.tip_popup.visible, s.tip_popup.last_plan),
+        (PopupKind::Toast, s.toast_popup.hwnd, s.toast_popup.opening, s.toast_popup.visible, s.toast_popup.last_plan),
     ];
 
     let mut win32_ops = Vec::new();
@@ -7520,6 +7812,7 @@ fn collect_popup_ops(
             PopupKind::DockEdge => plans.dock_edge,
             PopupKind::Sph => plans.sph,
             PopupKind::Tip => plans.tip,
+            PopupKind::Toast => plans.toast,
         };
         if plan.visible {
             if let Some(hwnd) = hwnd {
@@ -7580,6 +7873,7 @@ fn spawn_popup_by_kind(
         PopupKind::DockEdge => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DockEdgePopup::new(w))),
         PopupKind::Sph => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SidePanelHeaderPopup::new(w))),
         PopupKind::Tip => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TooltipPopup::new(w))),
+        PopupKind::Toast => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ToastPopup::new(w))),
     }
 }
 
@@ -7600,6 +7894,7 @@ fn slot_mut(s: &mut ZynknShell, kind: PopupKind) -> &mut PopupSlot {
         PopupKind::DockEdge => &mut s.dock_edge_popup,
         PopupKind::Sph => &mut s.sph_popup,
         PopupKind::Tip => &mut s.tip_popup,
+        PopupKind::Toast => &mut s.toast_popup,
     }
 }
 
@@ -8275,6 +8570,14 @@ fn install_panic_logger() {
 fn main() {
     if let Some(exit_code) = execute_subprocess_if_needed() {
         std::process::exit(exit_code);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--relaunch-after") {
+        if let Some(pid_str) = args.get(pos + 1) {
+            if let Ok(pid) = pid_str.parse::<u32>() {
+                zynkn_engine::wait_for_pid_exit(pid, 5000);
+            }
+        }
     }
     install_panic_logger();
 

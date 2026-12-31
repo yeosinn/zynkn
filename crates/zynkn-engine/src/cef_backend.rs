@@ -842,6 +842,14 @@ impl CefEngine {
 
     pub fn set_block_third_party_cookies(&self, _enabled: bool) {}
 
+    pub fn boot_hardware_acceleration(&self) -> bool {
+        true
+    }
+
+    pub fn suspend_tab(&self, _tab_id: TabId) {}
+
+    pub fn resume_tab(&self, _tab_id: TabId) {}
+
     pub fn execute_js(&self, tab_id: TabId, js: &str) {
         let Some(browser) = self.browser_for(tab_id) else {
             return;

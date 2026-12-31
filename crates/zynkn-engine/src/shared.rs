@@ -80,6 +80,87 @@ pub const TRACKER_DOMAINS: &[&str] = &[
 /// Replaces the legacy standalone `cosmetic-filter` extension so users keep a cleaner bar.
 pub const COSMETIC_SHIELD_CSS: &str = ".adsbygoogle,ins.adsbygoogle,[id^='google_ads_'],[id^='div-gpt-ad'],iframe[src*='doubleclick.net'],iframe[src*='googlesyndication.com'],.taboola-widget,.outbrain-widget,.mgid-box{display:none !important}";
 
+/// Lightweight GPU-off anomaly detector injected ONLY when WebView2 hardware acceleration is
+/// disabled at startup (zero overhead in normal GPU-accelerated sessions).
+pub const GPU_HEALTH_PROBE_JS: &str = r#"(function(){
+  if (window.__zkGpuProbe) return;
+  window.__zkGpuProbe = true;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  const host = (location.hostname || '').replace(/^www\./, '');
+  const sent = new Set();
+  function send(kind, detail) {
+    if (sent.has(kind)) return;
+    sent.add(kind);
+    try {
+      window.chrome?.webview?.postMessage('__ZYNKN_GPU_WARN__:' + kind + '|' + host + '|' + detail);
+    } catch (_) {}
+  }
+  // 1) WebGL context loss or software renderer fallback (SwiftShader / Basic Render)
+  window.addEventListener('webglcontextlost', () => {
+    send('webgl_lost', 'WebGL perdió el contexto en modo software');
+  }, true);
+  function probeWebGL() {
+    try {
+      const c = document.querySelector('canvas');
+      if (!c) return;
+      const gl = c.getContext('webgl2') || c.getContext('webgl');
+      if (!gl) return;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const r = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+        if (/swiftshader|software|basic render/i.test(r)) {
+          send('software_webgl', 'Renderizado por CPU (' + r.slice(0, 42) + ')');
+        }
+      }
+    } catch (_) {}
+  }
+  setTimeout(probeWebGL, 2800);
+  // 2) Dropped video frames (>15% after >=90 frames)
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    const vs = document.querySelectorAll('video');
+    for (const v of vs) {
+      if (v.paused || v.ended || !v.getVideoPlaybackQuality) continue;
+      const q = v.getVideoPlaybackQuality();
+      if (q.totalVideoFrames >= 90 && (q.droppedVideoFrames / q.totalVideoFrames) > 0.15) {
+        const pct = Math.round((q.droppedVideoFrames / q.totalVideoFrames) * 100);
+        send('dropped_frames', pct + '% de fotogramas perdidos en vídeo');
+        break;
+      }
+    }
+  }, 4500);
+  // 3) Low rAF cadence (<18 FPS sustained for 4 s while playing media or interacting)
+  let rafCount = 0;
+  let rafStart = performance.now();
+  let lowStreak = 0;
+  function tick(now) {
+    if (document.visibilityState === 'visible') {
+      rafCount++;
+      const dt = now - rafStart;
+      if (dt >= 2000) {
+        const fps = (rafCount * 1000) / dt;
+        const hasMedia = !!document.querySelector('video:not([paused]), canvas');
+        if (hasMedia && fps < 18 && fps > 0) {
+          lowStreak++;
+          if (lowStreak >= 2) {
+            send('low_fps', 'Fluidez baja (~' + Math.round(fps) + ' FPS) sin aceleración GPU');
+          }
+        } else {
+          lowStreak = 0;
+        }
+        rafCount = 0;
+        rafStart = now;
+      }
+    } else {
+      rafCount = 0;
+      rafStart = now;
+      lowStreak = 0;
+    }
+    if (!sent.has('low_fps')) requestAnimationFrame(tick);
+  }
+  setTimeout(() => requestAnimationFrame(tick), 3000);
+})();"#;
+
 pub fn extract_domain_raw(url: &str) -> String {
     let rest = url
         .strip_prefix("https://")

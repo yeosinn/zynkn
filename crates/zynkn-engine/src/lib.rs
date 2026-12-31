@@ -185,6 +185,12 @@ pub enum EngineEvent {
     TabClosed {
         tab_id: TabId,
     },
+    GpuHealthWarning {
+        tab_id: TabId,
+        kind: String,
+        domain: String,
+        detail: String,
+    },
 }
 
 /// Converts a client-area point inside `parent` into physical screen coordinates.
@@ -489,14 +495,42 @@ pub fn focus_host_window(parent: NativeParentHandle) {
     {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
         let hwnd = HWND(parent.0 as *mut _);
         unsafe {
-            let _ = SetFocus(Some(hwnd));
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = SetFocus(Some(hwnd));
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = parent;
+    }
+}
+
+/// Waits cleanly for a previous ZynkN PID to exit before opening the shared WebView2 profile.
+/// Used by `--relaunch-after <pid>` when restarting after changing GPU acceleration.
+pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let _ = WaitForSingleObject(handle, timeout_ms) == WAIT_OBJECT_0;
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (pid, timeout_ms);
     }
 }
 
@@ -665,8 +699,12 @@ pub fn force_window_repaint(handle: NativeParentHandle) {
         use windows::Win32::Graphics::Gdi::{
             RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
         };
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
         let hwnd = HWND(handle.0 as *mut _);
         unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return;
+            }
             let _ = RedrawWindow(
                 Some(hwnd),
                 None,
@@ -686,9 +724,9 @@ pub fn is_native_window_maximized(handle: NativeParentHandle) -> bool {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsZoomed};
         let hwnd = HWND(handle.0 as *mut _);
-        unsafe { IsZoomed(hwnd).as_bool() }
+        unsafe { IsWindow(Some(hwnd)).as_bool() && IsZoomed(hwnd).as_bool() }
     }
     #[cfg(not(target_os = "windows"))]
     {

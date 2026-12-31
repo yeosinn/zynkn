@@ -49,6 +49,9 @@ pub const EXT_POPUP_WIDTH: f32 = 328.0;
 pub const EXT_POPUP_HEIGHT: f32 = 430.0;
 pub const TOOLTIP_WIDTH: f32 = 280.0;
 pub const TOOLTIP_HEIGHT: f32 = 32.0;
+pub const TOAST_POPUP_WIDTH: f32 = 352.0;
+pub const TOAST_CARD_HEIGHT: f32 = 88.0;
+pub const TOAST_GAP: f32 = 8.0;
 
 pub const TRANSLATE_LANG_OPTIONS: &[(&str, &str)] = &[
     ("es", "Español"),
@@ -3908,6 +3911,174 @@ impl Render for TooltipPopup {
                     .whitespace_nowrap()
                     .child(label),
             )
+            .into_any_element()
+    }
+}
+
+/// Top-right native floating notification stack (`ToastPopup`) rendered ABOVE WebView2.
+/// Reused for GPU acceleration warnings, restart prompts, downloads, and future alerts.
+pub struct ToastPopup {
+    shell: WeakEntity<ZynknShell>,
+    captured_hwnd: bool,
+}
+
+impl ToastPopup {
+    pub fn new(shell: WeakEntity<ZynknShell>) -> Self {
+        Self {
+            shell,
+            captured_hwnd: false,
+        }
+    }
+}
+
+impl Render for ToastPopup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        register_hwnd!(self, window, cx, register_toast_popup_hwnd);
+        let Some(shell_entity) = self.shell.upgrade() else {
+            return div().size_full().bg(rgba(0x00000000)).into_any_element();
+        };
+        let (items, palette) = shell_entity.read_with(cx, |s, _| {
+            (s.toasts.clone(), s.theme_preset.palette())
+        });
+        if items.is_empty() {
+            return div().size_full().bg(rgba(0x00000000)).into_any_element();
+        }
+        let is_light = palette.bg_root > 0x808080;
+        let card_bg = if is_light { 0xFFFFFFFA } else { (palette.bg_panel << 8) | 0xF5 };
+        let card_border = if is_light { 0xCBD5E1 } else { palette.border_subtle };
+        let txt_primary = palette.text_primary;
+        let txt_muted = palette.text_muted;
+        let weak_close = self.shell.clone();
+        let weak_act = self.shell.clone();
+
+        div()
+            .size_full()
+            .bg(rgba(0x00000000))
+            .flex()
+            .flex_col()
+            .gap(px(TOAST_GAP))
+            .children(items.into_iter().map(move |t| {
+                let (sev_color, sev_bg, sev_ico) = match t.severity {
+                    crate::ToastSeverity::Info => (0x38BDF8u32, 0x38BDF824u32, icons::SPARKLES),
+                    crate::ToastSeverity::Warning => (0xF59E0Bu32, 0xF59E0B26u32, icons::SHIELD),
+                    crate::ToastSeverity::Critical => (0xF87171u32, 0xF871712Au32, icons::SHIELD),
+                };
+                let tid_close = t.id;
+                let tid_act = t.id;
+                let act_label = t.action.as_ref().map(|a| a.label());
+                let wc = weak_close.clone();
+                let wa = weak_act.clone();
+
+                div()
+                    .w_full()
+                    .min_h(px(74.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(12.0))
+                    .bg(rgba(card_bg))
+                    .border_1()
+                    .border_color(rgba((sev_color << 8) | 0x55))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(9.0))
+                            .child(
+                                div()
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgba(sev_bg))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(icons::icon(sev_ico, 13.0, sev_color)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(txt_primary))
+                                            .truncate()
+                                            .child(t.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(txt_muted))
+                                            .line_height(px(14.0))
+                                            .child(t.body),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(("toast-close", tid_close as usize))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(rgba(if is_light { 0xE2E8F0FF } else { 0xFFFFFF18 })))
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(sh) = wc.upgrade() {
+                                            sh.update(cx, |s, cx| s.dismiss_toast(tid_close, cx));
+                                        }
+                                    })
+                                    .child(icons::icon(icons::CLOSE_X, 11.0, txt_muted)),
+                            ),
+                    )
+                    .when_some(act_label, |el, lbl| {
+                        el.child(
+                            div()
+                                .pl(px(33.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id(("toast-act", tid_act as usize))
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(sev_color))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if matches!(t.severity, crate::ToastSeverity::Warning) {
+                                            0x111318
+                                        } else {
+                                            0xFFFFFF
+                                        }))
+                                        .cursor_pointer()
+                                        .hover(|st| st.opacity(0.9))
+                                        .on_click(move |_, _, cx| {
+                                            if let Some(sh) = wa.upgrade() {
+                                                sh.update(cx, |s, cx| s.trigger_toast_action(tid_act, cx));
+                                            }
+                                        })
+                                        .child(lbl),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(1.0))
+                                        .h(px(1.0))
+                                        .bg(rgba(card_border << 8)),
+                                ),
+                        )
+                    })
+            }))
             .into_any_element()
     }
 }
