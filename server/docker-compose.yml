@@ -32,43 +32,45 @@ services:
     tmpfs:
       - /tmp
     environment:
-      SYNC_PORT: ${SYNC_PORT:-18420}
+      SYNC_PORT: 18420
       DATABASE_URL: postgres://${POSTGRES_USER:-zynkn}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-zynkn}
       UPDATES_DIR: /updates
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
-      # Bound to loopback so zero host port conflicts occur; expose via Cloudflare Tunnel or Caddy.
-      - "127.0.0.1:${SYNC_PORT:-18420}:${SYNC_PORT:-18420}"
+      # Opcional: acceso directo a la API en loopback (puerto libre, sin chocar con otros servicios).
+      - "127.0.0.1:${SYNC_PORT:-18420}:18420"
     volumes:
       - ./updates:/updates:ro
     networks:
       - internal
 
-  # Optional profile: serves the static ZynkN landing page + HTTPS API proxy on 80/443
-  # Start with: docker compose --profile caddy up -d --build
-  caddy:
+  # Landing + API unificados en UN solo puerto loopback (por defecto 18421 -> nunca toca 80/443).
+  # Conecta Cloudflare Tunnel o tu proxy existente (n.zynkapp.es) -> http://127.0.0.1:18421
+  web:
     image: caddy:2-alpine
-    container_name: zynkn-caddy
-    profiles: ["caddy"]
+    container_name: zynkn-web
     restart: unless-stopped
     depends_on:
       - api
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
     ports:
-      - "80:80"
-      - "443:443"
+      - "127.0.0.1:${WEB_PORT:-18421}:8080"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.web:/etc/caddy/Caddyfile:ro
       - ../website:/srv/www:ro
-      - zynkn-caddy-data:/data
-      - zynkn-caddy-config:/config
     networks:
       - internal
 
 volumes:
   zynkn-pgdata:
-  zynkn-caddy-data:
-  zynkn-caddy-config:
 
 networks:
   internal:

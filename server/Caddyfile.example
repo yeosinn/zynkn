@@ -1,22 +1,9 @@
-# Copia como server/Caddyfile cuando uses Cloudflare DNS Proxy (nube naranja, 80/443)
-# Si usas Cloudflare Tunnel (cloudflared), apunta directamente a http://127.0.0.1:18420
+# Ejemplo solo si NO usas Cloudflare Tunnel y enrutas desde tu Nginx/Caddy principal en 443.
+# Con un solo subdominio (n.zynkapp.es) ya tienes landing + API + updates sin CORS.
 
-zynkn.tu-dominio.tld {
+n.zynkapp.es {
     encode zstd gzip
-    root * /srv/www
-    file_server
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        -Server
-    }
-}
-
-sync.zynkn.tu-dominio.tld {
-    encode zstd gzip
-    reverse_proxy api:18420
+    reverse_proxy 127.0.0.1:18421
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         -Server
