@@ -4,19 +4,22 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ZynkN — Navegador nativo en Rust a 120 FPS</title>
-  <meta name="description" content="Navegador de escritorio rápido, ligero y privado construido en Rust con GPUI (Direct3D 11) y Edge WebView2 (H.264/AAC/Widevine DRM). Grupos cápsula, auto-sleep real, pantalla dividida, traductor in-place y bóveda DPAPI." />
-  <meta property="og:title" content="ZynkN — Navegador nativo en Rust a 120 FPS" />
-  <meta property="og:description" content="~22.5 MB RAM de interfaz, Twitch y streaming DRM nativos, pantalla dividida real, traductor sin salir de la web y Onboarding interactivo." />
+  <meta name="description" content="Navegador de escritorio nativo en Rust + GPUI (Direct3D 11) con WebView2 (H.264/AAC/Widevine DRM). ~19 MB de UI, 12,5 MB de instalador, 11 extensiones con popup, 6 temas en vivo, importador en 1 clic y bóveda DPAPI." />
+  <meta property="og:title" content="ZynkN — Ligero en RAM. Brutal en fluidez." />
+  <meta property="og:description" content="~19 MB UI nativa, Twitch y Netflix DRM sin errores, 6 temas en vivo, 11 extensiones con popup, Split 50/50, Glance y bóveda DPAPI." />
   <meta property="og:image" content="assets/zynkn-hero.jpg" />
   <link rel="icon" type="image/png" href="assets/zynkn-64.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
-<body>
+<body data-theme="midnight">
   <canvas id="starfield" aria-hidden="true"></canvas>
+  <div class="ambient ambient-a" aria-hidden="true"></div>
+  <div class="ambient ambient-b" aria-hidden="true"></div>
 
+  <!-- Header -->
   <header class="nav-wrap">
     <nav class="nav container">
       <a class="brand" href="#inicio">
@@ -24,13 +27,17 @@
         <span>ZynkN</span>
       </a>
       <div class="nav-links">
+        <a href="#demo">Demo</a>
         <a href="#funciones">Funciones</a>
         <a href="#rendimiento">Rendimiento</a>
         <a href="#extensiones">Extensiones</a>
-        <a href="#servidor">Seguridad</a>
+        <a href="#seguridad">Seguridad</a>
         <a href="#faq">FAQ</a>
       </div>
       <div class="nav-actions">
+        <button class="theme-cycle" id="theme-cycle" type="button" title="Cambiar tema de la web" aria-label="Cambiar tema">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+        </button>
         <a class="btn btn-ghost" href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
         <a class="btn btn-primary" href="#descargar">Descargar</a>
       </div>
@@ -38,127 +45,247 @@
   </header>
 
   <main id="inicio">
-    <section class="hero">
-      <div class="hero-bg" aria-hidden="true"></div>
-      <div class="container hero-inner hero-centered">
-        <div class="hero-copy">
-          <h1>Navega ligero.<br /><span class="grad">Sin concesiones.</span></h1>
-          <p class="lead">
-            Un navegador de escritorio nativo diseñado para consumir menos RAM, responder al instante
-            y reproducir <strong>Twitch, Netflix y streaming DRM</strong> sin límites — grupos con <em>auto-sleep</em>,
-            pantalla dividida, traductor <em>in-place</em> y sincronización segura en <strong>ZynkN Cloud</strong>.
-          </p>
-          <div class="hero-cta">
-            <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span id="download-label">Descargar para Windows</span>
-            </a>
-            <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">
-              Ver código en GitHub
-            </a>
+    <!-- Hero Above-the-Fold with Trailer Showcase -->
+    <section class="hero container">
+      <div class="hero-copy reveal">
+        <div class="eyebrow">
+          <span class="pulse-dot"></span>
+          <span id="hero-badge">v0.3.7 · WebView2 · H.264 / Widevine DRM</span>
+        </div>
+        <h1>Ligero en RAM.<br /><span class="grad">Brutal en fluidez.</span></h1>
+        <p class="lead">
+          Navegador nativo en <strong>Rust + GPUI (120 FPS)</strong> diseñado para consumir menos memoria,
+          reproducir <strong>Twitch y Netflix</strong> sin límites y darte control total con 11 extensiones, 6 temas en vivo y privacidad real.
+        </p>
+        <div class="hero-cta">
+          <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="download-label">Descargar v0.3.7 (Windows)</span>
+          </a>
+          <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">
+            Ver código fuente
+          </a>
+        </div>
+        <p class="hero-meta" id="release-meta">Windows 10/11 x64 · ~12,5 MB · Open Source (MIT / Apache-2.0) · Sin telemetría</p>
+      </div>
+
+      <!-- Live 6-Theme Switcher -->
+      <div class="theme-bar reveal" id="temas" role="group" aria-label="Probar los 6 temas de ZynkN en vivo">
+        <span class="theme-bar-label">Prueba los 6 temas en vivo:</span>
+        <div class="theme-pills">
+          <button class="tpill active" data-set-theme="midnight" type="button"><i style="background:#111215"></i>Midnight</button>
+          <button class="tpill" data-set-theme="oled" type="button"><i style="background:#000000"></i>OLED</button>
+          <button class="tpill" data-set-theme="nord" type="button"><i style="background:#3b4252"></i>Nord</button>
+          <button class="tpill" data-set-theme="catppuccin" type="button"><i style="background:#1e1e2e"></i>Catppuccin</button>
+          <button class="tpill" data-set-theme="cyber" type="button"><i style="background:#1e1138"></i>Cyber</button>
+          <button class="tpill" data-set-theme="daylight" type="button"><i style="background:#f8fafc"></i>Daylight</button>
+        </div>
+      </div>
+
+      <!-- Hero 3D Glass Trailer -->
+      <div class="video-stage reveal">
+        <div class="video-glow" aria-hidden="true"></div>
+        <div class="video-frame">
+          <video id="hero-video" controls playsinline preload="metadata" poster="assets/zynkn-hero.jpg">
+            <source src="assets/zynkn-promo.mp4?v=7" type="video/mp4" />
+          </video>
+        </div>
+        <div class="video-caption">
+          <span><i class="pulse-dot sm"></i>Tráiler oficial 3D · <em>Constellation Film</em></span>
+          <span>1080p · 30 FPS · 30 s · Audio estéreo</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Trust / Metrics Ribbon -->
+    <section class="metrics container reveal" id="rendimiento">
+      <div class="metric">
+        <div class="m-val">~19<span>MB</span></div>
+        <div class="m-lbl">UI nativa en Rust</div>
+      </div>
+      <div class="metric">
+        <div class="m-val">12.5<span>MB</span></div>
+        <div class="m-lbl">Instalador ligero x64</div>
+      </div>
+      <div class="metric">
+        <div class="m-val">120<span>FPS</span></div>
+        <div class="m-lbl">Direct3D 11 / GPUI</div>
+      </div>
+      <div class="metric">
+        <div class="m-val">98<span>ms</span></div>
+        <div class="m-lbl">Cierre limpio (0 colgados)</div>
+      </div>
+      <div class="metric">
+        <div class="m-val">11</div>
+        <div class="m-lbl">Extensiones con popup</div>
+      </div>
+      <div class="metric">
+        <div class="m-val">DRM</div>
+        <div class="m-lbl">Twitch, YouTube &amp; Netflix</div>
+      </div>
+    </section>
+
+    <!-- Interactive RAM & Groups Simulator -->
+    <section class="section container" id="demo">
+      <div class="section-head reveal">
+        <span class="kicker">Pruébalo aquí mismo</span>
+        <h2>Duerme grupos enteros y mira caer la RAM</h2>
+        <p class="body-text center">
+          Pulsa cualquier cápsula (<strong>Dev</strong>, <strong>Streaming</strong> o <strong>Docs</strong>) para colapsarla y simular el <em>auto-sleep</em> real que cierra procesos inactivos.
+        </p>
+      </div>
+
+      <div class="sim-shell reveal">
+        <div class="sim-bar">
+          <div class="sim-groups" id="sim-groups"></div>
+          <div class="sim-ram-pill" id="sim-ram-pill">456 MB · 7 vivas</div>
+        </div>
+        <div class="sim-body">
+          <div class="sim-track"><div class="sim-fill" id="sim-fill" style="width:90%"></div></div>
+          <div class="sim-stats">
+            <div class="ss"><small>Pestañas activas (estimado)</small><strong id="sim-tabs-mb">456 MB</strong></div>
+            <div class="ss"><small>Liberado con Auto-sleep</small><strong class="ok" id="sim-saved-mb">0 MB</strong></div>
+            <div class="ss"><small>Vivas / Dormidas</small><strong id="sim-counts">7 / 0</strong></div>
           </div>
-          <p class="hero-meta" id="release-meta">Windows 10/11 x64 · Open Source (MIT / Apache-2.0) · Sin telemetría</p>
+          <div class="sim-foot">
+            <span class="sim-note" id="sim-note">En ZynkN real, el panel <strong>Uso de memoria</strong> separa claramente <code>UI</code>, <code>Motor WebView2</code> y cada pestaña.</span>
+            <div class="sim-btns">
+              <button class="btn btn-primary btn-sm" id="sim-sleep-all" type="button">Dormir inactivas</button>
+              <button class="btn btn-outline btn-sm" id="sim-wake-all" type="button">Despertar todas</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Verified Benchmarks -->
-    <section class="stats-strip container" id="rendimiento">
-      <div class="stat">
-        <div class="stat-val">22.5<span>MB</span></div>
-        <div class="stat-label">RAM privada de la UI nativa</div>
-      </div>
-      <div class="stat">
-        <div class="stat-val">69.9<span>MB</span></div>
-        <div class="stat-label">Árbol inicial en reposo (WebView2)</div>
-      </div>
-      <div class="stat">
-        <div class="stat-val">120<span>FPS</span></div>
-        <div class="stat-label">Render GPUI + Direct3D 11</div>
-      </div>
-      <div class="stat">
-        <div class="stat-val">118<span>ms</span></div>
-        <div class="stat-label">Cierre limpio sin procesos colgados</div>
-      </div>
-      <p class="stats-note">
-        Métricas reales medidas en local (Windows 11 x64 · RTX 4060 · build <code>dev</code> sin optimizar con WebView2; con tráiler 1080p decodificando el árbol sube a ~213 MB).
-      </p>
-    </section>
-
-    <!-- Bento Features -->
+    <!-- Alternating Visual Features -->
     <section class="section container" id="funciones">
-      <div class="section-head">
-        <span class="kicker">Diseñado para uso diario</span>
-        <h2>Todo lo que esperas, sin el peso de siempre</h2>
+      <div class="section-head reveal">
+        <span class="kicker">Todo en una sola app ligera</span>
+        <h2>Diseñado para trabajar, ver directos y no estorbar</h2>
       </div>
 
-      <div class="bento">
-        <article class="card bento-wide">
-          <div class="card-ico indigo">☾</div>
-          <h3>Grupos cápsula &amp; Auto-sleep real</h3>
-          <p>Agrupa pestañas en cápsulas con color por espacio. Al colapsar o superar tu límite de pestañas vivas, ZynkN cierra el proceso Chromium subyacente y muestra el icono de luna junto a la RAM exacta liberada.</p>
+      <div class="feature-rows">
+        <article class="frow reveal">
+          <div class="frow-text">
+            <div class="ficon cyan">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+            </div>
+            <h3>Multitarea flotante real</h3>
+            <p>Divide la pantalla <strong>50/50</strong>, abre apps desde el <strong>Dock lateral auto-ocultable</strong> o mantén <code>Alt+Clic</code> en cualquier enlace para previsualizarlo con <strong>Glance</strong> sin llenar tu barra de pestañas.</p>
+            <ul class="mini-list">
+              <li>Arrastra cualquier pestaña fuera (o <code>Ctrl+N</code>) para abrir una <strong>ventana independiente</strong></li>
+              <li>Al cerrar el panel lateral o Glance, WebView2 libera su memoria al instante</li>
+              <li>Zoom por dominio con <code>Ctrl + Ruleta</code> y lupa en la barra de direcciones</li>
+            </ul>
+          </div>
+          <div class="frow-media">
+            <img src="assets/shot-vista.jpg" alt="Vista dividida 50/50, Dock lateral y Peek/Glance en ZynkN" loading="lazy" width="1280" height="720" />
+          </div>
         </article>
-        <article class="card">
-          <div class="card-ico cyan">⧉</div>
-          <h3>Pantalla dividida 50/50</h3>
-          <p>Dos motores Chromium lado a lado fusionados en una sola cápsula de pestaña con intercambio instantáneo.</p>
+
+        <article class="frow flip reveal">
+          <div class="frow-text">
+            <div class="ficon rose">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+            </div>
+            <h3>6 temas en vivo y Onboarding v4</h3>
+            <p>Alterna entre <strong>Midnight Cosmic</strong>, <strong>Obsidian OLED</strong>, <strong>Nord Aurora</strong>, <strong>Catppuccin Mocha</strong>, <strong>Cyber Violet</strong> y el modo claro completo <strong>Daylight</strong> sin reiniciar el navegador.</p>
+            <ul class="mini-list">
+              <li>Onboarding interactivo en 8 actos con simuladores y retos reales dentro de ZynkN</li>
+              <li>Modo Compacto opcional (<code>Ctrl+Shift+C</code>) con despliegue suave al acercar el ratón</li>
+              <li>Inicio estelar personalizable con reloj, comandos <code>@yt @tw @gh</code> y accesos editables</li>
+            </ul>
+          </div>
+          <div class="frow-media">
+            <img src="assets/shot-daylight.jpg" alt="Estudio de 6 temas en vivo incluyendo Daylight Claro" loading="lazy" width="1280" height="720" />
+          </div>
         </article>
-        <article class="card">
-          <div class="card-ico rose">文A</div>
-          <h3>Traductor <em>in-place</em></h3>
-          <p>Traduce sin salir de la web mediante WinHTTP (sin bloqueos CSP/CORS), con progreso en vivo y auto-traducción por dominio.</p>
+
+        <article class="frow reveal">
+          <div class="frow-text">
+            <div class="ficon iris">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </div>
+            <h3>Trae tu navegador en 1 clic</h3>
+            <p>No empieces desde cero. ZynkN detecta automáticamente tus perfiles locales de <strong>Chrome, Comet, Edge, Brave, Opera/GX y Firefox</strong> sin obligarte a cerrarlos ni vulnerar el cifrado del sistema.</p>
+            <ul class="mini-list">
+              <li>Marcadores con sus carpetas originales y detección de duplicados</li>
+              <li>Hasta 1.000 entradas de historial para autocompletado instantáneo</li>
+              <li>Importación de contraseñas CSV cifradas directamente en <code>vault.dpapi</code></li>
+            </ul>
+          </div>
+          <div class="frow-media">
+            <img src="assets/shot-import.jpg" alt="Importador local en 1 clic de ZynkN" loading="lazy" width="1280" height="720" />
+          </div>
         </article>
-        <article class="card">
-          <div class="card-ico emerald">🛡</div>
-          <h3>Privacidad, Cookies 3P y DoH</h3>
-          <p>Bloquea rastreadores y <strong>cookies de terceros</strong>, fuerza <code>https://</code>, configura <strong>DNS sobre HTTPS</strong>, Proxy SOCKS5/HTTP o integra <strong>Cloudflare WARP</strong> sin tocar ninguna VPS.</p>
-        </article>
-        <article class="card">
-          <div class="card-ico indigo">◧</div>
-          <h3>Dock lateral auto-ocultable</h3>
-          <p>Fija Instagram, WhatsApp, Twitch o cualquier sitio y ábrelo como panel flotante sobre la página sin redimensionar nada.</p>
-        </article>
-        <article class="card bento-full">
-          <div class="card-ico cyan">⚡</div>
-          <h3>Overlays nativos sobre Chromium</h3>
-          <p>Sugerencias, Vista previa con miniatura y RAM por pestaña, Control multimedia, Marcadores con carpetas, Monitor de memoria, Descargas y Menú contextual renderizados en ventanas GPU independientes — cero parpadeos ni reflow.</p>
+
+        <article class="frow flip reveal">
+          <div class="frow-text">
+            <div class="ficon emerald">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <h3>Escudo web, Cookies 3P y DoH</h3>
+            <p>Bloquea anuncios, rastreadores, criptomineros, dominios sospechosos de phishing y cookies de terceros en tiempo real, con soporte integrado para <strong>DNS sobre HTTPS</strong> y <strong>Proxy</strong>.</p>
+            <ul class="mini-list">
+              <li>Elige DoH: Automático, <strong>Cloudflare (1.1.1.1)</strong>, <strong>Quad9</strong> o <strong>AdGuard DNS</strong></li>
+              <li>Forzar <code>https://</code> respetando tus direcciones locales y LAN</li>
+              <li>Detección integrada de <strong>Cloudflare WARP</strong> en Ajustes → Privacidad y Red</li>
+            </ul>
+          </div>
+          <div class="frow-media">
+            <img src="assets/shot-shield.jpg" alt="Escudo web, bloqueo de cookies de terceros y DoH" loading="lazy" width="1280" height="720" />
+          </div>
         </article>
       </div>
     </section>
 
-    <!-- Promo Video (centered showcase below features) -->
-    <section class="section container promo-section">
-      <div class="section-head">
-        <span class="kicker">Vista rápida</span>
-        <h2>ZynkN en acción</h2>
-      </div>
-      <div class="promo-wrap">
-        <video class="promo-video" controls playsinline preload="metadata" poster="assets/zynkn-hero.jpg">
-          <source src="assets/zynkn-promo.mp4?v=7" type="video/mp4" />
-        </video>
-        <div class="promo-meta">
-          <span><i class="promo-meta-dot"></i>Captura real de ZynkN en Windows</span>
-          <span>1080p · Audio estéreo · v0.1.2</span>
+    <!-- Honest Comparison -->
+    <section class="section container reveal">
+      <div class="compare-card">
+        <div class="compare-head">
+          <span class="kicker">Transparencia total</span>
+          <h2>UI nativa en Rust vs navegadores Electron</h2>
+          <p class="body-text">Las páginas web siguen necesitando un motor Chromium (WebView2 en Windows) para renderizar con total compatibilidad, pero la interfaz de ZynkN nunca arrastra otro Chromium extra.</p>
         </div>
+        <div class="bars">
+          <div class="bar-row">
+            <div class="bar-lbl"><strong>ZynkN</strong> <span>Rust + GPUI (D3D11)</span></div>
+            <div class="bar-track"><div class="bar-val good" style="width: 6%"></div></div>
+            <div class="bar-num good">~19 MB</div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-lbl"><strong>Apps / UIs Electron</strong> <span>Chromium extra para interfaz</span></div>
+            <div class="bar-track"><div class="bar-val bad" style="width: 88%"></div></div>
+            <div class="bar-num">250–400 MB</div>
+          </div>
+        </div>
+        <p class="compare-note">Medido en local · Windows 11 x64 · RTX 4060 · UI en reposo (<code>~19–22 MB</code> priv). El consumo total en páginas con vídeo 1080p lo determina WebView2 + decodificación de vídeo.</p>
       </div>
     </section>
 
     <!-- Extensions -->
     <section class="section container" id="extensiones">
-      <div class="split-grid">
+      <div class="split-grid reveal">
         <div>
-          <span class="kicker">Abierto a la comunidad</span>
-          <h2>Crea tu propia extensión en 2 minutos</h2>
+          <span class="kicker">Abierto a creadores</span>
+          <h2>11 extensiones incluidas. Crea la tuya con HTML, CSS y JS.</h2>
           <p class="body-text">
-            Las extensiones de ZynkN usan un formato sencillo <strong>Manifest v1</strong>: una carpeta con
-            <code>manifest.json</code>, CSS y JS que solo se inyecta en orígenes <code>http(s)</code> que coincidan.
-            Nunca se ejecutan en ajustes ni en <code>file://</code>.
+            Accede al menú <strong>Puzzle</strong> junto a la estrella para abrir popups interactivos al instante. Las extensiones solo se inyectan en orígenes <code>http(s)</code> que coincidan — nunca en Ajustes ni en páginas locales.
           </p>
-          <ul class="check-list">
-            <li><strong>11 extensiones incluidas</strong> con botón Puzzle junto a la estrella y popups HTML/CSS/JS interactivos (<em>YouTube Zen</em>, <em>Velocidad de Vídeo</em>, <em>Audio Booster 200%</em>, <em>Twitch Theater+</em>, <em>Modo Lectura</em>, <em>Pomodoro</em> y <em>Notas</em>)</li>
-            <li>Recarga instantánea desde <strong>Ajustes → Extensiones</strong></li>
-            <li>Catálogo oficial servido por <code>GET /v1/extensions</code></li>
-          </ul>
+          <div class="ext-chips">
+            <span>YouTube Zen</span>
+            <span>Velocidad de Vídeo</span>
+            <span>Audio Booster 200%</span>
+            <span>Twitch Theater+</span>
+            <span>Modo Lectura</span>
+            <span>OLED Negro Puro</span>
+            <span>Filtro Cosmético</span>
+            <span>Pomodoro</span>
+            <span>Notas Rápidas</span>
+            <span>Scrollbar Oscura</span>
+            <span>Clean Focus</span>
+          </div>
         </div>
         <div class="code-card">
           <div class="code-head">
@@ -166,80 +293,90 @@
             <button class="copy-btn" id="copy-manifest" type="button">Copiar</button>
           </div>
           <pre><code id="manifest-code">{
-  "id": "mi-tema-web",
-  "name": "Mi Tema Web",
+  "id": "mi-extension",
+  "name": "Mi Extensión",
   "version": "1.0.0",
   "author": "TuNombre",
-  "description": "Ajusta colores y limpia distracciones.",
+  "description": "Popup interactivo y estilos para tus webs.",
   "matches": ["*://*.github.com/*"],
   "css": ["style.css"],
-  "js": ["content.js"]
+  "js": ["content.js"],
+  "popup": "popup.html"
 }</code></pre>
         </div>
       </div>
     </section>
 
-    <!-- Security & ZynkN Cloud -->
-    <section class="section container" id="servidor">
-      <div class="section-head">
+    <!-- Security & Account Hub -->
+    <section class="section container" id="seguridad">
+      <div class="section-head reveal">
         <span class="kicker">Privacidad y seguridad por defecto</span>
-        <h2>ZynkN Cloud + Bóveda cifrada local</h2>
-        <p class="body-text center">
-          Inicia sesión con tu cuenta en <strong>Account Hub</strong> para sincronizar pestañas y espacios por HTTPS.
-          Tus contraseñas del navegador se cifran localmente con <strong>Windows DPAPI</strong> (<code>vault.dpapi</code>) y nunca se guardan en texto plano.
-        </p>
+        <h2>100 % usable sin cuenta. Sincronizado cuando quieras.</h2>
       </div>
-
-      <div class="server-meta-grid">
-        <div class="mini-card">
-          <strong>Cuentas protegidas</strong>
-          <span>Hash <strong>Argon2id</strong>, tokens aleatorios de 256 bits guardados en SHA-256, caducidad de 30 días y límite de peticiones por IP.</span>
-        </div>
-        <div class="mini-card">
-          <strong>Bóveda local cifrada</strong>
-          <span>Gestor de contraseñas vinculado a tu usuario de Windows con generador CSPRNG, detección de claves débiles y aviso de reutilización.</span>
-        </div>
-        <div class="mini-card">
-          <strong>Actualizaciones verificadas</strong>
-          <span>Actualiza directamente desde <strong>Ajustes → Actualizaciones</strong> con verificación criptográfica <strong>SHA-256</strong> antes de instalar.</span>
-        </div>
+      <div class="sec-grid reveal">
+        <article class="sec-card">
+          <div class="ficon iris">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          </div>
+          <h3>Account Hub protegido</h3>
+          <p>Sincroniza marcadores y espacios por HTTPS cuando tú elijas. Contraseñas protegidas con <strong>Argon2id</strong>, tokens aleatorios de 256 bits y caducidad de 30 días.</p>
+        </article>
+        <article class="sec-card">
+          <div class="ficon emerald">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </div>
+          <h3>Bóveda local DPAPI</h3>
+          <p>Tus contraseñas se cifran con <strong>Windows DPAPI</strong> vinculadas a tu usuario (<code>vault.dpapi</code>). Incluye generador CSPRNG, detección de claves débiles y aviso de reutilización.</p>
+        </article>
+        <article class="sec-card">
+          <div class="ficon cyan">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+          </div>
+          <h3>Actualizaciones verificadas</h3>
+          <p>Actualiza desde <strong>Ajustes → Actualizaciones</strong> en un clic: cada instalador se verifica criptográficamente con <strong>SHA-256</strong> antes de ejecutarse.</p>
+        </article>
       </div>
     </section>
 
-    <!-- Download & FAQ -->
-    <section class="section container" id="descargar">
+    <!-- Download CTA -->
+    <section class="section container reveal" id="descargar">
       <div class="cta-box">
         <div>
-          <h2>Prueba ZynkN hoy</h2>
-          <p class="body-text">Instalador por usuario (sin admin) y versión portable para Windows 10/11 x64.</p>
+          <h2>Pruébalo en menos de 1 minuto</h2>
+          <p class="body-text">Instalador por usuario (sin permisos de administrador) y versión portable para Windows 10/11 x64.</p>
         </div>
         <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">Descargar en GitHub Releases</a>
+          <a id="download-btn-bottom" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">Descargar en GitHub Releases</a>
           <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn#compilar-desde-código" target="_blank" rel="noreferrer">Compilar en local</a>
         </div>
       </div>
     </section>
 
-    <section class="section container" id="faq">
+    <!-- FAQ -->
+    <section class="section container reveal" id="faq">
       <div class="section-head">
         <h2>Preguntas frecuentes</h2>
       </div>
       <div class="faq-list">
         <details>
-          <summary>¿Por qué usar GPUI en lugar de Electron?</summary>
-          <p>Electron levanta una instancia completa de Chromium solo para dibujar la interfaz. ZynkN renderiza toda la UI directamente con GPU (Direct3D 11 a 120 FPS) desde Rust (~22.5 MB de RAM privada) y usa WebView2 en Windows (o CEF 158 en Linux) únicamente para las webs activas.</p>
-        </details>
-        <details>
           <summary>¿Funciona Twitch en directo, Netflix y Spotify?</summary>
-          <p>Sí. Desde v0.2.0, ZynkN en Windows usa Microsoft Edge WebView2 con soporte nativo para H.264, AAC, AV1 y Widevine DRM, además de parches de seguridad automáticos y un instalador mucho más ligero.</p>
+          <p>Sí. En Windows, ZynkN usa <strong>Microsoft Edge WebView2</strong> con soporte nativo para H.264, AAC, AV1 y Widevine DRM, además de parches de seguridad automáticos y un instalador de ~12,5 MB.</p>
         </details>
         <details>
-          <summary>¿Qué pasa con mis datos si uso Account Hub?</summary>
-          <p>ZynkN funciona 100 % sin cuenta guardando tu sesión localmente. Importa marcadores, carpetas e historial desde <strong>Chrome, Comet, Edge, Brave, Opera o Firefox</strong> con 1 clic y tus contraseñas desde CSV directo a tu bóveda <strong>Windows DPAPI</strong>. Si inicias sesión en ZynkN Cloud (<code>n.zynkapp.es</code>), tu cuenta usa Argon2id y tokens aleatorios por HTTPS.</p>
+          <summary>¿Por qué usar GPUI en Rust en lugar de Electron?</summary>
+          <p>Electron levanta un Chromium entero solo para dibujar la interfaz. ZynkN dibuja toda su UI directamente en GPU (Direct3D 11 a 120 FPS) con solo ~19 MB de RAM privada y usa WebView2 únicamente para las páginas web activas.</p>
         </details>
         <details>
-          <summary>¿Sirve también en Linux?</summary>
-          <p>El motor conserva <code>cef-backend</code> detrás de una feature de Cargo para Linux y respaldo; el instalador oficial actual está verificado para Windows 10/11 x64.</p>
+          <summary>¿Se pueden usar extensiones de Chrome Web Store?</summary>
+          <p>WebView2 no incluye el runtime de extensiones MV3 de Chrome, por eso ZynkN incorpora su propio sistema ligero de extensiones HTML/CSS/JS (11 incluidas con popup interactivo desde el botón Puzzle).</p>
+        </details>
+        <details>
+          <summary>¿Funciona sin crear ninguna cuenta?</summary>
+          <p>Sí, al 100 %. Todos tus espacios, marcadores, historial y contraseñas se guardan en local. Account Hub es totalmente opcional si quieres sincronizar entre equipos.</p>
+        </details>
+        <details>
+          <summary>¿Qué hay de Linux?</summary>
+          <p>El proyecto mantiene <code>cef-backend</code> detrás de una feature de Cargo para Linux y respaldo. El instalador oficial actual está verificado para Windows 10/11 x64.</p>
         </details>
       </div>
     </section>
@@ -252,12 +389,13 @@
     </div>
     <div class="footer-links">
       <a href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
+      <a href="https://github.com/yeosinn/zynkn/releases" target="_blank" rel="noreferrer">Releases</a>
       <a href="https://github.com/yeosinn/zynkn/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noreferrer">Arquitectura</a>
       <a href="https://github.com/yeosinn/zynkn/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Seguridad</a>
     </div>
     <span class="muted">MIT / Apache-2.0 · Hecho en Rust</span>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
