@@ -127,7 +127,8 @@ $SumsLines = @("$StageExeHash  zynkn.exe")
 foreach ($a in $Artifacts) {
     $SumsLines += "$($a.Sha256)  $($a.File)"
 }
-Set-Content -Path $SumsPath -Value ($SumsLines -join "`n") -Encoding UTF8
+$Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText($SumsPath, ($SumsLines -join "`n") + "`n", $Utf8NoBom)
 
 $ManifestUrl = if ($SetupSha) {
     "$DownloadBaseUrl/$SetupExeName"
@@ -151,7 +152,7 @@ $Manifest = [ordered]@{
     sha256 = $ManifestSha
 }
 $ManifestPath = Join-Path $DistDir "latest.json"
-$Manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $ManifestPath -Encoding UTF8
+[System.IO.File]::WriteAllText($ManifestPath, ($Manifest | ConvertTo-Json -Depth 4) + "`n", $Utf8NoBom)
 
 Write-Host "[ZynkN] Manifiesto generado: $ManifestPath"
 Write-Host "[ZynkN] Checksums: $SumsPath"
