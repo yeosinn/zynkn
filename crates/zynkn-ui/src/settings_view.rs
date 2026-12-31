@@ -918,7 +918,8 @@ fn render_downloads(
     accent: u32,
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
-    let dl_dir = default_downloads_dir_str();
+    let dl_dir = shell.downloads_dir.clone();
+    let dl_dir_open = dl_dir.clone();
     div()
         .flex()
         .flex_col()
@@ -929,11 +930,17 @@ fn render_downloads(
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
-                            .child(format!("Carpeta por defecto: {dl_dir}")),
+                            .child(format!("Carpeta: {dl_dir}")),
                     )
                     .child(
                         div()
@@ -941,9 +948,29 @@ fn render_downloads(
                             .gap(px(6.0))
                             .child(
                                 div()
+                                    .id("sdl-pick-dir")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.pick_downloads_folder(cx);
+                                    }))
+                                    .h(px(28.0))
+                                    .px(px(10.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgba((accent << 8) | 0x2A))
+                                    .hover(|s| s.bg(rgba((accent << 8) | 0x44)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::FOLDER, 12.5, accent))
+                                    .child("Cambiar"),
+                            )
+                            .child(
+                                div()
                                     .id("sdl-open-dir")
                                     .on_click(cx.listener(move |_, _, _, _| {
-                                        open_path_in_shell(&dl_dir);
+                                        open_path_in_shell(&dl_dir_open);
                                     }))
                                     .h(px(28.0))
                                     .px(px(10.0))
@@ -957,7 +984,7 @@ fn render_downloads(
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .cursor_pointer()
                                     .child(icons::icon(icons::FOLDER_OPEN, 12.5, TEXT_MUTED))
-                                    .child("Abrir carpeta"),
+                                    .child("Abrir"),
                             )
                             .child(
                                 div()
@@ -2180,6 +2207,74 @@ fn render_updates(
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
                 .child("Actualización directa por HTTPS con verificación criptográfica SHA-256 antes de ejecutar el instalador."),
+        )
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child("Registro local de errores y diagnósticos (sin telemetría oculta)"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("supd-open-log")
+                                .on_click(cx.listener(|s, _, _, _| {
+                                    let p = crate::error_log_path();
+                                    if let Some(par) = p.parent() {
+                                        let _ = std::fs::create_dir_all(par);
+                                    }
+                                    if !p.exists() {
+                                        let _ = std::fs::write(&p, "ZynkN log limpio.\n");
+                                    }
+                                    open_path_in_shell(&p.to_string_lossy());
+                                    let _ = s;
+                                }))
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(rgb(BG_PILL))
+                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child("Ver log"),
+                        )
+                        .child(
+                            div()
+                                .id("supd-report-issue")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.settings_page = None;
+                                    s.open_url_in_new_tab(
+                                        "https://github.com/yeosinn/zynkn/issues/new",
+                                        cx,
+                                    );
+                                }))
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(rgba((accent << 8) | 0x28))
+                                .hover(|s| s.bg(rgba((accent << 8) | 0x42)))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child("Reportar fallo"),
+                        ),
+                ),
         )
 }
 

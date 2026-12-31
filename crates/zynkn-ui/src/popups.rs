@@ -308,6 +308,7 @@ impl Render for MediaPopup {
                         let shell_jump = self.shell.clone();
                         let shell_play = self.shell.clone();
                         let shell_mute = self.shell.clone();
+                        let shell_pip = self.shell.clone();
                         let shell_rw = self.shell.clone();
                         let shell_ff = self.shell.clone();
                         let shell_vol = self.shell.clone();
@@ -544,6 +545,33 @@ impl Render for MediaPopup {
                                                 )),
                                         )
                                     })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "mcard-pip-{}",
+                                                tid.0
+                                            )))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let _ = shell_pip.update(cx, |s, cx| {
+                                                    s.engine.request_pip(tid);
+                                                    s.media_popup_open = false;
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded(px(6.0))
+                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .child(icons::icon(
+                                                icons::EXTERNAL_LINK,
+                                                12.0,
+                                                accent,
+                                            )),
+                                    )
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
@@ -3776,6 +3804,183 @@ impl Render for ContextMenuPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+
+        // Branch A: Tab Context Menu (right-click on any tab pill!)
+        let tab_ctx_opt = shell_entity.read_with(cx, |s, _| {
+            let (tid, _, _) = s.tab_context_menu?;
+            let tab = s.state.tabs.iter().find(|t| t.id == tid)?.clone();
+            let ws = tab.workspace_id;
+            let groups: Vec<(zynkn_core::TabGroupId, String, u32)> = s
+                .state
+                .groups
+                .iter()
+                .filter(|g| g.workspace_id == ws)
+                .map(|g| (g.id, g.name.clone(), g.color.hex()))
+                .collect();
+            let (_, _, accent, _) = s.current_workspace();
+            Some((tab, groups, accent))
+        });
+        if let Some((tab, groups, accent)) = tab_ctx_opt {
+            let tid = tab.id;
+            let is_sleeping = tab.status == TabStatus::Sleeping;
+            let in_group = tab.group_id.is_some();
+            let make_trow = |id: String,
+                             ico: &'static [u8],
+                             label: String,
+                             color: u32,
+                             on_click: Box<dyn FnOnce(&mut ZynknShell, &mut Window, &mut Context<ZynknShell>)>| {
+                let sh = self.shell.clone();
+                let cb = std::cell::RefCell::new(Some(on_click));
+                div()
+                    .id(SharedString::from(id))
+                    .on_mouse_down(MouseButton::Left, move |_, win, cx| {
+                        if let Some(f) = cb.borrow_mut().take() {
+                            let _ = sh.update(cx, |s, cx| {
+                                s.tab_context_menu = None;
+                                f(s, win, cx);
+                            });
+                        }
+                    })
+                    .h(px(29.0))
+                    .px(px(9.0))
+                    .rounded(px(7.0))
+                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .cursor_pointer()
+                    .child(icons::icon(ico, 13.5, color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(label),
+                    )
+            };
+            let sep = || div().w_full().h(px(1.0)).my(px(3.0)).bg(rgb(BORDER_SUBTLE));
+            let mut body = div()
+                .size_full()
+                .rounded(px(13.0))
+                .bg(rgba(0x161820FC))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .overflow_hidden()
+                .child(make_trow(
+                    "tctx-reload".into(),
+                    icons::REFRESH,
+                    "Recargar pestaña".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, _, _| s.engine.reload(tid)),
+                ))
+                .child(make_trow(
+                    "tctx-dup".into(),
+                    icons::COPY,
+                    "Duplicar pestaña".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, _, cx| {
+                        if let Some(url) = s.state.tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone()) {
+                            s.open_url_in_new_tab(&url, cx);
+                        }
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-sleep".into(),
+                    icons::MOON,
+                    if is_sleeping {
+                        "Despertar pestaña".into()
+                    } else {
+                        "Dormir pestaña (liberar RAM)".into()
+                    },
+                    if is_sleeping { 0x34D399 } else { TEXT_MUTED },
+                    Box::new(move |s, win, cx| {
+                        if is_sleeping {
+                            s.select_tab(tid, win, cx);
+                        } else {
+                            s.sleep_tab_by_id(tid, cx);
+                        }
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-detach".into(),
+                    icons::EXTERNAL_LINK,
+                    "Separar en nueva ventana".into(),
+                    accent,
+                    Box::new(move |s, _, cx| {
+                        s.pending_detach_tab = Some((tid, 180, 120));
+                        cx.notify();
+                    }),
+                ))
+                .child(sep())
+                .child(make_trow(
+                    "tctx-new-group".into(),
+                    icons::FOLDER_PLUS,
+                    "Nueva carpeta con esta pestaña".into(),
+                    accent,
+                    Box::new(move |s, _, cx| {
+                        s.create_group_with_tab(tid, cx);
+                    }),
+                ));
+            for (gid, gname, gcolor) in groups {
+                if tab.group_id == Some(gid) {
+                    continue;
+                }
+                body = body.child(make_trow(
+                    format!("tctx-mv-{}", gid.0),
+                    icons::FOLDER,
+                    format!("Mover a «{gname}»"),
+                    gcolor,
+                    Box::new(move |s, _, cx| {
+                        s.move_tab_to_group(tid, Some(gid), cx);
+                    }),
+                ));
+            }
+            if in_group {
+                body = body.child(make_trow(
+                    "tctx-ungroup".into(),
+                    icons::FOLDER_OPEN,
+                    "Sacar de la carpeta".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, _, cx| {
+                        s.move_tab_to_group(tid, None, cx);
+                    }),
+                ));
+            }
+            body = body
+                .child(sep())
+                .child(make_trow(
+                    "tctx-close-others".into(),
+                    icons::CLOSE_X,
+                    "Cerrar otras pestañas".into(),
+                    TEXT_MUTED,
+                    Box::new(move |s, win, cx| {
+                        s.close_other_tabs(tid, win, cx);
+                    }),
+                ))
+                .child(make_trow(
+                    "tctx-close".into(),
+                    icons::TRASH,
+                    "Cerrar pestaña".into(),
+                    0xF87171,
+                    Box::new(move |s, win, cx| {
+                        s.close_tab(tid, win, cx);
+                    }),
+                ));
+            return div()
+                .size_full()
+                .bg(rgba(0x00000000))
+                .child(body)
+                .into_any_element();
+        }
+
+        // Branch B: Webpage Context Menu
         let Some((info, can_back, can_fwd, accent, lang, theme_mode)) =
             shell_entity.read_with(cx, |s, _| {
                 let info = s.context_menu.clone()?;

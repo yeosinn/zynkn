@@ -79,6 +79,7 @@ struct SharedBrowsers {
     canceled_downloads: HashSet<u32>,
     dl_last_emit: HashMap<u32, Instant>,
     dl_meta: HashMap<u32, (String, String)>,
+    downloads_dir: PathBuf,
     extensions_dir: PathBuf,
     extensions: Vec<LoadedExtension>,
     disabled_extensions: HashSet<String>,
@@ -167,6 +168,7 @@ impl CefEngine {
                 canceled_downloads: HashSet::new(),
                 dl_last_emit: HashMap::new(),
                 dl_meta: HashMap::new(),
+                downloads_dir: default_downloads_dir(),
                 extensions_dir,
                 extensions,
                 disabled_extensions: HashSet::new(),
@@ -780,6 +782,34 @@ impl CefEngine {
     pub fn cancel_download(&self, id: u32) {
         if let Ok(mut shared) = self.shared.lock() {
             shared.canceled_downloads.insert(id);
+        }
+    }
+
+    pub fn set_downloads_dir(&self, dir: PathBuf) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.downloads_dir = dir;
+        }
+    }
+
+    /// Requests Chromium's native always-on-top Picture-in-Picture floating window for the primary video.
+    pub fn request_pip(&self, tab_id: TabId) {
+        let Some(browser) = self.browser_for(tab_id) else {
+            return;
+        };
+        let Some(frame) = browser.main_frame() else {
+            return;
+        };
+        let js = r#"(function(){const v=[...document.querySelectorAll('video')].find(x=>!x.paused&&x.readyState>0)||document.querySelector('video');if(!v)return;if(document.pictureInPictureElement){document.exitPictureInPicture().catch(()=>{});}else if(v.requestPictureInPicture){v.requestPictureInPicture().catch(()=>{});}})();"#;
+        frame.execute_java_script(Some(&CefString::from(js)), None, 0);
+    }
+
+    /// Forces a fresh `SetWindowPos` on the active CEF pane (e.g. after Win11 maximize/restore).
+    pub fn force_resize_active(&self) {
+        if let Some(id) = self.active_tab {
+            self.set_tab_visibility(id, true, self.last_bounds);
+        }
+        if let (Some(sec), Some(b)) = (self.last_secondary_tab, self.last_secondary_bounds) {
+            self.set_tab_visibility(sec, true, b);
         }
     }
 
@@ -1410,7 +1440,11 @@ wrap_download_handler! {
                 .map(|s| s.to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "descarga".to_string());
-            let dir = default_downloads_dir();
+            let dir = self
+                .shared
+                .lock()
+                .map(|s| s.downloads_dir.clone())
+                .unwrap_or_else(|_| default_downloads_dir());
             let _ = std::fs::create_dir_all(&dir);
             let target = unique_download_path(&dir, &name);
             let target_str = target.to_string_lossy().into_owned();
