@@ -8,16 +8,16 @@ use cef::rc::Rc as _;
 use cef::{
     App, BeforeDownloadCallback, Browser, BrowserSettings, Callback, CefString, CefStringList,
     Client, CommandLine, ContextMenuHandler, ContextMenuParams, DevToolsMessageObserver,
-    DisplayHandler, DownloadHandler, DownloadItem, DownloadItemCallback, DownloadImageCallback,
-    FocusHandler, Frame, Image, ImplApp, ImplBeforeDownloadCallback, ImplBinaryValue, ImplBrowser,
-    ImplBrowserHost, ImplClient, ImplCommandLine, ImplContextMenuHandler, ImplContextMenuParams,
-    ImplDevToolsMessageObserver, ImplDisplayHandler, ImplDownloadHandler, ImplDownloadItem,
-    ImplDownloadItemCallback, ImplDownloadImageCallback, ImplFocusHandler, ImplFrame, ImplImage,
-    ImplLifeSpanHandler, ImplLoadHandler, ImplRequest, ImplRequestHandler,
-    ImplResourceRequestHandler, ImplRunContextMenuCallback, LifeSpanHandler, LoadHandler,
-    LogSeverity, MenuModel, Point, Rect, Registration, Request, RequestHandler,
-    ResourceRequestHandler, ReturnValue, RunContextMenuCallback, RuntimeStyle, Settings,
-    WindowInfo, WrapApp, WrapClient, WrapContextMenuHandler, WrapDevToolsMessageObserver,
+    DictionaryValue, DisplayHandler, DownloadHandler, DownloadItem, DownloadItemCallback,
+    DownloadImageCallback, FocusHandler, Frame, Image, ImplApp, ImplBeforeDownloadCallback,
+    ImplBinaryValue, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandLine,
+    ImplContextMenuHandler, ImplContextMenuParams, ImplDevToolsMessageObserver, ImplDisplayHandler,
+    ImplDownloadHandler, ImplDownloadItem, ImplDownloadItemCallback, ImplDownloadImageCallback,
+    ImplFocusHandler, ImplFrame, ImplImage, ImplLifeSpanHandler, ImplLoadHandler, ImplRequest,
+    ImplRequestHandler, ImplResourceRequestHandler, ImplRunContextMenuCallback, LifeSpanHandler,
+    LoadHandler, LogSeverity, MenuModel, Point, PopupFeatures, Rect, Registration, Request,
+    RequestHandler, ResourceRequestHandler, ReturnValue, RunContextMenuCallback, RuntimeStyle,
+    Settings, WindowInfo, WindowOpenDisposition, WrapApp, WrapClient, WrapContextMenuHandler, WrapDevToolsMessageObserver,
     WrapDisplayHandler, WrapDownloadHandler, WrapDownloadImageCallback, WrapFocusHandler,
     WrapLifeSpanHandler, WrapLoadHandler, WrapRequestHandler, WrapResourceRequestHandler, api_hash,
     browser_host_create_browser, execute_process, initialize, shutdown, wrap_app, wrap_client,
@@ -1609,6 +1609,46 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let lower = url.to_ascii_lowercase();
+                // Keep window.opener intact ONLY for OAuth login popups that need postMessage.
+                let is_oauth = [
+                    "accounts.google.",
+                    "github.com/login/oauth",
+                    "login.microsoftonline.",
+                    "login.live.",
+                    "appleid.apple.",
+                    "discord.com/oauth2",
+                    "api.twitter.com/oauth",
+                    "facebook.com/v",
+                ]
+                .iter()
+                .any(|pat| lower.contains(pat));
+                if !is_oauth {
+                    let _ = self.event_tx.send(EngineEvent::OpenUrlInNewTab { url });
+                    return 1;
+                }
+            }
+            0
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser else {
                 return;

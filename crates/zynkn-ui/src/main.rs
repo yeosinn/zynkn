@@ -382,6 +382,14 @@ pub(crate) struct ZynknShell {
     pub(crate) sync_active_field: usize,
     pub(crate) sync_form_focus: FocusHandle,
     pub(crate) sync_status_msg: Option<(String, bool)>,
+    pub(crate) vault_entries: Vec<zynkn_engine::vault::VaultEntry>,
+    pub(crate) vault_revealed_ids: HashSet<u64>,
+    pub(crate) vault_site_input: String,
+    pub(crate) vault_user_input: String,
+    pub(crate) vault_pass_input: String,
+    pub(crate) vault_active_field: usize,
+    pub(crate) vault_form_focus: FocusHandle,
+    pub(crate) vault_status_msg: Option<(String, bool)>,
     pub(crate) update_status_msg: Option<(String, bool)>,
     pub(crate) dock_enabled: bool,
     pub(crate) dock_expanded: bool,
@@ -393,6 +401,7 @@ pub(crate) struct ZynknShell {
     drag_last_x: f32,
     drag_last_y: f32,
     drag_moved: bool,
+    last_scale: f32,
     app_foreground: bool,
     history_items: Vec<SavedHistoryItem>,
     pub(crate) ram_sort_desc: bool,
@@ -619,6 +628,14 @@ impl ZynknShell {
             sync_active_field: 1,
             sync_form_focus: cx.focus_handle(),
             sync_status_msg: None,
+            vault_entries: zynkn_engine::vault::load_vault(&resolve_profile_dir()),
+            vault_revealed_ids: HashSet::new(),
+            vault_site_input: String::new(),
+            vault_user_input: String::new(),
+            vault_pass_input: String::new(),
+            vault_active_field: 0,
+            vault_form_focus: cx.focus_handle(),
+            vault_status_msg: None,
             update_status_msg: None,
             dock_enabled,
             dock_expanded: false,
@@ -630,6 +647,7 @@ impl ZynknShell {
             drag_last_x: 0.0,
             drag_last_y: 0.0,
             drag_moved: false,
+            last_scale: 1.0,
             app_foreground: true,
             history_items,
             ram_sort_desc: true,
@@ -735,7 +753,7 @@ impl ZynknShell {
                     let mut drag_changed = false;
                     if let Some((drag_id, start_x, start_y)) = shell.dragging_tab {
                         if let Some(parent) = shell.parent_handle {
-                            let scale = 1.0_f32;
+                            let scale = shell.last_scale.max(1.0);
                             if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
                                 let mx = cx_px as f32 / scale;
                                 let my = cy_px as f32 / scale;
@@ -756,8 +774,8 @@ impl ZynknShell {
                                     let was_moved = shell.drag_moved;
                                     shell.drag_moved = false;
                                     drag_changed = true;
-                                    let outside_strip = my > TAB_STRIP_HEIGHT + 28.0
-                                        || my < -18.0
+                                    let outside_strip = my > TAB_STRIP_HEIGHT + 20.0
+                                        || my < -12.0
                                         || is_cursor_outside_window(parent);
                                     if was_moved && outside_strip {
                                         let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
@@ -1353,6 +1371,152 @@ impl ZynknShell {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn handle_vault_form_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        match key {
+            "tab" => {
+                self.vault_active_field = (self.vault_active_field + 1) % 3;
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                self.vault_add_entry(cx);
+                return;
+            }
+            _ => {}
+        }
+        let target = match self.vault_active_field {
+            0 => &mut self.vault_site_input,
+            1 => &mut self.vault_user_input,
+            _ => &mut self.vault_pass_input,
+        };
+        if ctrl && key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                target.push_str(&text.replace(['\r', '\n'], ""));
+                cx.notify();
+            }
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("a") {
+            target.clear();
+            cx.notify();
+            return;
+        }
+        match key {
+            "backspace" => {
+                target.pop();
+                cx.notify();
+            }
+            "space" if !ctrl && !event.keystroke.modifiers.alt => {
+                target.push(' ');
+                cx.notify();
+            }
+            _ if !ctrl && !event.keystroke.modifiers.alt => {
+                if let Some(ch) = event.keystroke.key_char.as_deref() {
+                    if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                        target.push_str(ch);
+                        cx.notify();
+                    }
+                } else if key.chars().count() == 1 {
+                    target.push_str(key);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn vault_generate_password(&mut self, cx: &mut Context<Self>) {
+        let pw = zynkn_engine::vault::generate_password(20, true);
+        cx.write_to_clipboard(ClipboardItem::new_string(pw.clone()));
+        self.vault_pass_input = pw;
+        self.vault_status_msg = Some((
+            "Clave segura de 20 caracteres generada y copiada al portapapeles.".to_string(),
+            true,
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn vault_add_entry(&mut self, cx: &mut Context<Self>) {
+        let site = self.vault_site_input.trim().to_string();
+        let user = self.vault_user_input.trim().to_string();
+        let pass = self.vault_pass_input.clone();
+        if site.is_empty() || user.is_empty() || pass.is_empty() {
+            self.vault_status_msg = Some((
+                "Completa sitio, usuario/correo y contraseña.".to_string(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
+        let next_id = self
+            .vault_entries
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        self.vault_entries.insert(
+            0,
+            zynkn_engine::vault::VaultEntry {
+                id: next_id,
+                site: site.clone(),
+                username: user,
+                password: pass,
+                notes: String::new(),
+                updated_at: format!("{next_id}"),
+            },
+        );
+        match zynkn_engine::vault::save_vault(&resolve_profile_dir(), &self.vault_entries) {
+            Ok(()) => {
+                self.vault_site_input.clear();
+                self.vault_user_input.clear();
+                self.vault_pass_input.clear();
+                self.vault_status_msg = Some((
+                    format!("Guardada «{site}» cifrada con Windows DPAPI."),
+                    true,
+                ));
+            }
+            Err(err) => {
+                self.vault_status_msg = Some((format!("Error al cifrar bóveda: {err}"), false));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_delete_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.vault_entries.retain(|e| e.id != id);
+        self.vault_revealed_ids.remove(&id);
+        match zynkn_engine::vault::save_vault(&resolve_profile_dir(), &self.vault_entries) {
+            Ok(()) => {
+                self.vault_status_msg = Some(("Credencial eliminada de la bóveda.".to_string(), true));
+            }
+            Err(err) => {
+                self.vault_status_msg = Some((format!("Error al guardar bóveda: {err}"), false));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_toggle_reveal(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.vault_revealed_ids.remove(&id) {
+            self.vault_revealed_ids.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_copy_text(&mut self, text: &str, msg: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        self.vault_status_msg = Some((msg.to_string(), true));
+        cx.notify();
     }
 
     pub(crate) fn register_sync_account(&mut self, cx: &mut Context<Self>) {
@@ -2171,8 +2335,10 @@ impl ZynknShell {
                 }
                 EngineEvent::BrowserFocused { tab_id } => {
                     if (self.state.active_tab == Some(tab_id) || self.split_tab == Some(tab_id))
-                        && self.omnibox_focused_at.elapsed() > Duration::from_millis(500)
+                        && self.omnibox_focused_at.elapsed() > Duration::from_millis(700)
                     {
+                        self.omnibox_editing = false;
+                        self.omnibox_dragging = false;
                         self.close_all_popups_except(None);
                         self.hovered_tab = None;
                         self.selected_suggestion = 0;
@@ -2182,6 +2348,18 @@ impl ZynknShell {
                             self.omnibox_anchor = len;
                             self.omnibox_cursor = len;
                         }
+                    }
+                }
+                EngineEvent::OpenUrlInNewTab { url } => {
+                    let ws = self.state.active_workspace;
+                    let new_id = self.state.create_tab(ws, None, "Cargando…", &url);
+                    if self.state.select_tab(new_id).is_ok() {
+                        self.omnibox_editing = false;
+                        self.omnibox_text = url;
+                        let len = self.omnibox_text.chars().count();
+                        self.omnibox_anchor = len;
+                        self.omnibox_cursor = len;
+                        self.touch_mru(new_id);
                     }
                 }
                 EngineEvent::FaviconReady { domain, png_bytes } => {
@@ -2424,6 +2602,7 @@ impl ZynknShell {
 
         let vp = window.viewport_size();
         let scale = window.scale_factor();
+        self.last_scale = scale.max(1.0);
         let chrome_h = self.current_chrome_height();
         let vp_w = f32::from(vp.width);
         let vp_h = (f32::from(vp.height) - chrome_h).max(1.0);
@@ -2498,6 +2677,7 @@ impl ZynknShell {
         };
         let minimized = is_window_minimized(parent) || !self.app_foreground;
         let scale = window.scale_factor();
+        self.last_scale = scale.max(1.0);
         let vp_w = f32::from(window.viewport_size().width);
         let vp_h = f32::from(window.viewport_size().height);
         self.last_vp_w = vp_w;
@@ -4968,8 +5148,13 @@ fn word_bounds_around(s: &str, char_idx: usize) -> (usize, usize) {
 }
 
 pub(crate) fn extract_domain(url: &str) -> String {
-    if url.starts_with("file://") {
-        if url.ends_with("/welcome.html") {
+    let lower = url.to_ascii_lowercase().replace('\\', "/");
+    if lower.starts_with("file://") {
+        let base = lower
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(&lower);
+        if base.ends_with("/welcome.html") || base == "file:///welcome.html" {
             return "zynkn://inicio".to_string();
         }
         return "Archivo local".to_string();

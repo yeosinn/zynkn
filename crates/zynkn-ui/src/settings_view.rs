@@ -15,6 +15,7 @@ pub(crate) enum SettingsSection {
     General,
     Appearance,
     Privacy,
+    Passwords,
     Extensions,
     Downloads,
     Sync,
@@ -23,12 +24,13 @@ pub(crate) enum SettingsSection {
 
 impl SettingsSection {
     const ALL: &[Self] = &[
+        Self::Sync,
         Self::General,
         Self::Appearance,
         Self::Privacy,
+        Self::Passwords,
         Self::Extensions,
         Self::Downloads,
-        Self::Sync,
         Self::Updates,
     ];
 
@@ -37,9 +39,10 @@ impl SettingsSection {
             Self::General => "General",
             Self::Appearance => "Apariencia",
             Self::Privacy => "Privacidad y Seguridad",
+            Self::Passwords => "Contraseñas",
             Self::Extensions => "Extensiones",
             Self::Downloads => "Descargas",
-            Self::Sync => "Cuenta y Sync",
+            Self::Sync => "Account Hub",
             Self::Updates => "Actualizaciones",
         }
     }
@@ -49,9 +52,10 @@ impl SettingsSection {
             Self::General => icons::SETTINGS,
             Self::Appearance => icons::SPARKLES,
             Self::Privacy => icons::SHIELD,
+            Self::Passwords => icons::KEY,
             Self::Extensions => icons::PUZZLE,
             Self::Downloads => icons::DOWNLOAD,
-            Self::Sync => icons::CLOUD,
+            Self::Sync => icons::USER,
             Self::Updates => icons::ARROW_UP_CIRCLE,
         }
     }
@@ -125,6 +129,9 @@ pub(crate) fn render_settings_page(
             let badge = match sec {
                 SettingsSection::Downloads if active_downloads > 0 => {
                     Some(format!("{active_downloads}"))
+                }
+                SettingsSection::Passwords if !shell.vault_entries.is_empty() => {
+                    Some(format!("{}", shell.vault_entries.len()))
                 }
                 SettingsSection::Extensions if !shell.extensions.is_empty() => {
                     Some(format!("{enabled_exts}/{}", shell.extensions.len()))
@@ -209,6 +216,7 @@ pub(crate) fn render_settings_page(
         SettingsSection::General => render_general(shell, accent, cx).into_any_element(),
         SettingsSection::Appearance => render_appearance(shell, accent, cx).into_any_element(),
         SettingsSection::Privacy => render_privacy(shell, accent, cx).into_any_element(),
+        SettingsSection::Passwords => render_passwords(shell, accent, cx).into_any_element(),
         SettingsSection::Extensions => render_extensions(shell, accent, cx).into_any_element(),
         SettingsSection::Downloads => render_downloads(shell, accent, cx).into_any_element(),
         SettingsSection::Sync => render_sync(shell, accent, cx).into_any_element(),
@@ -1051,6 +1059,483 @@ fn render_downloads(
         }))
 }
 
+fn render_passwords(
+    shell: &ZynknShell,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+) -> impl IntoElement {
+    use zynkn_engine::vault::{find_reused_passwords, password_strength};
+
+    let entries = shell.vault_entries.clone();
+    let reused_ids = find_reused_passwords(&entries);
+    let weak_count = entries
+        .iter()
+        .filter(|e| password_strength(&e.password).0 <= 1)
+        .count();
+    let active_field = shell.vault_active_field;
+    let site_val = shell.vault_site_input.clone();
+    let user_val = shell.vault_user_input.clone();
+    let pass_val = shell.vault_pass_input.clone();
+    let pass_masked: String = "•".repeat(pass_val.chars().count());
+    let focus_handle = shell.vault_form_focus.clone();
+    let status = shell.vault_status_msg.clone();
+
+    let vfield = |id: &'static str,
+                  idx: usize,
+                  label: &'static str,
+                  value: String,
+                  placeholder: &'static str,
+                  fh: gpui::FocusHandle,
+                  cx: &mut Context<ZynknShell>| {
+        let focused = active_field == idx;
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(label))
+            .child(
+                div()
+                    .id(id)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |s, _, window, cx| {
+                            if let Some(active) = s.state.active_tab {
+                                s.engine.set_browser_focus(active, false);
+                            }
+                            s.vault_active_field = idx;
+                            window.focus(&fh, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(0x101218))
+                    .border_1()
+                    .border_color(if focused {
+                        rgb(accent)
+                    } else {
+                        rgb(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_xs()
+                    .text_color(rgb(if value.is_empty() {
+                        TEXT_DIM
+                    } else {
+                        TEXT_PRIMARY
+                    }))
+                    .cursor_text()
+                    .child(if value.is_empty() {
+                        placeholder.to_string()
+                    } else if focused {
+                        format!("{value}|")
+                    } else {
+                        value
+                    }),
+            )
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        // Security audit summary strip
+        .child(
+            div()
+                .flex()
+                .gap(px(10.0))
+                .child(
+                    card().flex_1().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Guardadas"))
+                            .child(icons::icon(icons::KEY, 14.0, accent)),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("{}", entries.len())),
+                    ),
+                )
+                .child(
+                    card().flex_1().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Débiles"))
+                            .child(icons::icon(
+                                icons::SHIELD,
+                                14.0,
+                                if weak_count == 0 { 0x34D399 } else { 0xFBBF24 },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if weak_count == 0 { 0x34D399 } else { 0xFBBF24 }))
+                            .child(format!("{weak_count}")),
+                    ),
+                )
+                .child(
+                    card().flex_1().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Reutilizadas"))
+                            .child(icons::icon(
+                                icons::LOCK,
+                                14.0,
+                                if reused_ids.is_empty() { 0x34D399 } else { 0xF87171 },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if reused_ids.is_empty() { 0x34D399 } else { 0xF87171 }))
+                            .child(format!("{}", reused_ids.len())),
+                    ),
+                ),
+        )
+        // Add credential form (DPAPI-encrypted on save)
+        .child(
+            card()
+                .id("vault-form-root")
+                .track_focus(&focus_handle)
+                .on_key_down(cx.listener(ZynknShell::handle_vault_form_key))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(icons::icon(icons::LOCK, 15.0, accent))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child("Bóveda cifrada local (Windows DPAPI)"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("vault-gen-pw")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.vault_generate_password(cx);
+                                }))
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(rgb(BG_PILL))
+                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::SPARKLES, 12.0, accent))
+                                .child("Generar clave (20)"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(vfield(
+                            "vf-site",
+                            0,
+                            "Sitio web",
+                            site_val,
+                            "github.com",
+                            focus_handle.clone(),
+                            cx,
+                        ))
+                        .child(vfield(
+                            "vf-user",
+                            1,
+                            "Usuario / Correo",
+                            user_val,
+                            "tu@correo.com",
+                            focus_handle.clone(),
+                            cx,
+                        ))
+                        .child(vfield(
+                            "vf-pass",
+                            2,
+                            "Contraseña",
+                            pass_masked,
+                            "••••••••",
+                            focus_handle,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pt(px(2.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_DIM))
+                                .child("Pulsa Tab para cambiar campo y Enter para guardar. Cifrado vinculado a tu usuario de Windows."),
+                        )
+                        .child(
+                            div()
+                                .id("vault-save-btn")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.vault_add_entry(cx);
+                                }))
+                                .h(px(30.0))
+                                .px(px(14.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(accent))
+                                .hover(|s| s.opacity(0.92))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0x0E0F12))
+                                .cursor_pointer()
+                                .child("Guardar en bóveda"),
+                        ),
+                )
+                .when_some(status, |el, (msg, ok)| {
+                    el.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(rgba(if ok { 0x34D3991A } else { 0xFBBF241A }))
+                            .text_xs()
+                            .text_color(rgb(if ok { 0x34D399 } else { 0xFBBF24 }))
+                            .child(msg),
+                    )
+                }),
+        )
+        // Saved credentials list
+        .when(entries.is_empty(), |el| {
+            el.child(
+                card().child(
+                    div()
+                        .py(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.0))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child(icons::icon(icons::KEY, 14.0, TEXT_DIM))
+                        .child("Tu bóveda está vacía. Añade tu primera credencial arriba."),
+                ),
+            )
+        })
+        .children(entries.iter().take(18).map(|entry| {
+            let id = entry.id;
+            let revealed = shell.vault_revealed_ids.contains(&id);
+            let (score, strength_lbl) = password_strength(&entry.password);
+            let is_reused = reused_ids.contains(&id);
+            let user_copy = entry.username.clone();
+            let pass_copy = entry.password.clone();
+            let strength_color = match score {
+                0 | 1 => 0xF87171,
+                2 => 0xFBBF24,
+                _ => 0x34D399,
+            };
+            card().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(30.0))
+                            .h(px(30.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .bg(rgba((accent << 8) | 0x22))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(accent))
+                            .child(
+                                entry
+                                    .site
+                                    .chars()
+                                    .next()
+                                    .map(|c| c.to_ascii_uppercase().to_string())
+                                    .unwrap_or_else(|| "?".to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child(entry.site.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded_full()
+                                            .bg(rgba((strength_color << 8) | 0x22))
+                                            .text_xs()
+                                            .text_color(rgb(strength_color))
+                                            .child(strength_lbl),
+                                    )
+                                    .when(is_reused, |r| {
+                                        r.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded_full()
+                                                .bg(rgba(0xF8717126))
+                                                .text_xs()
+                                                .text_color(rgb(0xF87171))
+                                                .child("Reutilizada"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(format!(
+                                        "{}  ·  {}",
+                                        entry.username,
+                                        if revealed {
+                                            entry.password.clone()
+                                        } else {
+                                            "••••••••••••".to_string()
+                                        }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ve-rev-{id}")))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.vault_toggle_reveal(id, cx);
+                                    }))
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(BG_PILL))
+                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icons::icon(
+                                        if revealed { icons::EYE_OFF } else { icons::EYE },
+                                        13.0,
+                                        TEXT_PRIMARY,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ve-cu-{id}")))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.vault_copy_text(&user_copy, "Usuario copiado.", cx);
+                                    }))
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(BG_PILL))
+                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .cursor_pointer()
+                                    .child("Usuario"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ve-cp-{id}")))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.vault_copy_text(&pass_copy, "Contraseña copiada.", cx);
+                                    }))
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgba((accent << 8) | 0x26))
+                                    .hover(|s| s.bg(rgba((accent << 8) | 0x42)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::COPY, 12.0, accent))
+                                    .child("Clave"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ve-del-{id}")))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.vault_delete_entry(id, cx);
+                                    }))
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded(px(7.0))
+                                    .hover(|s| s.bg(rgba(0xFF4E4530)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::TRASH, 13.0, 0xFF8A84)),
+                            ),
+                    ),
+            )
+        }))
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(TEXT_DIM))
+                .child("Nota: las contraseñas se cifran en disco con Windows DPAPI (vault.dpapi). El autocompletado directo en formularios web está previsto para la próxima versión."),
+        )
+}
+
 fn render_sync(
     shell: &ZynknShell,
     accent: u32,
@@ -1063,6 +1548,14 @@ fn render_sync(
     let email_val = shell.sync_email.clone();
     let pass_masked: String = "•".repeat(shell.sync_password_input.chars().count());
     let focus_handle = shell.sync_form_focus.clone();
+    let initial = email_val
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "Z".to_string());
+    let vault_count = shell.vault_entries.len();
+    let blocked_count = shell.blocked_requests;
 
     let field_box = |id: &'static str,
                      idx: usize,
@@ -1120,243 +1613,373 @@ fn render_sync(
             )
     };
 
-    card()
-        .id("sync-card-root")
-        .track_focus(&focus_handle)
-        .on_key_down(cx.listener(ZynknShell::handle_sync_form_key))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icons::icon(icons::LOCK, 16.0, accent))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child("Cuenta ZynkN & Sync (Axum + PostgreSQL 17)"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("ssync-check")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.check_sync_server_health(cx);
-                        }))
-                        .h(px(28.0))
-                        .px(px(11.0))
-                        .rounded(px(8.0))
-                        .bg(rgb(BG_PILL))
-                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .cursor_pointer()
-                        .child(icons::icon(icons::REFRESH, 12.5, accent))
-                        .child("Probar conexión"),
-                ),
-        )
-        .when(!signed_in, |el| {
-            let fh0 = focus_handle.clone();
-            let fh1 = focus_handle.clone();
-            let fh2 = focus_handle.clone();
-            el.child(field_box(
-                "ssync-url",
-                0,
-                "Servidor (HTTPS)",
-                url_val.clone(),
-                "https://n.zynkapp.es",
-                fh0,
-                cx,
-            ))
-            .child(field_box(
-                "ssync-email",
-                1,
-                "Correo electrónico",
-                email_val.clone(),
-                "tu@correo.com",
-                fh1,
-                cx,
-            ))
-            .child(field_box(
-                "ssync-pass",
-                2,
-                "Contraseña (mínimo 8 caracteres)",
-                pass_masked,
-                "••••••••",
-                fh2,
-                cx,
-            ))
+    let hub_tile = |id: &'static str,
+                    ico: &'static [u8],
+                    title: &'static str,
+                    sub: String,
+                    target: SettingsSection,
+                    cx: &mut Context<ZynknShell>| {
+        card()
+            .id(id)
+            .flex_1()
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(accent)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.settings_page = Some(target);
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
-                    .gap(px(8.0))
-                    .pt(px(4.0))
-                    .child(
-                        div()
-                            .id("ssync-login")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.login_sync_account(cx);
-                            }))
-                            .h(px(32.0))
-                            .px(px(14.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(accent))
-                            .hover(|s| s.opacity(0.92))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x0E0F12))
-                            .cursor_pointer()
-                            .child("Iniciar sesión"),
-                    )
-                    .child(
-                        div()
-                            .id("ssync-register")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.register_sync_account(cx);
-                            }))
-                            .h(px(32.0))
-                            .px(px(14.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(BG_PILL))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .child("Crear cuenta"),
-                    ),
-            )
-        })
-        .when(signed_in, |el| {
-            el.child(
-                div()
-                    .p(px(11.0))
-                    .rounded(px(10.0))
-                    .bg(rgba(0x34D39914))
-                    .border_1()
-                    .border_color(rgba(0x34D39944))
-                    .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(px(9.0))
+                    .child(icons::icon(ico, 15.0, accent))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT_PRIMARY))
-                                    .child(format!("Conectado: {}", shell.sync_email)),
+                                    .child(title),
+                            )
+                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(sub)),
+                    ),
+            )
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        // Profile Hero Card
+        .child(
+            card().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w(px(44.0))
+                            .h(px(44.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(if signed_in { 0x34D399 } else { accent }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if signed_in {
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x0E0F12))
+                                    .child(initial)
+                                    .into_any_element()
+                            } else {
+                                icons::icon(icons::USER, 20.0, 0x0E0F12).into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(if signed_in {
+                                        email_val.clone()
+                                    } else {
+                                        "Invitado local · ZynkN Account Hub".to_string()
+                                    }),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format!(
-                                        "{} · revisión {}",
-                                        shell.sync_server_url, shell.sync_revision
-                                    )),
+                                    .text_color(rgb(if signed_in { 0x34D399 } else { TEXT_MUTED }))
+                                    .child(if signed_in {
+                                        format!("Sesión activa en {} · revisión {}", url_val, shell.sync_revision)
+                                    } else {
+                                        format!("Inicia sesión o regístrate en {}", url_val)
+                                    }),
                             ),
                     )
                     .child(
                         div()
-                            .id("ssync-logout")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.logout_sync_account(cx);
-                            }))
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(rgba(0xFF4E4528))
-                            .hover(|s| s.bg(rgba(0xFF4E4544)))
                             .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(rgb(0xFF8A84))
-                            .cursor_pointer()
-                            .child("Cerrar sesión"),
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("ssync-check")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.check_sync_server_health(cx);
+                                    }))
+                                    .h(px(28.0))
+                                    .px(px(11.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(BG_PILL))
+                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::REFRESH, 12.5, accent))
+                                    .child("Probar API"),
+                            )
+                            .when(signed_in, |el| {
+                                el.child(
+                                    div()
+                                        .id("ssync-logout")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.logout_sync_account(cx);
+                                        }))
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(rgba(0xFF4E4528))
+                                        .hover(|s| s.bg(rgba(0xFF4E4544)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(0xFF8A84))
+                                        .cursor_pointer()
+                                        .child("Cerrar sesión"),
+                                )
+                            }),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.0))
+            ),
+        )
+        // Auth / Sync Card
+        .child(
+            card()
+                .id("sync-card-root")
+                .track_focus(&focus_handle)
+                .on_key_down(cx.listener(ZynknShell::handle_sync_form_key))
+                .when(!signed_in, |el| {
+                    let fh0 = focus_handle.clone();
+                    let fh1 = focus_handle.clone();
+                    let fh2 = focus_handle.clone();
+                    el.child(field_box(
+                        "ssync-url",
+                        0,
+                        "Servidor (HTTPS)",
+                        url_val.clone(),
+                        "https://n.zynkapp.es",
+                        fh0,
+                        cx,
+                    ))
+                    .child(field_box(
+                        "ssync-email",
+                        1,
+                        "Correo electrónico",
+                        email_val.clone(),
+                        "tu@correo.com",
+                        fh1,
+                        cx,
+                    ))
+                    .child(field_box(
+                        "ssync-pass",
+                        2,
+                        "Contraseña (mínimo 8 caracteres)",
+                        pass_masked,
+                        "••••••••",
+                        fh2,
+                        cx,
+                    ))
                     .child(
                         div()
-                            .id("ssync-push")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.sync_push_now(cx);
-                            }))
-                            .h(px(32.0))
-                            .px(px(14.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(accent))
-                            .hover(|s| s.opacity(0.92))
                             .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x0E0F12))
-                            .cursor_pointer()
-                            .child("Subir copia (Push)"),
+                            .gap(px(8.0))
+                            .pt(px(4.0))
+                            .child(
+                                div()
+                                    .id("ssync-login")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.login_sync_account(cx);
+                                    }))
+                                    .h(px(32.0))
+                                    .px(px(14.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(accent))
+                                    .hover(|s| s.opacity(0.92))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x0E0F12))
+                                    .cursor_pointer()
+                                    .child("Iniciar sesión"),
+                            )
+                            .child(
+                                div()
+                                    .id("ssync-register")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.register_sync_account(cx);
+                                    }))
+                                    .h(px(32.0))
+                                    .px(px(14.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(BG_PILL))
+                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .child("Crear cuenta"),
+                            ),
                     )
-                    .child(
+                })
+                .when(signed_in, |el| {
+                    el.child(
                         div()
-                            .id("ssync-pull")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.sync_pull_now(cx);
-                            }))
-                            .h(px(32.0))
-                            .px(px(14.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(BG_PILL))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(icons::icon(icons::CLOUD, 14.0, accent))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .child("Sincronización en la nube"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child("Sube o restaura pestañas, espacios y marcadores en PostgreSQL 17."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("ssync-push")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.sync_push_now(cx);
+                                            }))
+                                            .h(px(32.0))
+                                            .px(px(14.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgb(accent))
+                                            .hover(|s| s.opacity(0.92))
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x0E0F12))
+                                            .cursor_pointer()
+                                            .child("Subir copia (Push)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ssync-pull")
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.sync_pull_now(cx);
+                                            }))
+                                            .h(px(32.0))
+                                            .px(px(14.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgb(BG_PILL))
+                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .cursor_pointer()
+                                            .child("Descargar copia (Pull)"),
+                                    ),
+                            ),
+                    )
+                })
+                .when_some(status, |el, (msg, ok)| {
+                    el.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(rgba(if ok { 0x34D3991A } else { 0xFBBF241A }))
                             .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .child("Descargar copia (Pull)"),
-                    ),
-            )
-        })
-        .when_some(status, |el, (msg, ok)| {
-            el.child(
-                div()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(if ok { 0x34D3991A } else { 0xFBBF241A }))
-                    .text_xs()
-                    .text_color(rgb(if ok { 0x34D399 } else { 0xFBBF24 }))
-                    .child(msg),
-            )
-        })
+                            .text_color(rgb(if ok { 0x34D399 } else { 0xFBBF24 }))
+                            .child(msg),
+                    )
+                }),
+        )
+        // Account Hub quick links grid
+        .child(
+            div()
+                .flex()
+                .gap(px(10.0))
+                .child(hub_tile(
+                    "hub-go-pw",
+                    icons::KEY,
+                    "Gestor de contraseñas",
+                    format!("{vault_count} guardada(s) · DPAPI"),
+                    SettingsSection::Passwords,
+                    cx,
+                ))
+                .child(hub_tile(
+                    "hub-go-priv",
+                    icons::SHIELD,
+                    "Escudo y privacidad",
+                    format!("{blocked_count} bloqueado(s)"),
+                    SettingsSection::Privacy,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(10.0))
+                .child(hub_tile(
+                    "hub-go-ext",
+                    icons::PUZZLE,
+                    "Extensiones v1",
+                    format!("{} instalada(s)", shell.extensions.len()),
+                    SettingsSection::Extensions,
+                    cx,
+                ))
+                .child(hub_tile(
+                    "hub-go-upd",
+                    icons::ARROW_UP_CIRCLE,
+                    "Actualizaciones",
+                    format!("ZynkN v{}", env!("CARGO_PKG_VERSION")),
+                    SettingsSection::Updates,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .text_xs()
                 .text_color(rgb(TEXT_DIM))
-                .child("Consejo: pulsa Tab para cambiar de campo y Enter para iniciar sesión. Contraseña protegida con Argon2id en PostgreSQL 17 (el token local nunca se sube al snapshot)."),
+                .child("Contraseña protegida con Argon2id en PostgreSQL 17. Pulsa Tab para cambiar de campo y Enter para entrar."),
         )
 }
 

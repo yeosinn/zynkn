@@ -2,10 +2,10 @@
 ; Compilar con: installer\build-release.ps1 (o ISCC.exe installer\zynkn.iss)
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 #ifndef StageDir
-  #define StageDir "..\dist\ZynkN-v0.1.0-win64"
+  #define StageDir "..\dist\ZynkN-v0.1.1-win64"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"

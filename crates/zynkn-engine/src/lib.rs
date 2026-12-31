@@ -7,6 +7,7 @@ pub mod cloud;
 pub mod extensions;
 pub mod metrics;
 pub mod translate;
+pub mod vault;
 
 #[cfg(feature = "cef-backend")]
 pub mod cef_backend;
@@ -145,6 +146,9 @@ pub enum EngineEvent {
     DownloadUpdated(DownloadInfo),
     BlockedTracker {
         total_blocked: u64,
+    },
+    OpenUrlInNewTab {
+        url: String,
     },
     TabClosed {
         tab_id: TabId,

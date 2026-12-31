@@ -31,8 +31,8 @@ pub const MEDIA_PADDING: f32 = 16.0;
 pub const PREVIEW_POPUP_WIDTH: f32 = 276.0;
 pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 248.0;
 pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 90.0;
-pub const SETTINGS_POPUP_WIDTH: f32 = 318.0;
-pub const SETTINGS_POPUP_HEIGHT: f32 = 598.0;
+pub const SETTINGS_POPUP_WIDTH: f32 = 324.0;
+pub const SETTINGS_POPUP_HEIGHT: f32 = 668.0;
 pub const BOOKMARKS_POPUP_WIDTH: f32 = 332.0;
 pub const RAM_POPUP_WIDTH: f32 = 358.0;
 pub const WORKSPACES_POPUP_WIDTH: f32 = 282.0;
@@ -668,7 +668,7 @@ impl Render for TabPreviewPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         let domain = extract_domain(&tab.url);
-        let fav = if tab.url.starts_with("file://") && tab.url.ends_with("/welcome.html") {
+        let fav = if domain == "zynkn://inicio" {
             Some(app_icon)
         } else {
             fav
@@ -1921,6 +1921,9 @@ impl Render for SettingsPopup {
             theme_mode,
             translate_lang,
             app_icon,
+            sync_email,
+            sync_signed_in,
+            sync_revision,
         ) = shell_entity.read_with(cx, |s, _| {
             let tm = s
                 .state
@@ -1937,11 +1940,21 @@ impl Render for SettingsPopup {
                 tm,
                 s.translate_lang,
                 s.app_icon_image.clone(),
+                s.sync_email.clone(),
+                !s.sync_token.is_empty(),
+                s.sync_revision,
             )
         });
         let accent = accent_enum.hex();
+        let account_initial = sync_email
+            .trim()
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_else(|| "Z".to_string());
 
         let sh_close = self.shell.clone();
+        let sh_account = self.shell.clone();
         let sh_sleep = self.shell.clone();
         let sh_bm = self.shell.clone();
         let sh_ram = self.shell.clone();
@@ -1995,6 +2008,109 @@ impl Render for SettingsPopup {
                             .child(popup_close_btn("set-close", sh_close, |s| {
                                 s.settings_popup_open = false;
                             })),
+                    )
+                    // Full-width horizontal Account Hub banner card
+                    .child(
+                        div()
+                            .id("set-account-banner")
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let _ = sh_account.update(cx, |s, cx| {
+                                    s.settings_popup_open = false;
+                                    s.settings_page = Some(crate::settings_view::SettingsSection::Sync);
+                                    cx.notify();
+                                });
+                            })
+                            .w_full()
+                            .p(px(10.0))
+                            .rounded(px(12.0))
+                            .bg(rgba(if sync_signed_in {
+                                0x34D39914
+                            } else {
+                                (accent << 8) | 0x16
+                            }))
+                            .border_1()
+                            .border_color(rgba(if sync_signed_in {
+                                0x34D39944
+                            } else {
+                                (accent << 8) | 0x38
+                            }))
+                            .hover(|s| s.bg(rgba(0xFFFFFF12)))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .w(px(34.0))
+                                    .h(px(34.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(if sync_signed_in { 0x34D399 } else { accent }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if sync_signed_in {
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(0x0E0F12))
+                                            .child(account_initial)
+                                            .into_any_element()
+                                    } else {
+                                        icons::icon(icons::USER, 16.0, 0x0E0F12).into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child(if sync_signed_in {
+                                                sync_email.clone()
+                                            } else {
+                                                "Cuenta ZynkN".to_string()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .text_color(rgb(if sync_signed_in {
+                                                0x34D399
+                                            } else {
+                                                TEXT_MUTED
+                                            }))
+                                            .child(if sync_signed_in {
+                                                format!("Sync activo · rev {sync_revision}")
+                                            } else {
+                                                "Iniciar sesión · Account Hub".to_string()
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgba(0xFFFFFF14))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(if sync_signed_in { "Abrir" } else { "Entrar" }),
+                            ),
                     )
                     // Accent color picker
                     .child(
