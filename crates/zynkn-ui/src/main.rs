@@ -3773,28 +3773,27 @@ impl ZynknShell {
         if !is_live {
             return (0.0, false);
         }
-        let renderer_pool = (self.state.perf.total_process_tree_ram_mb
-            - self.state.perf.ui_process_ram_mb)
-            .max(20.0);
-        let weight_for = |id: TabId| -> f64 {
-            let (heap, nodes) = self.tab_heap_metrics.get(&id).copied().unwrap_or((16.0, 400));
-            (heap + 28.0 + (nodes as f64 / 400.0).min(45.0)).max(24.0)
+        // Compute each tab's own independent estimate from measured JS heap + DOM nodes so closing
+        // sibling tabs NEVER dumps WebView2's shared GPU/browser/network memory onto the last tab.
+        let url = self
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.url.as_str())
+            .unwrap_or("");
+        let is_local = url.starts_with("file:///") || url.starts_with("zynkn://");
+        let base_mb = if is_local { 14.0 } else { 28.0 };
+        let measured = if let Some(&(heap, nodes)) = self.tab_heap_metrics.get(&tab_id) {
+            (heap * 1.4) + base_mb + (nodes as f64 / 450.0).min(40.0)
+        } else if is_local {
+            22.0
+        } else {
+            42.0
         };
-        let mut total_weight = 0.0;
-        let mut target_weight = weight_for(tab_id);
-        for t in &self.state.tabs {
-            if self.engine.has_live_browser(t.id) {
-                let w = weight_for(t.id);
-                total_weight += w;
-                if t.id == tab_id {
-                    target_weight = w;
-                }
-            }
-        }
-        if total_weight <= 0.0 {
-            return (0.0, true);
-        }
-        ((renderer_pool * (target_weight / total_weight)).max(1.0), true)
+        let cap = (self.state.perf.total_process_tree_ram_mb - self.state.perf.ui_process_ram_mb)
+            .max(16.0);
+        (measured.clamp(12.0, cap), true)
     }
 
     pub(crate) fn tab_memory_rows(&self) -> Vec<(Tab, f64, bool)> {

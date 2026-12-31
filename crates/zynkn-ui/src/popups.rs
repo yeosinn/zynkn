@@ -1429,7 +1429,7 @@ impl Render for RamPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let (rows, sort_desc, ui_mb, total_mb, procs, accent, favicons) =
+        let (rows, sort_desc, ui_mb, total_mb, _procs, accent, favicons) =
             shell_entity.read_with(cx, |s, _| {
                 let (_, _, accent, _) = s.current_workspace();
                 let mut rows = s.tab_memory_rows();
@@ -1450,6 +1450,9 @@ impl Render for RamPopup {
             });
 
         let max_ram = rows.iter().map(|r| r.1).fold(1.0_f64, f64::max);
+        let bar_scale = max_ram.max(140.0);
+        let tabs_sum_mb: f64 = rows.iter().map(|r| r.1).sum();
+        let engine_mb = (total_mb - ui_mb - tabs_sum_mb).max(0.0);
         let live_count = rows.iter().filter(|r| r.2).count();
         let sh_sort = self.shell.clone();
         let sh_close = self.shell.clone();
@@ -1544,7 +1547,7 @@ impl Render for RamPopup {
                                 let tid = tab.id;
                                 let is_sleep = tab.status == TabStatus::Sleeping;
                                 let frac = if is_live {
-                                    (ram_mb / max_ram).clamp(0.05, 1.0) as f32
+                                    (ram_mb / bar_scale).clamp(0.04, 1.0) as f32
                                 } else {
                                     0.0
                                 };
@@ -1683,7 +1686,7 @@ impl Render for RamPopup {
                             .text_xs()
                             .text_color(rgb(TEXT_DIM))
                             .child(format!(
-                                "{live_count} vivas · {procs} procs · UI {ui_mb:.0} MB"
+                                "{live_count} vivas · UI {ui_mb:.0} MB · Motor {engine_mb:.0} MB"
                             ))
                             .child(
                                 div()
