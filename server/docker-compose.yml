@@ -1,25 +1,75 @@
 services:
-  zynkn-sync:
-    build: .
-    container_name: zynkn-sync
+  db:
+    image: postgres:17-alpine
+    container_name: zynkn-db
     restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-zynkn}
+      POSTGRES_USER: ${POSTGRES_USER:-zynkn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - zynkn-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-zynkn} -d ${POSTGRES_DB:-zynkn}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 256m
+    networks:
+      - internal
+
+  api:
+    build: .
+    container_name: zynkn-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     read_only: true
     security_opt:
       - no-new-privileges:true
-    mem_limit: 256m
+    mem_limit: 128m
     tmpfs:
       - /tmp
     environment:
-      - SYNC_PORT=${SYNC_PORT:-18420}
-      - DATA_DIR=/data
-      - UPDATES_DIR=/updates
-      - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-}
+      SYNC_PORT: ${SYNC_PORT:-18420}
+      DATABASE_URL: postgres://${POSTGRES_USER:-zynkn}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-zynkn}
+      UPDATES_DIR: /updates
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-}
+      RUST_LOG: ${RUST_LOG:-info}
     ports:
-      # Bound to loopback so only Cloudflare Tunnel / reverse proxy can reach it.
+      # Bound to loopback so zero host port conflicts occur; expose via Cloudflare Tunnel or Caddy.
       - "127.0.0.1:${SYNC_PORT:-18420}:${SYNC_PORT:-18420}"
     volumes:
-      - zynkn-sync-data:/data
       - ./updates:/updates:ro
+    networks:
+      - internal
+
+  # Optional profile: serves the static ZynkN landing page + HTTPS API proxy on 80/443
+  # Start with: docker compose --profile caddy up -d --build
+  caddy:
+    image: caddy:2-alpine
+    container_name: zynkn-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../website:/srv/www:ro
+      - zynkn-caddy-data:/data
+      - zynkn-caddy-config:/config
+    networks:
+      - internal
 
 volumes:
-  zynkn-sync-data:
+  zynkn-pgdata:
+  zynkn-caddy-data:
+  zynkn-caddy-config:
+
+networks:
+  internal:
+    driver: bridge

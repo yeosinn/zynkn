@@ -1,7 +1,7 @@
-node_modules
+target/
 *.log
 *.tmp
 .env
 updates/
-data/
+server.mjs
 server.test.mjs

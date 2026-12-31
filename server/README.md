@@ -1,59 +1,54 @@
-# ZynkN Sync & Updates Server (Docker + Cloudflare)
+# ZynkN Server — Rust (`Axum`) + `PostgreSQL 17` + `Argon2id`
 
-Servidor ligero de sincronización cifrada (E2EE) y manifiesto de actualizaciones sin dependencias externas (`node:22-alpine`).
-Guarda *blobs* opacos cifrados en el cliente, así que la VPS nunca lee tus pestañas ni marcadores en texto plano.
+Backend oficial de ZynkN para sincronización cifrada extremo a extremo (E2EE), registro de sesiones por dispositivo, manifiesto de actualizaciones y catálogo de extensiones.
 
-## Características
-- **E2EE opaco** con control de versiones (`baseRevision` → `409 revision_conflict`) y hash `sha256`.
-- **Seguridad:** `scryptSync` + `timingSafeEqual`, sesiones con expiración de 30 días, revocación en `/v1/auth/logout`, borrado de cuenta `DELETE /v1/account`, rate-limiting por IP en `/v1/auth/*`, cabeceras de seguridad (`nosniff`, `DENY`, `no-referrer`), contenedor `read_only` + `no-new-privileges` + límite de `256 MB` RAM.
-- **Actualizaciones:** sirve `./updates/latest.json` (generado por `installer/build-release.ps1`) en `GET /v1/updates/latest.json`.
+## Stack
 
-## Despliegue en tu VPS (`/home/Proyectos/ZynkN`)
+- **API:** Rust 2024 + **Axum 0.8** + **Tokio** + **Tower-HTTP** (logs JSON, límites de cuerpo, cabeceras de seguridad, rate-limiting por IP)
+- **Base de datos:** **PostgreSQL 17** (`postgres:17-alpine`) vía **SQLx** con migraciones SQL automáticas al arrancar (`users`, `sessions`, `sync_revisions`, `extensions_registry`, `audit_events`)
+- **Criptografía de cuentas:** **Argon2id** + tokens aleatorios de 256 bits almacenados solo como hash **SHA-256** con expiración de 30 días
+- **Proxy / TLS:** **Cloudflare Tunnel** (`cloudflared`) o perfil opcional **`caddy`** (`Caddy 2`) sirviendo también la landing `../website`
 
-> **Seguridad:** usa **claves SSH (`ed25519`)** y rota cualquier contraseña que se haya compartido en texto plano.
+## Despliegue rápido en VPS (`/home/Proyectos/ZynkN`)
+
+> Usa **claves SSH (`ed25519`)** y cambia cualquier contraseña expuesta en texto plano.
 
 ```bash
-# Desde Git Bash / WSL / Linux (con tu clave SSH configurada)
-mkdir -p server/updates
+# Opción A: solo API + PostgreSQL 17 (recomendado con Cloudflare Tunnel)
 VPS_HOST=moon@<ip-vps> ./deploy.sh
+
+# Opción B: API + PostgreSQL 17 + Caddy sirviendo la landing y HTTPS en 80/443
+VPS_HOST=moon@<ip-vps> WITH_CADDY=1 ./deploy.sh
 ```
 
-O manualmente en la VPS:
-
-```bash
-mkdir -p /home/Proyectos/ZynkN/server/updates
-cd /home/Proyectos/ZynkN/server
-cp -n .env.example .env
-docker compose up -d --build
-curl http://127.0.0.1:18420/health
-```
+`deploy.sh` genera automáticamente `server/.env` con contraseña aleatoria de PostgreSQL si no existe, construye la imagen multi-stage (`~30 MB`), levanta la DB en red interna aislada y verifica `/ready`.
 
 ## Puertos para Cloudflare
 
-- **Opción recomendada — Cloudflare Tunnel (`cloudflared`):**
-  - Public Hostname: `sync.<tu-dominio>` (o `zynkn.<tu-dominio>`)
-  - Service Type: `HTTP`
-  - URL: **`http://127.0.0.1:18420`**
-  - No hace falta abrir puertos en el firewall de la VPS.
-- **Opción alternativa — Cloudflare DNS Proxy (nube naranja):**
-  - Cloudflare solo proxya **`80`** y **`443`**.
-  - Usa `Caddyfile.example` (o Nginx/Traefik) escuchando en `443` y reenviando a **`127.0.0.1:18420`**.
+| Opción | Hostname público | Destino | Puertos abiertos en VPS |
+| :--- | :--- | :--- | :--- |
+| **Cloudflare Tunnel (recomendado)** | `sync.<tu-dominio>` | `http://127.0.0.1:18420` | Ninguno |
+| **Cloudflare DNS Proxy (nube naranja)** | `zynkn.<tu-dominio>` + `sync.zynkn.<tu-dominio>` | Caddy (`WITH_CADDY=1`) | `80` / `443` |
 
 ## Endpoints
-- `GET /health`
-- `GET /v1/updates/latest.json`
-- `POST /v1/auth/register` (`{ email, password }`)
-- `POST /v1/auth/login` (`{ email, password }`)
-- `POST /v1/auth/logout` (`Authorization: Bearer <token>`)
-- `GET /v1/auth/me` (`Authorization: Bearer <token>`)
-- `DELETE /v1/account` (`Authorization: Bearer <token>`)
-- `GET /v1/sync` (`Authorization: Bearer <token>`)
-- `PUT /v1/sync` (`Authorization: Bearer <token>`, `{ blob, baseRevision }`)
 
-## Tests locales
+| Método | Ruta | Descripción |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Estado del servicio, stack y uptime |
+| `GET` | `/ready` | Verifica conexión real a PostgreSQL |
+| `GET` | `/v1/updates/latest.json` | Manifiesto de última versión (`./updates/latest.json`) |
+| `GET` | `/v1/extensions` | Catálogo de extensiones Manifest v1 |
+| `POST` | `/v1/auth/register` | Crea cuenta + primera sesión (`email`, `password`, `device_name?`) |
+| `POST` | `/v1/auth/login` | Inicia sesión con Argon2id (`device_name?`) |
+| `POST` | `/v1/auth/logout` | Revoca la sesión activa |
+| `GET` | `/v1/auth/me` | Perfil y metadatos de revisión |
+| `GET` | `/v1/auth/sessions` | Dispositivos con sesión activa |
+| `DELETE` | `/v1/account` | Borra cuenta y todos sus datos (cascade) |
+| `GET` | `/v1/sync` | Descarga el blob cifrado actual |
+| `PUT` | `/v1/sync` | Guarda blob cifrado (`baseRevision` → `409` si hay conflicto) |
+
+## Tests locales (sin necesitar Docker)
+
 ```powershell
-node --test F:\ZynkN\server\server.test.mjs
+cargo test --manifest-path F:\ZynkN\server\Cargo.toml
 ```
-
-## Publicar una actualización
-Copia el archivo `dist\latest.json` generado por `installer\build-release.ps1` a `/home/Proyectos/ZynkN/server/updates/latest.json` (el contenedor lo lee en vivo sin reiniciar).

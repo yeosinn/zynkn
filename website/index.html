@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ZynkN — Navegador nativo en Rust a 120 FPS</title>
+  <meta name="description" content="Navegador de escritorio rápido, ligero y privado construido en Rust con GPUI (Direct3D 11) y Chromium/CEF 158. Grupos cápsula, auto-sleep real, pantalla dividida, traductor in-place y sync E2EE." />
+  <meta property="og:title" content="ZynkN — Navegador nativo en Rust a 120 FPS" />
+  <meta property="og:description" content="Arranque en ~479 ms, ~43 MB RAM de interfaz, pantalla dividida real, traductor sin salir de la web y backend propio en Axum + PostgreSQL 17." />
+  <meta property="og:image" content="assets/zynkn-hero.jpg" />
+  <link rel="icon" type="image/png" href="assets/zynkn-64.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <canvas id="starfield" aria-hidden="true"></canvas>
+
+  <header class="nav-wrap">
+    <nav class="nav container">
+      <a class="brand" href="#inicio">
+        <img src="assets/zynkn-256.png" alt="Logo ZynkN" width="28" height="28" />
+        <span>ZynkN</span>
+      </a>
+      <div class="nav-links">
+        <a href="#funciones">Funciones</a>
+        <a href="#rendimiento">Rendimiento</a>
+        <a href="#extensiones">Extensiones</a>
+        <a href="#servidor">Servidor</a>
+        <a href="#faq">FAQ</a>
+      </div>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
+        <a class="btn btn-primary" href="#descargar">Descargar</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="inicio">
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="dot"></span>
+            <span>Rust + GPUI (120 FPS) · Chromium/CEF 158</span>
+          </div>
+          <h1>Navega ligero.<br /><span class="grad">Sin concesiones.</span></h1>
+          <p class="lead">
+            Un navegador de escritorio nativo diseñado para consumir menos RAM, responder al instante
+            y darte herramientas reales — grupos con <em>auto-sleep</em>, pantalla dividida, traductor
+            <em>in-place</em> y sincronización cifrada en tu propia VPS.
+          </p>
+          <div class="hero-cta">
+            <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases" target="_blank" rel="noreferrer">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="download-label">Descargar para Windows</span>
+            </a>
+            <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">
+              Ver código en GitHub
+            </a>
+          </div>
+          <p class="hero-meta" id="release-meta">Windows 10/11 x64 · Open Source (MIT / Apache-2.0) · Sin telemetría</p>
+        </div>
+
+        <!-- Interactive ZynkN Browser Mockup -->
+        <div class="mockup-shell" id="mockup">
+          <div class="mk-topbar">
+            <div class="mk-ws">
+              <span class="mk-ws-dot"></span> Dev
+            </div>
+            <div class="mk-tabs">
+              <button class="mk-group-toggle" id="mk-group-btn" type="button" title="Colapsar grupo y dormir pestañas">
+                <span class="mk-folder"></span>
+                <span id="mk-group-label">ZynkN Core · 2</span>
+              </button>
+              <div class="mk-group-tabs" id="mk-group-tabs">
+                <span class="mk-tab active">GitHub</span>
+                <span class="mk-tab">Docs Rust</span>
+              </div>
+              <span class="mk-tab">YouTube</span>
+              <span class="mk-tab sleeping" id="mk-twitch-tab">☾ Twitch</span>
+            </div>
+            <div class="mk-ram" id="mk-ram-pill">198 MB · 3 vivas</div>
+          </div>
+
+          <div class="mk-addrbar">
+            <div class="mk-omni">
+              <span class="mk-lock">●</span>
+              <span class="mk-url">zynkn://inicio</span>
+            </div>
+            <div class="mk-toolbar">
+              <button class="mk-tool" id="mk-split-btn" type="button" title="Pantalla dividida">⧉</button>
+              <button class="mk-tool" id="mk-theme-btn" type="button" title="Tema web">◐</button>
+              <button class="mk-tool" id="mk-tr-btn" type="button" title="Traducir página">文A</button>
+              <span class="mk-shield" title="Rastreadores bloqueados">🛡 42</span>
+            </div>
+          </div>
+
+          <div class="mk-stage">
+            <aside class="mk-dock" aria-label="Dock lateral">
+              <span title="Instagram">IG</span>
+              <span title="WhatsApp">WA</span>
+              <span title="Twitch">TW</span>
+              <span class="sep"></span>
+              <span title="Ajustes">⚙</span>
+            </aside>
+            <div class="mk-panes" id="mk-panes">
+              <article class="mk-pane" id="mk-pane-a">
+                <div class="mk-pane-badge">Rust · GPUI</div>
+                <h3 id="mk-pane-title">Prueba los controles de arriba</h3>
+                <p id="mk-pane-desc">Pulsa el grupo <strong>ZynkN Core</strong> para dormir pestañas y bajar la RAM, activa la <strong>pantalla dividida</strong>, cambia el <strong>tema web</strong> o pulsa <strong>文A</strong> para traducir.</p>
+                <div class="mk-chip-row">
+                  <span class="chip">Auto-sleep activo</span>
+                  <span class="chip chip-ok">Escudo ON</span>
+                </div>
+              </article>
+              <article class="mk-pane mk-pane-b" id="mk-pane-b" hidden>
+                <div class="mk-pane-badge cyan">Split View 50/50</div>
+                <h3>Dos Chromium reales en paralelo</h3>
+                <p>Intercambia paneles con un clic, navega independiente en cada lado y únelos en una sola cápsula en la barra superior.</p>
+              </article>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verified Benchmarks -->
+    <section class="stats-strip container" id="rendimiento">
+      <div class="stat">
+        <div class="stat-val">479<span>ms</span></div>
+        <div class="stat-label">Arranque hasta primera pestaña</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">~43<span>MB</span></div>
+        <div class="stat-label">RAM privada de la UI nativa</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">120<span>FPS</span></div>
+        <div class="stat-label">Render GPUI + Direct3D 11</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val">179<span>ms</span></div>
+        <div class="stat-label">Cierre limpio sin procesos colgados</div>
+      </div>
+      <p class="stats-note">
+        Métricas reales medidas en local (Windows 11 x64 · RTX 4060 · build <code>dev</code> sin optimizar; árbol completo inicial ~78.5 MB con página de inicio).
+      </p>
+    </section>
+
+    <!-- Bento Features -->
+    <section class="section container" id="funciones">
+      <div class="section-head">
+        <span class="kicker">Diseñado para uso diario</span>
+        <h2>Todo lo que esperas, sin el peso de siempre</h2>
+      </div>
+
+      <div class="bento">
+        <article class="card bento-wide">
+          <div class="card-ico indigo">☾</div>
+          <h3>Grupos cápsula &amp; Auto-sleep real</h3>
+          <p>Agrupa pestañas en cápsulas con color por espacio. Al colapsar o superar tu límite de pestañas vivas, ZynkN cierra el proceso Chromium subyacente y muestra el icono de luna junto a la RAM exacta liberada.</p>
+        </article>
+        <article class="card">
+          <div class="card-ico cyan">⧉</div>
+          <h3>Pantalla dividida 50/50</h3>
+          <p>Dos motores Chromium lado a lado fusionados en una sola cápsula de pestaña con intercambio instantáneo.</p>
+        </article>
+        <article class="card">
+          <div class="card-ico rose">文A</div>
+          <h3>Traductor <em>in-place</em></h3>
+          <p>Traduce sin salir de la web mediante WinHTTP (sin bloqueos CSP/CORS), con progreso en vivo y auto-traducción por dominio.</p>
+        </article>
+        <article class="card">
+          <div class="card-ico emerald">🛡</div>
+          <h3>Escudo y HTTPS automático</h3>
+          <p>Bloquea rastreadores conocidos antes de conectar (contadores lock-free) y actualiza <code>http://</code> a <code>https://</code> en sitios públicos.</p>
+        </article>
+        <article class="card">
+          <div class="card-ico indigo">◧</div>
+          <h3>Dock lateral auto-ocultable</h3>
+          <p>Fija Instagram, WhatsApp, Twitch o cualquier sitio y ábrelo como panel flotante sobre la página sin redimensionar nada.</p>
+        </article>
+        <article class="card bento-full">
+          <div class="card-ico cyan">⚡</div>
+          <h3>Overlays nativos sobre Chromium</h3>
+          <p>Sugerencias, Vista previa con miniatura y RAM por pestaña, Control multimedia, Marcadores con carpetas, Monitor de memoria, Descargas y Menú contextual renderizados en ventanas GPU independientes — cero parpadeos ni reflow.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Extensions -->
+    <section class="section container" id="extensiones">
+      <div class="split-grid">
+        <div>
+          <span class="kicker">Abierto a la comunidad</span>
+          <h2>Crea tu propia extensión en 2 minutos</h2>
+          <p class="body-text">
+            Las extensiones de ZynkN usan un formato sencillo <strong>Manifest v1</strong>: una carpeta con
+            <code>manifest.json</code>, CSS y JS que solo se inyecta en orígenes <code>http(s)</code> que coincidan.
+            Nunca se ejecutan en ajustes ni en <code>file://</code>.
+          </p>
+          <ul class="check-list">
+            <li>3 extensiones incluidas de fábrica: <em>YouTube Zen</em>, <em>Dark Scrollbar</em> y <em>Clean Focus</em></li>
+            <li>Recarga instantánea desde <strong>Ajustes → Extensiones</strong></li>
+            <li>Catálogo oficial servido por <code>GET /v1/extensions</code></li>
+          </ul>
+        </div>
+        <div class="code-card">
+          <div class="code-head">
+            <span>manifest.json</span>
+            <button class="copy-btn" id="copy-manifest" type="button">Copiar</button>
+          </div>
+          <pre><code id="manifest-code">{
+  "id": "mi-tema-web",
+  "name": "Mi Tema Web",
+  "version": "1.0.0",
+  "author": "TuNombre",
+  "description": "Ajusta colores y limpia distracciones.",
+  "matches": ["*://*.github.com/*"],
+  "css": ["style.css"],
+  "js": ["content.js"]
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Server / E2EE Stack -->
+    <section class="section container" id="servidor">
+      <div class="section-head">
+        <span class="kicker">Self-hosted · Cero cajas negras</span>
+        <h2>Backend propio en Rust + PostgreSQL 17</h2>
+        <p class="body-text center">
+          El servidor oficial vive en <code>server/</code>, listo para Docker Compose y Cloudflare Tunnel.
+          Almacena blobs opacos cifrados en cliente para que ni siquiera tu VPS vea tus pestañas en texto plano.
+        </p>
+      </div>
+
+      <div class="arch-flow">
+        <div class="arch-node">
+          <div class="arch-tag">Cliente</div>
+          <strong>ZynkN Desktop</strong>
+          <span>Rust · GPUI · CEF 158</span>
+        </div>
+        <div class="arch-arrow">→</div>
+        <div class="arch-node">
+          <div class="arch-tag">Edge / TLS</div>
+          <strong>Cloudflare / Caddy</strong>
+          <span>HTTPS · Loopback seguro</span>
+        </div>
+        <div class="arch-arrow">→</div>
+        <div class="arch-node">
+          <div class="arch-tag">API</div>
+          <strong>Axum 0.8 + Tokio</strong>
+          <span>Argon2id · Rate-limit · ~15 MB</span>
+        </div>
+        <div class="arch-arrow">→</div>
+        <div class="arch-node">
+          <div class="arch-tag">Datos</div>
+          <strong>PostgreSQL 17</strong>
+          <span>Migraciones · Revisiones</span>
+        </div>
+      </div>
+
+      <div class="server-meta-grid">
+        <div class="mini-card">
+          <strong>Seguridad real</strong>
+          <span>Hash Argon2id, tokens de 256 bits guardados en SHA-256, expiración 30 días, rate-limit por IP y contenedor <code>read_only</code>.</span>
+        </div>
+        <div class="mini-card">
+          <strong>Auto-updates integrados</strong>
+          <span><code>GET /v1/updates/latest.json</code> conectado al manifiesto SHA-256 generado por <code>build-release.ps1</code>.</span>
+        </div>
+        <div class="mini-card">
+          <strong>Un solo comando</strong>
+          <span><code>VPS_HOST=usuario@ip ./server/deploy.sh</code> despliega por SSH con clave y genera secretos aleatorios en <code>.env</code>.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & FAQ -->
+    <section class="section container" id="descargar">
+      <div class="cta-box">
+        <div>
+          <h2>Prueba ZynkN hoy</h2>
+          <p class="body-text">Instalador por usuario (sin admin) y versión portable para Windows 10/11 x64.</p>
+        </div>
+        <div class="hero-cta">
+          <a class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases" target="_blank" rel="noreferrer">Ir a Releases</a>
+          <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn#compilar-desde-código" target="_blank" rel="noreferrer">Compilar en local</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container" id="faq">
+      <div class="section-head">
+        <h2>Preguntas frecuentes</h2>
+      </div>
+      <div class="faq-list">
+        <details>
+          <summary>¿Por qué usar GPUI en lugar de Electron?</summary>
+          <p>Electron levanta una instancia completa de Chromium solo para dibujar la interfaz. ZynkN renderiza toda la UI directamente con GPU (Direct3D 11 a 120 FPS) desde Rust (~43 MB de RAM privada) y usa CEF únicamente para las webs activas.</p>
+        </details>
+        <details>
+          <summary>¿Qué pasa con mis datos si uso Sync?</summary>
+          <p>El servidor (<code>server/</code>) acepta solo blobs opacos y está pensado para auto-alojarse en tu propia VPS con Docker Compose + PostgreSQL 17. Tus datos locales se guardan en <code>.zynkn-profile/session.json</code>.</p>
+        </details>
+        <details>
+          <summary>¿Sirve también en macOS o Linux?</summary>
+          <p>La arquitectura usa GPUI y CEF pensando en multiplataforma, aunque el Hito actual está verificado y empaquetado primero para Windows x64.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <div class="brand">
+      <img src="assets/zynkn-64.png" alt="" width="22" height="22" />
+      <span>ZynkN</span>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
+      <a href="https://github.com/yeosinn/zynkn/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noreferrer">Arquitectura</a>
+      <a href="https://github.com/yeosinn/zynkn/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Seguridad</a>
+      <a href="https://github.com/yeosinn/zynkn/blob/main/server/README.md" target="_blank" rel="noreferrer">Servidor</a>
+    </div>
+    <span class="muted">MIT / Apache-2.0 · Hecho en Rust</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,7 +1,22 @@
-# Ejemplo de reverse proxy con Caddy para Cloudflare DNS Proxy (nube naranja, puerto 443)
-sync.tu-dominio.tld {
-    encode gzip
-    reverse_proxy 127.0.0.1:18420
+# Copia como server/Caddyfile cuando uses Cloudflare DNS Proxy (nube naranja, 80/443)
+# Si usas Cloudflare Tunnel (cloudflared), apunta directamente a http://127.0.0.1:18420
+
+zynkn.tu-dominio.tld {
+    encode zstd gzip
+    root * /srv/www
+    file_server
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+}
+
+sync.zynkn.tu-dominio.tld {
+    encode zstd gzip
+    reverse_proxy api:18420
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         -Server

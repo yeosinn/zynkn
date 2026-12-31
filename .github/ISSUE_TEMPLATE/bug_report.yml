@@ -1,0 +1,30 @@
+name: Bug Report
+description: Reporta un error visual, cierre inesperado o fallo en ZynkN
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: ¿Qué pasó?
+      placeholder: Describe el error y qué esperabas que ocurriera.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      placeholder: |
+        1. Abrir ZynkN
+        2. Ir a ...
+        3. Pulsar ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión / Commit
+      placeholder: ej. v0.1.0 (o hash de commit)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Captura (sin contraseñas ni tokens)

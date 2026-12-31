@@ -1,0 +1,15 @@
+name: Feature Request
+description: Propón una mejora, función nueva o extensión para ZynkN
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Idea o mejora
+      placeholder: Describe brevemente la función que te gustaría ver en ZynkN.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: ¿Qué problema resuelve?
