@@ -1,0 +1,22 @@
+# Build artifacts & local caches
+/target/
+**/target/
+.zynkn-profile/
+**/.zynkn-profile/
+*.log
+*.tmp
+*.res
+
+# Secrets & local environment
+.env
+server/.env
+*.pem
+*.key
+id_ed25519*
+id_rsa*
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

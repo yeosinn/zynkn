@@ -1,0 +1,4783 @@
+//! ZynkN — Native GPU shell (`GPUI`) hosting Chromium via `cef-rs`.
+//! Features:
+//! - Horizontal capsule tab groups with non-destructive `do_close` sleep fix
+//! - Native floating `WindowKind::PopUp` overlays above Chromium (zero page reflow):
+//!   Suggestions, Media Hub, Tab Hover Preview, Bookmarks, RAM Inspector, Workspaces, Settings
+//! - Real side-by-side Split View (50/50 dual Chromium HWNDs with swap & close)
+//! - Exact pixel-aligned tab hover previews via `on_children_prepainted`
+//! - Custom star-Z ZynkN icon on main window, exe, taskbar, and DevTools
+//! - Interactive starry Comet-style onboarding (`welcome.html`)
+//! - Per-tab Dark/Light/Auto page theme & one-click page translation
+
+mod icons;
+mod popups;
+mod settings_view;
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, ClipboardItem, Context, FocusHandle, FontWeight, Image,
+    ImageFormat, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, ObjectFit, SharedString,
+    SpringConfig, SpringState, TextRun, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, rgba, size,
+};
+use popups::{
+    BOOKMARKS_POPUP_WIDTH, BookmarksPopup, CONTEXT_MENU_WIDTH, ContextMenuPopup,
+    DOCK_COLLAPSED_HEIGHT, DOCK_COLLAPSED_WIDTH, DOCK_POPUP_WIDTH, DOWNLOADS_POPUP_WIDTH,
+    DockPopup, DownloadsPopup, MEDIA_CARD_HEIGHT, MEDIA_EMPTY_HEIGHT, MEDIA_PADDING,
+    MEDIA_POPUP_WIDTH, MediaPopup, PREVIEW_POPUP_HEIGHT_COMPACT, PREVIEW_POPUP_HEIGHT_WITH_THUMB,
+    PREVIEW_POPUP_WIDTH, RAM_POPUP_WIDTH, RamPopup, SETTINGS_POPUP_HEIGHT, SETTINGS_POPUP_WIDTH,
+    SIDE_PANEL_HEADER_H, SIDE_PANEL_WIDTH, SUG_CHROME_PAD, SUG_ROW_HEIGHT, SettingsPopup,
+    SidePanelHeaderPopup, SuggestionsPopup, TOOLTIP_HEIGHT, TRANSLATE_POPUP_HEIGHT,
+    TRANSLATE_POPUP_WIDTH, TabPreviewPopup, TooltipPopup, TranslatePopup, WORKSPACES_POPUP_WIDTH,
+    WorkspacesPopup,
+};
+use raw_window_handle::HasWindowHandle;
+use serde::{Deserialize, Serialize};
+use settings_view::SettingsSection;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use zynkn_ai::{AiConfig, RouteDecision, route_input};
+use zynkn_core::{
+    BookmarkFolderId, BrowserState, GroupColor, PageThemeMode, Tab, TabGroupId, TabId,
+    TabStatus, WorkspaceId, normalize_omnibox_input,
+};
+use zynkn_engine::cef_backend::CefEngine;
+use zynkn_engine::extensions::LoadedExtension;
+use zynkn_engine::metrics::sample_process_tree_memory;
+use zynkn_engine::{
+    ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, SurfaceBounds,
+    apply_window_icon_png, client_to_screen, cursor_client_pos, execute_subprocess_if_needed,
+    focus_host_window, hide_window, is_app_foreground, is_window_minimized, place_popup_window,
+};
+use zynkn_storage::{InMemoryStore, StorageStore};
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/zynkn-64.png");
+const WELCOME_HTML: &str = include_str!("../assets/welcome.html");
+
+const TAB_STRIP_HEIGHT: f32 = 42.0;
+const ADDRESS_BAR_HEIGHT: f32 = 40.0;
+const BOOKMARKS_BAR_HEIGHT: f32 = 30.0;
+const SPLIT_DIVIDER_PX: f32 = 4.0;
+const MAX_SUGGESTIONS: usize = 7;
+const MAX_LIVE_BACKGROUND_TABS: usize = 5;
+
+const OMNIBOX_LEFT_X: f32 = 10.0 + 28.0 + 4.0 + 28.0 + 4.0 + 28.0 + 4.0 + 4.0;
+const OMNIBOX_TEXT_ORIGIN_X: f32 = OMNIBOX_LEFT_X + 10.0 + 14.0 + 8.0;
+const OMNIBOX_FONT_SIZE: f32 = 14.0;
+
+pub(crate) const BG_ROOT: u32 = 0x0E0F12;
+const BG_TAB_STRIP: u32 = 0x111215;
+const BG_ADDRESS_BAR: u32 = 0x1B1C20;
+const BG_BOOKMARKS: u32 = 0x17181C;
+pub(crate) const BG_PANEL: u32 = 0x16181D;
+pub(crate) const BG_PILL: u32 = 0x23252B;
+pub(crate) const BG_PILL_HOVER: u32 = 0x2E313A;
+pub(crate) const BORDER_SUBTLE: u32 = 0x262932;
+pub(crate) const TEXT_PRIMARY: u32 = 0xECEEF2;
+pub(crate) const TEXT_MUTED: u32 = 0x9097A6;
+pub(crate) const TEXT_DIM: u32 = 0x646B7A;
+
+#[derive(Clone)]
+pub(crate) enum SuggestionAction {
+    SwitchTab(TabId),
+    Navigate(String),
+}
+
+#[derive(Clone)]
+pub(crate) struct SuggestionItem {
+    pub(crate) label: String,
+    pub(crate) subtitle: String,
+    pub(crate) badge: &'static str,
+    pub(crate) is_search: bool,
+    pub(crate) color: u32,
+    pub(crate) action: SuggestionAction,
+}
+
+const KNOWN_SITES: &[(&str, &str, u32)] = &[
+    ("YouTube", "https://www.youtube.com/", 0xFF4E45),
+    ("Twitch", "https://www.twitch.tv/", 0x9146FF),
+    ("GitHub", "https://github.com/", 0xC9D1D9),
+    ("Google", "https://www.google.com/", 0x4285F4),
+    ("Reddit", "https://www.reddit.com/", 0xFF4500),
+    ("X / Twitter", "https://x.com/", 0xE2E8F0),
+    ("TikTok", "https://www.tiktok.com/", 0x25F4EE),
+    ("Instagram", "https://www.instagram.com/", 0xE1306C),
+    ("Netflix", "https://www.netflix.com/", 0xE50914),
+    ("Prime Video", "https://www.primevideo.com/", 0x00A8E1),
+    ("Spotify", "https://open.spotify.com/", 0x1DB954),
+    ("Discord", "https://discord.com/app", 0x5865F2),
+    ("WhatsApp Web", "https://web.whatsapp.com/", 0x25D366),
+    ("Gmail", "https://mail.google.com/", 0xEA4335),
+    ("Wikipedia", "https://es.wikipedia.org/", 0xCBD5E1),
+    ("Stack Overflow", "https://stackoverflow.com/", 0xF48024),
+    ("MDN Web Docs", "https://developer.mozilla.org/", 0x34D399),
+    ("Rust Language", "https://www.rust-lang.org/", 0xFBBF24),
+    ("GPUI", "https://www.gpui.rs/", 0x8B7CFF),
+    ("CEF", "https://bitbucket.org/chromiumembedded/cef", 0x22D3EE),
+    ("ChatGPT", "https://chatgpt.com/", 0x10A37F),
+    ("Claude", "https://claude.ai/", 0xD97757),
+    ("Gemini", "https://gemini.google.com/", 0x60A5FA),
+    ("Perplexity", "https://www.perplexity.ai/", 0x22B8CF),
+    ("Amazon", "https://www.amazon.es/", 0xFF9900),
+    ("Notion", "https://www.notion.so/", 0xE5E7EB),
+    ("Linear", "https://linear.app/", 0x8B7CFF),
+    ("Figma", "https://www.figma.com/", 0xA259FF),
+];
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PopupPlan {
+    visible: bool,
+    sx: i32,
+    sy: i32,
+    phys_w: i32,
+    phys_h: i32,
+    logical_w: f32,
+    logical_h: f32,
+    scale: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct AllPopupPlans {
+    sug: PopupPlan,
+    med: PopupPlan,
+    prev: PopupPlan,
+    set: PopupPlan,
+    bm: PopupPlan,
+    ram: PopupPlan,
+    ws: PopupPlan,
+    tr: PopupPlan,
+    ctx: PopupPlan,
+    dl: PopupPlan,
+    dock: PopupPlan,
+    sph: PopupPlan,
+    tip: PopupPlan,
+}
+
+#[derive(Clone, Copy)]
+enum PopupKind {
+    Sug,
+    Med,
+    Prev,
+    Set,
+    Bm,
+    Ram,
+    Ws,
+    Tr,
+    Ctx,
+    Dl,
+    Dock,
+    Sph,
+    Tip,
+}
+
+pub(crate) struct TooltipState {
+    pub(crate) text: String,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) since: Instant,
+}
+
+struct PopupSlot {
+    handle: Option<AnyWindowHandle>,
+    hwnd: Option<NativeParentHandle>,
+    opening: bool,
+    visible: bool,
+    last_plan: PopupPlan,
+}
+
+impl PopupSlot {
+    fn new() -> Self {
+        Self {
+            handle: None,
+            hwnd: None,
+            opening: false,
+            visible: false,
+            last_plan: PopupPlan::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct DockApp {
+    pub(crate) label: String,
+    pub(crate) url: String,
+    pub(crate) color: u32,
+}
+
+fn default_dock_apps() -> Vec<DockApp> {
+    vec![
+        DockApp {
+            label: "Instagram".to_string(),
+            url: "https://www.instagram.com/".to_string(),
+            color: 0xE1306C,
+        },
+        DockApp {
+            label: "WhatsApp".to_string(),
+            url: "https://web.whatsapp.com/".to_string(),
+            color: 0x25D366,
+        },
+        DockApp {
+            label: "Twitch".to_string(),
+            url: "https://www.twitch.tv/".to_string(),
+            color: 0x9146FF,
+        },
+        DockApp {
+            label: "YouTube".to_string(),
+            url: "https://www.youtube.com/".to_string(),
+            color: 0xFF4E45,
+        },
+        DockApp {
+            label: "X".to_string(),
+            url: "https://x.com/".to_string(),
+            color: 0xE2E8F0,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedHistoryItem {
+    url: String,
+    title: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedSession {
+    state: BrowserState,
+    auto_sleep_enabled: bool,
+    max_live_bg_tabs: usize,
+    bookmarks_open: bool,
+    show_ram_pill: bool,
+    translate_lang: String,
+    #[serde(default)]
+    auto_translate_domains: HashMap<String, String>,
+    #[serde(default)]
+    split_tab: Option<TabId>,
+    #[serde(default = "default_true")]
+    shield_enabled: bool,
+    #[serde(default)]
+    https_only_enabled: bool,
+    #[serde(default = "default_disabled_exts")]
+    disabled_extensions: Vec<String>,
+    #[serde(default)]
+    downloads: Vec<DownloadInfo>,
+    #[serde(default = "default_sync_url")]
+    sync_server_url: String,
+    #[serde(default = "default_true")]
+    dock_enabled: bool,
+    #[serde(default = "default_dock_apps")]
+    dock_apps: Vec<DockApp>,
+    #[serde(default)]
+    history: Vec<SavedHistoryItem>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_disabled_exts() -> Vec<String> {
+    vec!["clean-focus".to_string()]
+}
+
+fn default_sync_url() -> String {
+    "https://sync.tu-dominio.tld".to_string()
+}
+
+const KNOWN_TRANSLATE_CODES: &[&str] = &["es", "en", "fr", "de", "pt", "it"];
+
+fn session_file_path() -> PathBuf {
+    resolve_profile_dir().join("session.json")
+}
+
+fn load_saved_session() -> Option<SavedSession> {
+    let raw = std::fs::read_to_string(session_file_path()).ok()?;
+    let mut sess: SavedSession = serde_json::from_str(&raw).ok()?;
+    for tab in &mut sess.state.tabs {
+        if tab.status == TabStatus::Loading {
+            tab.status = TabStatus::Idle;
+        }
+        tab.is_playing_audio = false;
+        tab.media = Default::default();
+    }
+    Some(sess)
+}
+
+fn write_saved_session(sess: &SavedSession) {
+    let path = session_file_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(sess) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+pub(crate) struct ZynknShell {
+    state: BrowserState,
+    pub(crate) engine: CefEngine,
+    store: InMemoryStore,
+    ai_config: AiConfig,
+    parent_handle: Option<NativeParentHandle>,
+    icon_applied: bool,
+    welcome_url: String,
+    pub(crate) app_icon_image: Arc<Image>,
+    // Omnibox text + exact selection range (char indices)
+    omnibox_text: String,
+    omnibox_anchor: usize,
+    omnibox_cursor: usize,
+    omnibox_dragging: bool,
+    omnibox_editing: bool,
+    omnibox_focused_at: Instant,
+    omnibox_focus: FocusHandle,
+    pub(crate) selected_suggestion: usize,
+    // Bars & floating panels
+    pub(crate) bookmarks_open: bool,
+    bookmarks_spring: SpringState,
+    bookmarks_config: SpringConfig,
+    pub(crate) bookmarks_drawer_open: bool,
+    pub(crate) creating_folder: bool,
+    pub(crate) new_folder_name: String,
+    pub(crate) pending_focus_folder_input: bool,
+    folder_input_focus: FocusHandle,
+    pub(crate) selected_bookmark_folder: Option<BookmarkFolderId>,
+    // Floating popup states
+    pub(crate) media_popup_open: bool,
+    pub(crate) settings_popup_open: bool,
+    pub(crate) ram_popup_open: bool,
+    pub(crate) workspaces_popup_open: bool,
+    pub(crate) translate_popup_open: bool,
+    pub(crate) translation_state: HashMap<TabId, (String, usize, usize, Option<String>)>,
+    pub(crate) auto_translate_domains: HashMap<String, String>,
+    pub(crate) context_menu: Option<ContextMenuInfo>,
+    pub(crate) downloads_popup_open: bool,
+    pub(crate) downloads: Vec<DownloadInfo>,
+    pub(crate) extensions: Vec<LoadedExtension>,
+    pub(crate) disabled_extensions: HashSet<String>,
+    pub(crate) shield_enabled: bool,
+    pub(crate) https_only_enabled: bool,
+    pub(crate) blocked_requests: u64,
+    pub(crate) settings_page: Option<SettingsSection>,
+    pub(crate) sync_server_url: String,
+    pub(crate) dock_enabled: bool,
+    pub(crate) dock_expanded: bool,
+    pub(crate) dock_apps: Vec<DockApp>,
+    pub(crate) side_panel_tab: Option<TabId>,
+    side_panel_tabs: HashSet<TabId>,
+    pub(crate) tooltip: Option<TooltipState>,
+    dragging_tab: Option<(TabId, f32, f32)>,
+    drag_last_x: f32,
+    drag_moved: bool,
+    app_foreground: bool,
+    history_items: Vec<SavedHistoryItem>,
+    pub(crate) ram_sort_desc: bool,
+    pub(crate) auto_sleep_enabled: bool,
+    pub(crate) max_live_bg_tabs: usize,
+    pub(crate) show_ram_pill: bool,
+    pub(crate) translate_lang: &'static str,
+    // Split view (optional second live Chromium pane)
+    split_tab: Option<TabId>,
+    // Popups
+    sug_popup: PopupSlot,
+    med_popup: PopupSlot,
+    prev_popup: PopupSlot,
+    set_popup: PopupSlot,
+    bm_popup: PopupSlot,
+    ram_popup: PopupSlot,
+    ws_popup: PopupSlot,
+    tr_popup: PopupSlot,
+    ctx_popup: PopupSlot,
+    dl_popup: PopupSlot,
+    dock_popup: PopupSlot,
+    sph_popup: PopupSlot,
+    tip_popup: PopupSlot,
+    popup_plans: AllPopupPlans,
+    pub(crate) pending_suggestion_action: Option<SuggestionAction>,
+    pub(crate) pending_switch_tab: Option<TabId>,
+    pub(crate) pending_switch_workspace: Option<WorkspaceId>,
+    // Favicons, live tab thumbnails, heap metrics & pixel-exact tab X positions
+    pub(crate) favicon_cache: HashMap<String, Arc<Image>>,
+    pub(crate) tab_thumbnails: HashMap<TabId, Arc<Image>>,
+    tab_heap_metrics: HashMap<TabId, (f64, u64)>,
+    tab_bounds_x: HashMap<TabId, f32>,
+    hovered_tab: Option<(TabId, Instant)>,
+    // Tabs & housekeeping
+    tab_scroll_px: f32,
+    tab_scroll_target_px: f32,
+    tab_scroll_spring: SpringState,
+    mru_tabs: Vec<TabId>,
+    last_saved_snapshot: String,
+    pub(crate) last_anim_tick: Instant,
+    startup_instant: Instant,
+    startup_recorded: bool,
+    shutting_down: bool,
+    close_ready: bool,
+    main_window_handle: Option<AnyWindowHandle>,
+}
+
+impl ZynknShell {
+    fn new(
+        engine: CefEngine,
+        welcome_url: String,
+        startup_instant: Instant,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (
+            state,
+            auto_sleep_enabled,
+            max_live_bg_tabs,
+            bookmarks_open,
+            show_ram_pill,
+            translate_lang,
+            auto_translate_domains,
+            split_tab,
+            shield_enabled,
+            https_only_enabled,
+            disabled_extensions,
+            downloads,
+            sync_server_url,
+            dock_enabled,
+            dock_apps,
+            history_items,
+            initial_tab_id,
+        ) = if let Some(saved) = load_saved_session() {
+            let tl = KNOWN_TRANSLATE_CODES
+                .iter()
+                .copied()
+                .find(|&c| c == saved.translate_lang)
+                .unwrap_or("es");
+            let active_id = saved
+                .state
+                .active_tab
+                .or_else(|| saved.state.tabs.first().map(|t| t.id));
+            let disabled_set: HashSet<String> = saved.disabled_extensions.into_iter().collect();
+            (
+                saved.state,
+                saved.auto_sleep_enabled,
+                saved.max_live_bg_tabs,
+                saved.bookmarks_open,
+                saved.show_ram_pill,
+                tl,
+                saved.auto_translate_domains,
+                saved.split_tab,
+                saved.shield_enabled,
+                saved.https_only_enabled,
+                disabled_set,
+                saved.downloads,
+                saved.sync_server_url,
+                saved.dock_enabled,
+                saved.dock_apps,
+                saved.history,
+                active_id,
+            )
+        } else {
+            let mut state = BrowserState::new_demo();
+            let dev_ws = state.active_workspace;
+            let welcome_id = state.create_tab(dev_ws, None, "Inicio — ZynkN", &welcome_url);
+            state.active_tab = Some(welcome_id);
+            (
+                state,
+                true,
+                MAX_LIVE_BACKGROUND_TABS,
+                true,
+                true,
+                "es",
+                HashMap::new(),
+                None,
+                true,
+                false,
+                HashSet::from(["clean-focus".to_string()]),
+                Vec::new(),
+                default_sync_url(),
+                true,
+                default_dock_apps(),
+                Vec::new(),
+                Some(welcome_id),
+            )
+        };
+
+        let mut store = InMemoryStore::default();
+        for item in &history_items {
+            if let Some(tid) = initial_tab_id {
+                let _ = store.record_visit(tid, &item.url, &item.title, 0);
+            }
+        }
+
+        engine.set_shield_enabled(shield_enabled);
+        engine.set_https_only_enabled(https_only_enabled);
+        engine.set_disabled_extensions(disabled_extensions.clone());
+        let extensions = engine.reload_extensions();
+
+        let raw_initial_url = state
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| welcome_url.clone());
+        let initial_url = if raw_initial_url == welcome_url || raw_initial_url.ends_with("/welcome.html") {
+            "zynkn://inicio".to_string()
+        } else {
+            raw_initial_url
+        };
+        let initial_len = initial_url.chars().count();
+        let app_icon_image = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            APP_ICON_PNG.to_vec(),
+        ));
+
+        let shell = Self {
+            state,
+            engine,
+            store,
+            ai_config: AiConfig::default(),
+            parent_handle: None,
+            icon_applied: false,
+            welcome_url,
+            app_icon_image,
+            omnibox_text: initial_url,
+            omnibox_anchor: 0,
+            omnibox_cursor: initial_len,
+            omnibox_dragging: false,
+            omnibox_editing: false,
+            omnibox_focused_at: Instant::now(),
+            omnibox_focus: cx.focus_handle(),
+            selected_suggestion: 0,
+            bookmarks_open,
+            bookmarks_spring: SpringState {
+                position: if bookmarks_open {
+                    BOOKMARKS_BAR_HEIGHT
+                } else {
+                    0.0
+                },
+                velocity: 0.0,
+            },
+            bookmarks_config: SpringConfig::new(460.0, 38.0, 1.0),
+            bookmarks_drawer_open: false,
+            creating_folder: false,
+            new_folder_name: String::new(),
+            pending_focus_folder_input: false,
+            folder_input_focus: cx.focus_handle(),
+            selected_bookmark_folder: None,
+            media_popup_open: false,
+            settings_popup_open: false,
+            ram_popup_open: false,
+            workspaces_popup_open: false,
+            translate_popup_open: false,
+            translation_state: HashMap::new(),
+            auto_translate_domains,
+            context_menu: None,
+            downloads_popup_open: false,
+            downloads,
+            extensions,
+            disabled_extensions,
+            shield_enabled,
+            https_only_enabled,
+            blocked_requests: 0,
+            settings_page: None,
+            sync_server_url,
+            dock_enabled,
+            dock_expanded: false,
+            dock_apps,
+            side_panel_tab: None,
+            side_panel_tabs: HashSet::new(),
+            tooltip: None,
+            dragging_tab: None,
+            drag_last_x: 0.0,
+            drag_moved: false,
+            app_foreground: true,
+            history_items,
+            ram_sort_desc: true,
+            auto_sleep_enabled,
+            max_live_bg_tabs,
+            show_ram_pill,
+            translate_lang,
+            split_tab,
+            sug_popup: PopupSlot::new(),
+            med_popup: PopupSlot::new(),
+            prev_popup: PopupSlot::new(),
+            set_popup: PopupSlot::new(),
+            bm_popup: PopupSlot::new(),
+            ram_popup: PopupSlot::new(),
+            ws_popup: PopupSlot::new(),
+            tr_popup: PopupSlot::new(),
+            ctx_popup: PopupSlot::new(),
+            dl_popup: PopupSlot::new(),
+            dock_popup: PopupSlot::new(),
+            sph_popup: PopupSlot::new(),
+            tip_popup: PopupSlot::new(),
+            popup_plans: AllPopupPlans::default(),
+            pending_suggestion_action: None,
+            pending_switch_tab: None,
+            pending_switch_workspace: None,
+            favicon_cache: load_cached_favicons(),
+            tab_thumbnails: HashMap::new(),
+            tab_heap_metrics: HashMap::new(),
+            tab_bounds_x: HashMap::new(),
+            hovered_tab: None,
+            tab_scroll_px: 0.0,
+            tab_scroll_target_px: 0.0,
+            tab_scroll_spring: SpringState {
+                position: 0.0,
+                velocity: 0.0,
+            },
+            mru_tabs: initial_tab_id.into_iter().collect(),
+            last_saved_snapshot: String::new(),
+            last_anim_tick: Instant::now(),
+            startup_instant,
+            startup_recorded: false,
+            shutting_down: false,
+            close_ready: false,
+            main_window_handle: None,
+        };
+
+        // Drain CEF events + sync floating popups cleanly OUTSIDE any Window::render borrow.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let dirty_opt = this.update(cx, |shell, cx| {
+                    let fg = is_app_foreground();
+                    let fg_changed = fg != shell.app_foreground;
+                    shell.app_foreground = fg;
+                    if !fg && fg_changed {
+                        shell.tooltip = None;
+                        shell.hovered_tab = None;
+                    }
+
+                    // Auto-hide Dock edge detection works seamlessly even while cursor is over Chromium!
+                    let mut dock_changed = false;
+                    if fg && shell.dock_enabled && shell.settings_page.is_none() {
+                        if let Some(parent) = shell.parent_handle {
+                            if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
+                                let want_expand = if shell.side_panel_tab.is_some() {
+                                    true
+                                } else if shell.dock_expanded {
+                                    cx_px <= 82 && cy_px >= 90
+                                } else {
+                                    cx_px <= 22 && cy_px >= 100
+                                };
+                                if want_expand != shell.dock_expanded {
+                                    shell.dock_expanded = want_expand;
+                                    dock_changed = true;
+                                }
+                            }
+                        }
+                    }
+
+                    let tip_pending = shell.tooltip.is_some();
+                    let dirty = fg_changed
+                        || dock_changed
+                        || tip_pending
+                        || shell.drain_engine_events()
+                        || shell.pending_suggestion_action.is_some()
+                        || shell.pending_switch_tab.is_some()
+                        || shell.pending_switch_workspace.is_some()
+                        || shell.pending_focus_folder_input
+                        || shell.omnibox_editing
+                        || shell.media_popup_open
+                        || shell.settings_popup_open
+                        || shell.bookmarks_drawer_open
+                        || shell.ram_popup_open
+                        || shell.workspaces_popup_open
+                        || shell.translate_popup_open
+                        || shell.downloads_popup_open
+                        || shell.side_panel_tab.is_some()
+                        || shell.context_menu.is_some()
+                        || shell.hovered_tab.is_some();
+                    if dirty {
+                        cx.notify();
+                    }
+                    dirty
+                });
+                let Ok(dirty) = dirty_opt else {
+                    break;
+                };
+                let _ = cx.update(|app| {
+                    apply_all_popup_plans(&this, app, dirty);
+                });
+            }
+        })
+        .detach();
+
+        // Sample true Private Working Set RAM + debounced auto-save of full session.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let mem = sample_process_tree_memory();
+                let keep_going = this
+                    .update(cx, |shell, cx| {
+                        shell.state.perf.ui_process_ram_mb = mem.ui_process_ram_mb;
+                        shell.state.perf.total_process_tree_ram_mb = mem.total_tree_ram_mb;
+                        shell.state.perf.process_count = mem.process_count;
+                        shell.save_session_if_changed();
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+            }
+        })
+        .detach();
+
+        shell
+    }
+
+    pub(crate) fn register_suggestions_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.sug_popup.hwnd = Some(hwnd);
+        self.sug_popup.opening = false;
+    }
+    pub(crate) fn register_media_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.med_popup.hwnd = Some(hwnd);
+        self.med_popup.opening = false;
+    }
+    pub(crate) fn register_preview_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.prev_popup.hwnd = Some(hwnd);
+        self.prev_popup.opening = false;
+    }
+    pub(crate) fn register_settings_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.set_popup.hwnd = Some(hwnd);
+        self.set_popup.opening = false;
+    }
+    pub(crate) fn register_bookmarks_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.bm_popup.hwnd = Some(hwnd);
+        self.bm_popup.opening = false;
+    }
+    pub(crate) fn register_ram_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.ram_popup.hwnd = Some(hwnd);
+        self.ram_popup.opening = false;
+    }
+    pub(crate) fn register_workspaces_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.ws_popup.hwnd = Some(hwnd);
+        self.ws_popup.opening = false;
+    }
+    pub(crate) fn register_translate_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.tr_popup.hwnd = Some(hwnd);
+        self.tr_popup.opening = false;
+    }
+    pub(crate) fn register_context_menu_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.ctx_popup.hwnd = Some(hwnd);
+        self.ctx_popup.opening = false;
+    }
+    pub(crate) fn register_downloads_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.dl_popup.hwnd = Some(hwnd);
+        self.dl_popup.opening = false;
+    }
+    pub(crate) fn register_dock_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.dock_popup.hwnd = Some(hwnd);
+        self.dock_popup.opening = false;
+    }
+    pub(crate) fn register_side_panel_header_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.sph_popup.hwnd = Some(hwnd);
+        self.sph_popup.opening = false;
+    }
+    pub(crate) fn register_tooltip_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.tip_popup.hwnd = Some(hwnd);
+        self.tip_popup.opening = false;
+    }
+
+    pub(crate) fn toggle_side_panel_app(
+        &mut self,
+        label: &str,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let target_dom = extract_domain(url).to_lowercase();
+        if let Some(cur_id) = self.side_panel_tab {
+            let cur_dom = self
+                .state
+                .tabs
+                .iter()
+                .find(|t| t.id == cur_id)
+                .map(|t| extract_domain(&t.url).to_lowercase())
+                .unwrap_or_default();
+            if cur_dom == target_dom {
+                self.side_panel_tab = None;
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(existing_id) = self
+            .side_panel_tabs
+            .iter()
+            .copied()
+            .find(|&id| {
+                self.state
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .is_some_and(|t| extract_domain(&t.url).to_lowercase() == target_dom)
+            })
+        {
+            self.side_panel_tab = Some(existing_id);
+        } else {
+            let ws = self.state.active_workspace;
+            let new_id = self.state.create_tab(ws, None, label, url);
+            self.side_panel_tabs.insert(new_id);
+            self.side_panel_tab = Some(new_id);
+        }
+        self.settings_page = None;
+        self.close_all_popups_except(None);
+        cx.notify();
+    }
+
+    fn set_tooltip(&mut self, text: &'static str, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.tooltip = Some(TooltipState {
+            text: text.to_string(),
+            x,
+            y,
+            since: Instant::now(),
+        });
+        cx.notify();
+    }
+
+    fn clear_tooltip(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        if self.tooltip.as_ref().is_some_and(|t| t.text == text) {
+            self.tooltip = None;
+            cx.notify();
+        }
+    }
+
+    fn handle_tab_drag_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((drag_id, start_x, start_y)) = self.dragging_tab else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.dragging_tab = None;
+            self.drag_moved = false;
+            return;
+        }
+        let mx = f32::from(event.position.x);
+        let my = f32::from(event.position.y);
+        self.drag_last_x = mx;
+        if (mx - start_x).abs() > 10.0 || (my - start_y).abs() > 10.0 {
+            self.drag_moved = true;
+        }
+        if my <= TAB_STRIP_HEIGHT + 20.0 && (mx - start_x).abs() > 18.0 {
+            let mut closest: Option<(TabId, f32)> = None;
+            for (&tid, &tx) in &self.tab_bounds_x {
+                if tid == drag_id || self.side_panel_tabs.contains(&tid) {
+                    continue;
+                }
+                let center_x = tx + 78.0;
+                let dist = (mx - center_x).abs();
+                if dist < 68.0 && closest.is_none_or(|(_, d)| dist < d) {
+                    closest = Some((tid, dist));
+                }
+            }
+            if let Some((target_id, _)) = closest {
+                if let (Some(i), Some(j)) = (
+                    self.state.tabs.iter().position(|t| t.id == drag_id),
+                    self.state.tabs.iter().position(|t| t.id == target_id),
+                ) {
+                    if i != j
+                        && self.state.tabs[i].workspace_id == self.state.tabs[j].workspace_id
+                    {
+                        self.state.tabs.swap(i, j);
+                        self.dragging_tab = Some((drag_id, mx, start_y));
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_tab_drag_end(
+        &mut self,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((drag_id, _start_x, start_y)) = self.dragging_tab.take() else {
+            return;
+        };
+        let was_moved = self.drag_moved;
+        self.drag_moved = false;
+        let my = f32::from(event.position.y);
+        if was_moved && (my - start_y) > 54.0 && my > TAB_STRIP_HEIGHT + 24.0 {
+            let url = self
+                .state
+                .tabs
+                .iter()
+                .find(|t| t.id == drag_id)
+                .map(|t| t.url.clone());
+            if let Some(url) = url {
+                self.engine.open_detached_tab(&url);
+                let visible_count = self
+                    .state
+                    .tabs
+                    .iter()
+                    .filter(|t| !self.side_panel_tabs.contains(&t.id))
+                    .count();
+                if visible_count > 1 {
+                    self.close_tab(drag_id, window, cx);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn pin_active_tab_to_dock(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.state.active_tab().cloned() else {
+            return;
+        };
+        if !tab.url.starts_with("http://") && !tab.url.starts_with("https://") {
+            return;
+        }
+        let dom = extract_domain(&tab.url).to_lowercase();
+        if self
+            .dock_apps
+            .iter()
+            .any(|a| extract_domain(&a.url).to_lowercase() == dom)
+        {
+            return;
+        }
+        if self.dock_apps.len() < 9 {
+            let (_, _, accent, _) = self.current_workspace();
+            let label = dom
+                .split('.')
+                .next()
+                .unwrap_or("Sitio")
+                .to_string();
+            self.dock_apps.push(DockApp {
+                label,
+                url: tab.url,
+                color: accent,
+            });
+            self.save_session_if_changed();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn remove_dock_app(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.dock_apps.len() {
+            self.dock_apps.remove(idx);
+            self.save_session_if_changed();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_media_popup_from_dock(&mut self, cx: &mut Context<Self>) {
+        let open = !self.media_popup_open;
+        self.close_all_popups_except(open.then_some(PopupKind::Med));
+        self.media_popup_open = open;
+        cx.notify();
+    }
+
+    fn display_url_for_omnibox(&self, url: &str) -> String {
+        if url == self.welcome_url || url.ends_with("/welcome.html") {
+            "zynkn://inicio".to_string()
+        } else {
+            url.to_string()
+        }
+    }
+
+    fn record_history_item(&mut self, url: &str, title: &str) {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return;
+        }
+        self.history_items.retain(|h| h.url != url);
+        self.history_items.push(SavedHistoryItem {
+            url: url.to_string(),
+            title: title.to_string(),
+        });
+        if self.history_items.len() > 200 {
+            let drop_n = self.history_items.len() - 200;
+            self.history_items.drain(0..drop_n);
+        }
+    }
+
+    pub(crate) fn open_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.close_all_popups_except(None);
+        self.settings_page = Some(section);
+        cx.notify();
+    }
+
+    fn close_all_popups_except(&mut self, keep: Option<PopupKind>) {
+        let is = |k: PopupKind| matches!(keep, Some(kk) if std::mem::discriminant(&kk) == std::mem::discriminant(&k));
+        if !is(PopupKind::Med) {
+            self.media_popup_open = false;
+        }
+        if !is(PopupKind::Set) {
+            self.settings_popup_open = false;
+        }
+        if !is(PopupKind::Bm) {
+            self.bookmarks_drawer_open = false;
+            self.creating_folder = false;
+        }
+        if !is(PopupKind::Ram) {
+            self.ram_popup_open = false;
+        }
+        if !is(PopupKind::Ws) {
+            self.workspaces_popup_open = false;
+        }
+        if !is(PopupKind::Tr) {
+            self.translate_popup_open = false;
+        }
+        if !is(PopupKind::Ctx) {
+            self.context_menu = None;
+        }
+        if !is(PopupKind::Dl) {
+            self.downloads_popup_open = false;
+        }
+        if !is(PopupKind::Sug) {
+            self.omnibox_editing = false;
+            self.omnibox_dragging = false;
+        }
+    }
+
+    pub(crate) fn current_accent_color(&self) -> GroupColor {
+        self.state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.state.active_workspace)
+            .map(|w| w.accent)
+            .unwrap_or(GroupColor::Rose)
+    }
+
+    pub(crate) fn set_workspace_accent(&mut self, color: GroupColor, cx: &mut Context<Self>) {
+        if let Some(ws) = self
+            .state
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == self.state.active_workspace)
+        {
+            ws.accent = color;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_active_page_theme(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.state.active_tab() else {
+            return;
+        };
+        let next = tab.theme_mode.next();
+        self.set_active_page_theme(next, cx);
+    }
+
+    pub(crate) fn set_active_page_theme(&mut self, mode: PageThemeMode, cx: &mut Context<Self>) {
+        let Some(tab) = self.state.active_tab_mut() else {
+            return;
+        };
+        let tid = tab.id;
+        tab.theme_mode = mode;
+        self.engine.set_page_theme(tid, mode);
+        cx.notify();
+    }
+
+    pub(crate) fn start_in_place_translate_active(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.state.active_tab().cloned() else {
+            return;
+        };
+        let lang = self.translate_lang;
+        self.translation_state
+            .insert(tab.id, (lang.to_string(), 0, 1, None));
+        self.engine.start_in_place_translate(tab.id, lang);
+        cx.notify();
+    }
+
+    pub(crate) fn restore_active_page_original(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.state.active_tab else {
+            return;
+        };
+        self.translation_state.remove(&tab_id);
+        self.engine.restore_original_page(tab_id);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_auto_translate_domain(&mut self, domain: &str, cx: &mut Context<Self>) {
+        let key = domain.trim().to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        if self.auto_translate_domains.contains_key(&key) {
+            self.auto_translate_domains.remove(&key);
+            self.restore_active_page_original(cx);
+        } else {
+            let lang = self.translate_lang.to_string();
+            self.auto_translate_domains.insert(key, lang);
+            self.start_in_place_translate_active(cx);
+        }
+        self.save_session_if_changed();
+        cx.notify();
+    }
+
+    fn tab_favicon(&self, url: &str) -> Option<Arc<Image>> {
+        if url.starts_with("file://") {
+            Some(self.app_icon_image.clone())
+        } else {
+            self.favicon_cache
+                .get(&extract_domain(url).to_lowercase())
+                .cloned()
+        }
+    }
+
+    fn build_saved_session(&self) -> SavedSession {
+        SavedSession {
+            state: self.state.clone(),
+            auto_sleep_enabled: self.auto_sleep_enabled,
+            max_live_bg_tabs: self.max_live_bg_tabs,
+            bookmarks_open: self.bookmarks_open,
+            show_ram_pill: self.show_ram_pill,
+            translate_lang: self.translate_lang.to_string(),
+            auto_translate_domains: self.auto_translate_domains.clone(),
+            split_tab: self.split_tab,
+            shield_enabled: self.shield_enabled,
+            https_only_enabled: self.https_only_enabled,
+            disabled_extensions: self.disabled_extensions.iter().cloned().collect(),
+            downloads: self.downloads.clone(),
+            sync_server_url: self.sync_server_url.clone(),
+            dock_enabled: self.dock_enabled,
+            dock_apps: self.dock_apps.clone(),
+            history: self.history_items.clone(),
+        }
+    }
+
+    fn save_session_if_changed(&mut self) {
+        let sess = self.build_saved_session();
+        if let Ok(sig) = serde_json::to_string(&sess) {
+            if sig != self.last_saved_snapshot {
+                self.last_saved_snapshot = sig;
+                write_saved_session(&sess);
+            }
+        }
+    }
+
+    fn force_save_session(&mut self) {
+        let sess = self.build_saved_session();
+        if let Ok(sig) = serde_json::to_string(&sess) {
+            self.last_saved_snapshot = sig;
+        }
+        write_saved_session(&sess);
+    }
+
+    pub(crate) fn translate_active_tab_proxy(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.state.active_tab().cloned() else {
+            return;
+        };
+        self.engine
+            .translate_tab(tab.id, &tab.url, self.translate_lang);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_split_view_pub(&mut self, cx: &mut Context<Self>) {
+        self.toggle_split_view(cx);
+    }
+
+    pub(crate) fn open_url_in_new_tab(&mut self, url: &str, cx: &mut Context<Self>) {
+        let ws = self.state.active_workspace;
+        let id = self.state.create_tab(ws, None, "Cargando…", url);
+        if self.state.select_tab(id).is_ok() {
+            self.omnibox_editing = false;
+            self.omnibox_text = url.to_string();
+            let len = self.omnibox_text.chars().count();
+            self.omnibox_anchor = len;
+            self.omnibox_cursor = len;
+            self.touch_mru(id);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_url_in_split(&mut self, url: &str, cx: &mut Context<Self>) {
+        let ws = self.state.active_workspace;
+        let sec_id = self.state.create_tab(ws, None, "Cargando…", url);
+        self.split_tab = Some(sec_id);
+        cx.notify();
+    }
+
+    pub(crate) fn open_welcome_page(&mut self, cx: &mut Context<Self>) {
+        let url = self.welcome_url.clone();
+        if let Some(tab) = self.state.active_tab_mut() {
+            tab.url = url.clone();
+            tab.title = "Inicio — ZynkN".to_string();
+            let tid = tab.id;
+            if self.engine.has_live_browser(tid) {
+                self.engine.navigate(tid, &url);
+            }
+        }
+        self.omnibox_text = url;
+        let len = self.omnibox_text.chars().count();
+        self.omnibox_anchor = len;
+        self.omnibox_cursor = len;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_favicon_cache(&mut self, cx: &mut Context<Self>) {
+        self.favicon_cache.clear();
+        let dir = resolve_profile_dir().join("favicons");
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        self.engine.reset_favicon_cache_flags();
+        cx.notify();
+    }
+
+    pub(crate) fn media_tabs_for_popup(&self) -> Vec<Tab> {
+        self.state
+            .tabs
+            .iter()
+            .filter(|t| t.is_playing_audio || t.media.playing || t.media.has_media)
+            .cloned()
+            .collect()
+    }
+
+    fn estimate_tab_ram_mb(&self, tab_id: TabId) -> (f64, bool) {
+        let is_live = self.engine.has_live_browser(tab_id);
+        if !is_live {
+            return (0.0, false);
+        }
+        let renderer_pool = (self.state.perf.total_process_tree_ram_mb
+            - self.state.perf.ui_process_ram_mb)
+            .max(20.0);
+        let weight_for = |id: TabId| -> f64 {
+            let (heap, nodes) = self.tab_heap_metrics.get(&id).copied().unwrap_or((16.0, 400));
+            (heap + 28.0 + (nodes as f64 / 400.0).min(45.0)).max(24.0)
+        };
+        let mut total_weight = 0.0;
+        let mut target_weight = weight_for(tab_id);
+        for t in &self.state.tabs {
+            if self.engine.has_live_browser(t.id) {
+                let w = weight_for(t.id);
+                total_weight += w;
+                if t.id == tab_id {
+                    target_weight = w;
+                }
+            }
+        }
+        if total_weight <= 0.0 {
+            return (0.0, true);
+        }
+        ((renderer_pool * (target_weight / total_weight)).max(1.0), true)
+    }
+
+    pub(crate) fn tab_memory_rows(&self) -> Vec<(Tab, f64, bool)> {
+        self.state
+            .tabs
+            .iter()
+            .map(|t| {
+                let (mb, live) = self.estimate_tab_ram_mb(t.id);
+                (t.clone(), mb, live)
+            })
+            .collect()
+    }
+
+    pub(crate) fn hovered_tab_preview_data(
+        &self,
+    ) -> Option<(Tab, f64, bool, Option<Arc<Image>>, Option<Arc<Image>>, u32)> {
+        let (tid, since) = self.hovered_tab?;
+        if self.state.active_tab == Some(tid) || since.elapsed() < Duration::from_millis(160) {
+            return None;
+        }
+        let tab = self.state.tabs.iter().find(|t| t.id == tid)?.clone();
+        let (ram_mb, is_live) = self.estimate_tab_ram_mb(tid);
+        let domain = extract_domain(&tab.url).to_lowercase();
+        let fav = self.favicon_cache.get(&domain).cloned();
+        let thumb = self.tab_thumbnails.get(&tid).cloned();
+        let (_, _, accent, _) = self.current_workspace();
+        Some((tab, ram_mb, is_live, fav, thumb, accent))
+    }
+
+    fn toggle_split_view(&mut self, cx: &mut Context<Self>) {
+        if self.split_tab.is_some() {
+            self.split_tab = None;
+            cx.notify();
+            return;
+        }
+        let active = self.state.active_tab;
+        let ws = self.state.active_workspace;
+        let candidate = self
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.workspace_id == ws && Some(t.id) != active)
+            .or_else(|| self.state.tabs.iter().find(|t| Some(t.id) != active))
+            .map(|t| t.id);
+
+        if let Some(sec_id) = candidate {
+            self.split_tab = Some(sec_id);
+        } else {
+            let sec_id = self.state.create_tab(ws, None, "Inicio — ZynkN", &self.welcome_url.clone());
+            self.split_tab = Some(sec_id);
+        }
+        cx.notify();
+    }
+
+    fn swap_split_panes(&mut self, cx: &mut Context<Self>) {
+        if let (Some(active), Some(sec)) = (self.state.active_tab, self.split_tab) {
+            self.state.active_tab = Some(sec);
+            self.split_tab = Some(active);
+            if let Some(tab) = self.state.active_tab() {
+                self.omnibox_text = tab.url.clone();
+                let len = self.omnibox_text.chars().count();
+                self.omnibox_anchor = len;
+                self.omnibox_cursor = len;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sleep_single_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.state.active_tab == Some(tab_id) {
+            return;
+        }
+        if self.split_tab == Some(tab_id) {
+            self.split_tab = None;
+        }
+        self.engine.close_tab(tab_id);
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.status = TabStatus::Sleeping;
+            tab.is_playing_audio = false;
+            tab.media.playing = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn create_quick_workspace(&mut self, cx: &mut Context<Self>) {
+        let palette = [
+            GroupColor::Cyan,
+            GroupColor::Iris,
+            GroupColor::Emerald,
+            GroupColor::Amber,
+            GroupColor::Rose,
+        ];
+        let n = self.state.workspaces.len() + 1;
+        let accent = palette[n % palette.len()];
+        let name = format!("Espacio {n}");
+        let ws_id = self.state.create_workspace(&name, accent, false);
+        let tab_id = self
+            .state
+            .create_tab(ws_id, None, "Inicio — ZynkN", &self.welcome_url.clone());
+        self.state.active_workspace = ws_id;
+        self.state.active_tab = Some(tab_id);
+        self.split_tab = None;
+        self.omnibox_text = self.welcome_url.clone();
+        let len = self.omnibox_text.chars().count();
+        self.omnibox_anchor = len;
+        self.omnibox_cursor = len;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_new_bookmark_folder(&mut self, cx: &mut Context<Self>) {
+        let name = self.new_folder_name.trim().to_string();
+        if !name.is_empty() {
+            let fid = self.state.create_bookmark_folder(&name, GroupColor::Cyan);
+            self.selected_bookmark_folder = Some(fid);
+        }
+        self.new_folder_name.clear();
+        self.creating_folder = false;
+        cx.notify();
+    }
+
+    fn omnibox_selection_range(&self) -> (usize, usize) {
+        if self.omnibox_anchor <= self.omnibox_cursor {
+            (self.omnibox_anchor, self.omnibox_cursor)
+        } else {
+            (self.omnibox_cursor, self.omnibox_anchor)
+        }
+    }
+
+    fn has_omnibox_selection(&self) -> bool {
+        self.omnibox_anchor != self.omnibox_cursor
+    }
+
+    fn selected_omnibox_text(&self) -> &str {
+        let (a, b) = self.omnibox_selection_range();
+        let start = char_to_byte_idx(&self.omnibox_text, a);
+        let end = char_to_byte_idx(&self.omnibox_text, b);
+        &self.omnibox_text[start..end]
+    }
+
+    fn delete_omnibox_selection(&mut self) -> bool {
+        if !self.has_omnibox_selection() {
+            return false;
+        }
+        let (a, b) = self.omnibox_selection_range();
+        let start = char_to_byte_idx(&self.omnibox_text, a);
+        let end = char_to_byte_idx(&self.omnibox_text, b);
+        self.omnibox_text.replace_range(start..end, "");
+        self.omnibox_cursor = a;
+        self.omnibox_anchor = a;
+        true
+    }
+
+    fn omnibox_char_index_for_mouse_x(&self, mouse_x: f32, window: &Window) -> usize {
+        let local_x = (mouse_x - OMNIBOX_TEXT_ORIGIN_X).max(0.0);
+        if self.omnibox_text.is_empty() {
+            return 0;
+        }
+        let font = window.text_style().font();
+        let run = TextRun {
+            len: self.omnibox_text.len(),
+            font,
+            color: rgb(TEXT_PRIMARY).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(
+            SharedString::from(self.omnibox_text.clone()),
+            px(OMNIBOX_FONT_SIZE),
+            &[run],
+            None,
+        );
+        let byte_idx = shaped.closest_index_for_x(px(local_x));
+        self.omnibox_text[..byte_idx.min(self.omnibox_text.len())]
+            .chars()
+            .count()
+    }
+
+    fn touch_mru(&mut self, tab_id: TabId) {
+        self.mru_tabs.retain(|&id| id != tab_id);
+        self.mru_tabs.push(tab_id);
+    }
+
+    pub(crate) fn enforce_live_tab_cap(&mut self) {
+        if !self.auto_sleep_enabled {
+            return;
+        }
+        let active = self.state.active_tab;
+        let split = self.split_tab;
+        let side = self.side_panel_tab;
+        let mut live_bg: Vec<TabId> = self
+            .mru_tabs
+            .iter()
+            .copied()
+            .filter(|&id| {
+                Some(id) != active
+                    && Some(id) != split
+                    && Some(id) != side
+                    && self.engine.has_live_browser(id)
+                    && self
+                        .state
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .is_some_and(|t| !t.is_playing_audio)
+            })
+            .collect();
+
+        while live_bg.len() > self.max_live_bg_tabs {
+            let victim = live_bg.remove(0);
+            self.engine.close_tab(victim);
+            if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == victim) {
+                tab.status = TabStatus::Sleeping;
+                tab.is_playing_audio = false;
+                tab.media.playing = false;
+            }
+        }
+    }
+
+    fn drain_engine_events(&mut self) -> bool {
+        let events = self.engine.drain_events();
+        if events.is_empty() {
+            return false;
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        for event in events {
+            match event {
+                EngineEvent::TabCreated { tab_id } => {
+                    self.touch_mru(tab_id);
+                    if !self.startup_recorded {
+                        self.startup_recorded = true;
+                        let ms = self.startup_instant.elapsed().as_millis() as u64;
+                        self.state.perf.startup_ms = ms;
+                        let mem = sample_process_tree_memory();
+                        self.state.perf.ui_process_ram_mb = mem.ui_process_ram_mb;
+                        self.state.perf.total_process_tree_ram_mb = mem.total_tree_ram_mb;
+                        self.state.perf.process_count = mem.process_count;
+                        tracing::info!(
+                            "Startup benchmark: first tab {:?} in {} ms | UI={:.1} MB priv | Tree={:.1} MB priv ({} procs)",
+                            tab_id,
+                            ms,
+                            mem.ui_process_ram_mb,
+                            mem.total_tree_ram_mb,
+                            mem.process_count
+                        );
+                    }
+                }
+                EngineEvent::TitleChanged { tab_id, title } => {
+                    let mut hist: Option<(String, String)> = None;
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        let url = tab.url.clone();
+                        tab.title = if title.trim().is_empty() {
+                            url.clone()
+                        } else {
+                            title
+                        };
+                        if !url.starts_with("file://") {
+                            let _ = self.store.record_visit(tab_id, &url, &tab.title, now_secs);
+                            hist = Some((url, tab.title.clone()));
+                        }
+                    }
+                    if let Some((u, t)) = hist {
+                        self.record_history_item(&u, &t);
+                    }
+                }
+                EngineEvent::AddressChanged { tab_id, url } => {
+                    let mut hist: Option<(String, String)> = None;
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.url = url.clone();
+                        if !url.starts_with("file://") && !tab.title.is_empty() {
+                            let _ = self.store.record_visit(tab_id, &url, &tab.title, now_secs);
+                            hist = Some((url.clone(), tab.title.clone()));
+                        }
+                    }
+                    if let Some((u, t)) = hist {
+                        self.record_history_item(&u, &t);
+                    }
+                    if self.state.active_tab == Some(tab_id) && !self.omnibox_editing {
+                        self.omnibox_text = self.display_url_for_omnibox(&url);
+                        let len = self.omnibox_text.chars().count();
+                        self.omnibox_anchor = len;
+                        self.omnibox_cursor = len;
+                    }
+                }
+                EngineEvent::LoadingStateChanged {
+                    tab_id,
+                    is_loading,
+                    can_go_back,
+                    can_go_forward,
+                } => {
+                    let mut auto_lang: Option<String> = None;
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        let finished = tab.status == TabStatus::Loading && !is_loading;
+                        tab.status = if is_loading {
+                            TabStatus::Loading
+                        } else {
+                            TabStatus::Idle
+                        };
+                        tab.can_go_back = can_go_back;
+                        tab.can_go_forward = can_go_forward;
+                        if finished
+                            && (tab.url.starts_with("http://") || tab.url.starts_with("https://"))
+                        {
+                            let dom = extract_domain(&tab.url).to_lowercase();
+                            auto_lang = self.auto_translate_domains.get(&dom).cloned();
+                        }
+                    }
+                    if let Some(lang) = auto_lang {
+                        self.translation_state
+                            .insert(tab_id, (lang.clone(), 0, 1, None));
+                        self.engine.start_in_place_translate(tab_id, &lang);
+                    }
+                }
+                EngineEvent::AudioPlayingChanged { tab_id, playing } => {
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.is_playing_audio = playing;
+                    }
+                }
+                EngineEvent::MediaStateChanged {
+                    tab_id,
+                    has_media,
+                    playing,
+                    paused,
+                    is_live,
+                    current_secs,
+                    duration_secs,
+                } => {
+                    if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.media.has_media = has_media;
+                        tab.media.playing = playing;
+                        tab.media.paused = paused;
+                        tab.media.is_live = is_live;
+                        tab.media.current_secs = current_secs;
+                        tab.media.duration_secs = duration_secs;
+                        tab.is_playing_audio = playing;
+                    }
+                }
+                EngineEvent::BrowserFocused { tab_id } => {
+                    if (self.state.active_tab == Some(tab_id) || self.split_tab == Some(tab_id))
+                        && self.omnibox_focused_at.elapsed() > Duration::from_millis(500)
+                    {
+                        self.close_all_popups_except(None);
+                        self.hovered_tab = None;
+                        self.selected_suggestion = 0;
+                        if let Some(tab) = self.state.active_tab() {
+                            self.omnibox_text = tab.url.clone();
+                            let len = self.omnibox_text.chars().count();
+                            self.omnibox_anchor = len;
+                            self.omnibox_cursor = len;
+                        }
+                    }
+                }
+                EngineEvent::FaviconReady { domain, png_bytes } => {
+                    let img = Arc::new(Image::from_bytes(ImageFormat::Png, png_bytes));
+                    self.favicon_cache.insert(domain.to_lowercase(), img);
+                }
+                EngineEvent::TabThumbnailReady { tab_id, jpeg_bytes } => {
+                    let img = Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg_bytes));
+                    self.tab_thumbnails.insert(tab_id, img);
+                }
+                EngineEvent::TabHeapMetrics {
+                    tab_id,
+                    js_heap_mb,
+                    nodes,
+                } => {
+                    self.tab_heap_metrics.insert(tab_id, (js_heap_mb, nodes));
+                }
+                EngineEvent::ContextMenuRequested(info) => {
+                    self.close_all_popups_except(Some(PopupKind::Ctx));
+                    self.context_menu = Some(info);
+                }
+                EngineEvent::TranslationBatchReady {
+                    tab_id,
+                    lang,
+                    offset,
+                    total,
+                    translated,
+                } => {
+                    let count = translated.len();
+                    self.engine.apply_translation_batch(tab_id, offset, &translated);
+                    let entry = self
+                        .translation_state
+                        .entry(tab_id)
+                        .or_insert_with(|| (lang.clone(), 0, total, None));
+                    entry.0 = lang;
+                    entry.1 = (entry.1 + count).min(total);
+                    entry.2 = total;
+                    entry.3 = None;
+                }
+                EngineEvent::TranslationProgress {
+                    tab_id,
+                    lang,
+                    done,
+                    total,
+                    error,
+                } => {
+                    if total == 0 && error.is_none() {
+                        self.translation_state.remove(&tab_id);
+                    } else {
+                        self.translation_state
+                            .insert(tab_id, (lang, done, total, error));
+                    }
+                }
+                EngineEvent::DownloadUpdated(info) => {
+                    if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == info.id) {
+                        *existing = info;
+                    } else {
+                        self.downloads.push(info);
+                    }
+                }
+                EngineEvent::BlockedTracker { total_blocked } => {
+                    self.blocked_requests = total_blocked;
+                    self.state.perf.blocked_requests = total_blocked;
+                }
+                EngineEvent::TabClosed { .. } => {}
+            }
+        }
+        true
+    }
+
+    pub(crate) fn current_workspace(&self) -> (WorkspaceId, String, u32, bool) {
+        self.state
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.state.active_workspace)
+            .map(|w| (w.id, w.name.clone(), w.accent.hex(), w.incognito))
+            .unwrap_or((
+                self.state.active_workspace,
+                "Dev".to_string(),
+                GroupColor::Rose.hex(),
+                false,
+            ))
+    }
+
+    pub(crate) fn build_suggestions(&self) -> Vec<SuggestionItem> {
+        if !self.omnibox_editing {
+            return Vec::new();
+        }
+        let raw = self.omnibox_text.trim();
+        let q = raw.to_lowercase();
+        let mut out: Vec<SuggestionItem> = Vec::new();
+        let mut seen_urls = std::collections::HashSet::new();
+
+        if !raw.is_empty() && !raw.starts_with('?') && !raw.starts_with('>') {
+            let target = normalize_omnibox_input(raw);
+            let is_search = target.starts_with("https://duckduckgo.com/?q=");
+            out.push(SuggestionItem {
+                label: if is_search {
+                    format!("Buscar «{raw}»")
+                } else {
+                    target.clone()
+                },
+                subtitle: if is_search {
+                    "DuckDuckGo".to_string()
+                } else {
+                    "Ir al sitio".to_string()
+                },
+                badge: if is_search { "Buscar" } else { "Ir" },
+                is_search,
+                color: 0x9097A6,
+                action: SuggestionAction::Navigate(target.clone()),
+            });
+            seen_urls.insert(target);
+        }
+
+        for &(label, url, color) in KNOWN_SITES {
+            if out.len() >= MAX_SUGGESTIONS {
+                break;
+            }
+            let domain = extract_domain(url);
+            if !q.is_empty()
+                && !label.to_lowercase().contains(&q)
+                && !domain.to_lowercase().contains(&q)
+                && !url.to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            if seen_urls.insert(url.to_string()) {
+                out.push(SuggestionItem {
+                    label: label.to_string(),
+                    subtitle: domain,
+                    badge: "Sitio",
+                    is_search: false,
+                    color,
+                    action: SuggestionAction::Navigate(url.to_string()),
+                });
+            }
+        }
+
+        for tab in &self.state.tabs {
+            if out.len() >= MAX_SUGGESTIONS {
+                break;
+            }
+            if !q.is_empty()
+                && !tab.title.to_lowercase().contains(&q)
+                && !tab.url.to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            if !q.is_empty() || seen_urls.insert(tab.url.clone()) {
+                out.push(SuggestionItem {
+                    label: tab.title.clone(),
+                    subtitle: extract_domain(&tab.url),
+                    badge: "Pestaña",
+                    is_search: false,
+                    color: 0x8B7CFF,
+                    action: SuggestionAction::SwitchTab(tab.id),
+                });
+            }
+        }
+
+        for bm in &self.state.bookmarks {
+            if out.len() >= MAX_SUGGESTIONS {
+                break;
+            }
+            if !q.is_empty()
+                && !bm.label.to_lowercase().contains(&q)
+                && !bm.url.to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            if seen_urls.insert(bm.url.clone()) {
+                out.push(SuggestionItem {
+                    label: bm.label.clone(),
+                    subtitle: extract_domain(&bm.url),
+                    badge: "Marcador",
+                    is_search: false,
+                    color: bm.color.hex(),
+                    action: SuggestionAction::Navigate(bm.url.clone()),
+                });
+            }
+        }
+
+        if let Ok(entries) = self.store.search_history(&q, MAX_SUGGESTIONS) {
+            for entry in entries {
+                if out.len() >= MAX_SUGGESTIONS {
+                    break;
+                }
+                if seen_urls.insert(entry.url.clone()) {
+                    out.push(SuggestionItem {
+                        label: if entry.title.is_empty() {
+                            extract_domain(&entry.url)
+                        } else {
+                            entry.title
+                        },
+                        subtitle: entry.url.clone(),
+                        badge: "Historial",
+                        is_search: false,
+                        color: 0x94A3B8,
+                        action: SuggestionAction::Navigate(entry.url),
+                    });
+                }
+            }
+        }
+
+        out
+    }
+
+    fn current_chrome_height(&self) -> f32 {
+        TAB_STRIP_HEIGHT
+            + ADDRESS_BAR_HEIGHT
+            + self
+                .bookmarks_spring
+                .position
+                .clamp(0.0, BOOKMARKS_BAR_HEIGHT)
+    }
+
+    fn ensure_parent_and_sync_viewport(&mut self, window: &Window) {
+        if self.shutting_down {
+            return;
+        }
+        if self.parent_handle.is_none() {
+            if let Ok(wh) = HasWindowHandle::window_handle(window) {
+                self.parent_handle = NativeParentHandle::from_raw(wh.as_raw());
+            }
+        }
+        let Some(parent) = self.parent_handle else {
+            return;
+        };
+        if !self.icon_applied {
+            self.icon_applied = true;
+            apply_window_icon_png(parent, APP_ICON_PNG);
+        }
+
+        if self.settings_page.is_some() {
+            self.engine.hide_active();
+            return;
+        }
+
+        let vp = window.viewport_size();
+        let scale = window.scale_factor();
+        let chrome_h = self.current_chrome_height();
+        let vp_w = f32::from(vp.width);
+        let vp_h = (f32::from(vp.height) - chrome_h).max(1.0);
+        let y_px = (chrome_h * scale).round() as i32;
+        let h_px = (vp_h * scale).round().max(1.0) as i32;
+
+        let Some(primary) = self.state.active_tab().cloned() else {
+            self.engine.hide_active();
+            return;
+        };
+
+        let secondary_opt = self
+            .split_tab
+            .filter(|&sid| sid != primary.id)
+            .and_then(|sid| self.state.tabs.iter().find(|t| t.id == sid).cloned());
+
+        let overlay_opt = self
+            .side_panel_tab
+            .filter(|&oid| oid != primary.id && Some(oid) != self.split_tab)
+            .and_then(|oid| self.state.tabs.iter().find(|t| t.id == oid).cloned())
+            .map(|tab| {
+                let ov_x = (66.0 * scale).round() as i32;
+                let ov_y = ((chrome_h + 10.0 + SIDE_PANEL_HEADER_H) * scale).round() as i32;
+                let ov_w = ((SIDE_PANEL_WIDTH).min(vp_w - 84.0).max(260.0) * scale).round() as i32;
+                let ov_h = ((vp_h - 20.0 - SIDE_PANEL_HEADER_H).max(180.0) * scale).round() as i32;
+                (tab, SurfaceBounds::new(ov_x, ov_y, ov_w, ov_h))
+            });
+
+        if let Some(sec) = secondary_opt {
+            let half = ((vp_w - SPLIT_DIVIDER_PX) * 0.5).max(1.0);
+            let left_w = (half * scale).round().max(1.0) as i32;
+            let right_x = ((half + SPLIT_DIVIDER_PX) * scale).round() as i32;
+            let right_w = ((vp_w - half - SPLIT_DIVIDER_PX) * scale).round().max(1.0) as i32;
+            let left_b = SurfaceBounds::new(0, y_px, left_w, h_px);
+            let right_b = SurfaceBounds::new(right_x, y_px, right_w, h_px);
+            self.engine.layout_panes(
+                primary.id,
+                &primary.url,
+                left_b,
+                Some((sec.id, &sec.url, right_b)),
+                overlay_opt.as_ref().map(|(t, b)| (t.id, t.url.as_str(), *b)),
+                parent,
+            );
+            self.touch_mru(primary.id);
+            self.touch_mru(sec.id);
+        } else {
+            let full_w = (vp_w * scale).round().max(1.0) as i32;
+            let bounds = SurfaceBounds::new(0, y_px, full_w, h_px);
+            self.engine.layout_panes(
+                primary.id,
+                &primary.url,
+                bounds,
+                None,
+                overlay_opt.as_ref().map(|(t, b)| (t.id, t.url.as_str(), *b)),
+                parent,
+            );
+            self.touch_mru(primary.id);
+        }
+        if let Some((ref ov_tab, _)) = overlay_opt {
+            self.touch_mru(ov_tab.id);
+        }
+        self.enforce_live_tab_cap();
+    }
+
+    fn store_popup_plans(&mut self, window: &Window) {
+        if self.shutting_down {
+            self.popup_plans = AllPopupPlans::default();
+            return;
+        }
+        let Some(parent) = self.parent_handle else {
+            return;
+        };
+        let minimized = is_window_minimized(parent) || !self.app_foreground;
+        let scale = window.scale_factor();
+        let vp_w = f32::from(window.viewport_size().width);
+        let vp_h = f32::from(window.viewport_size().height);
+        let chrome_h = self.current_chrome_height();
+
+        let make_plan = |lx: f32, ly: f32, lw: f32, lh: f32| {
+            let cx = (lx * scale).round() as i32;
+            let cy = (ly * scale).round() as i32;
+            let (sx, sy) = client_to_screen(parent, cx, cy);
+            PopupPlan {
+                visible: true,
+                sx,
+                sy,
+                phys_w: (lw * scale).round() as i32,
+                phys_h: (lh * scale).round() as i32,
+                logical_w: lw,
+                logical_h: lh,
+                scale,
+            }
+        };
+
+        let suggestions = self.build_suggestions();
+        let sug = if self.omnibox_editing && !suggestions.is_empty() && !minimized {
+            let lw = (vp_w - OMNIBOX_LEFT_X - 240.0).clamp(320.0, 820.0);
+            let lh = suggestions.len() as f32 * SUG_ROW_HEIGHT + SUG_CHROME_PAD;
+            make_plan(OMNIBOX_LEFT_X, TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT - 2.0, lw, lh)
+        } else {
+            PopupPlan::default()
+        };
+
+        let med = if self.media_popup_open && !minimized {
+            let count = self.media_tabs_for_popup().len();
+            let lh = if count == 0 {
+                MEDIA_EMPTY_HEIGHT
+            } else {
+                (count.min(4) as f32 * MEDIA_CARD_HEIGHT)
+                    + MEDIA_PADDING
+                    + (count.min(4) - 1) as f32 * 10.0
+            };
+            make_plan(
+                (vp_w - MEDIA_POPUP_WIDTH - 14.0).max(10.0),
+                TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT + 4.0,
+                MEDIA_POPUP_WIDTH,
+                lh,
+            )
+        } else {
+            PopupPlan::default()
+        };
+
+        let prev = if !minimized && !self.omnibox_editing {
+            self.hovered_tab
+                .and_then(|(tid, since)| {
+                    if self.state.active_tab == Some(tid)
+                        || since.elapsed() < Duration::from_millis(160)
+                    {
+                        return None;
+                    }
+                    let has_thumb = self.tab_thumbnails.contains_key(&tid);
+                    let x = self.tab_bounds_x.get(&tid).copied()?;
+                    Some((x, has_thumb))
+                })
+                .map(|(tab_x, has_thumb)| {
+                    let lh = if has_thumb {
+                        PREVIEW_POPUP_HEIGHT_WITH_THUMB
+                    } else {
+                        PREVIEW_POPUP_HEIGHT_COMPACT
+                    };
+                    let lx = tab_x.clamp(8.0, (vp_w - PREVIEW_POPUP_WIDTH - 8.0).max(8.0));
+                    make_plan(lx, TAB_STRIP_HEIGHT + 2.0, PREVIEW_POPUP_WIDTH, lh)
+                })
+                .unwrap_or_default()
+        } else {
+            PopupPlan::default()
+        };
+
+        let set = if self.settings_popup_open && !minimized {
+            make_plan(
+                (vp_w - SETTINGS_POPUP_WIDTH - 10.0).max(8.0),
+                TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT + 4.0,
+                SETTINGS_POPUP_WIDTH,
+                SETTINGS_POPUP_HEIGHT,
+            )
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating Bookmarks Drawer — sits ON TOP of the right edge of the webpage!
+        let bm = if self.bookmarks_drawer_open && !minimized {
+            let lh = (vp_h - chrome_h - 10.0).clamp(220.0, 740.0);
+            make_plan(
+                (vp_w - BOOKMARKS_POPUP_WIDTH).max(8.0),
+                chrome_h + 4.0,
+                BOOKMARKS_POPUP_WIDTH,
+                lh,
+            )
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating RAM Inspector Popup — generous height so footer & rounded corners never clip!
+        let ram = if self.ram_popup_open && !minimized {
+            let row_count = self.state.tabs.len().clamp(1, 7);
+            let lh = 112.0 + row_count as f32 * 50.0;
+            make_plan(
+                (vp_w - RAM_POPUP_WIDTH - 108.0).max(8.0),
+                TAB_STRIP_HEIGHT + 4.0,
+                RAM_POPUP_WIDTH,
+                lh,
+            )
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating Workspaces Switcher Card — anchored under the Workspace button!
+        let ws = if self.workspaces_popup_open && !minimized {
+            let lh = 104.0 + self.state.workspaces.len().min(6) as f32 * 52.0;
+            make_plan(8.0, TAB_STRIP_HEIGHT + 4.0, WORKSPACES_POPUP_WIDTH, lh)
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating In-Place Translator Card — anchored under the Languages button!
+        let tr = if self.translate_popup_open && !minimized {
+            make_plan(
+                (vp_w - TRANSLATE_POPUP_WIDTH - 110.0).max(8.0),
+                TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT + 4.0,
+                TRANSLATE_POPUP_WIDTH,
+                TRANSLATE_POPUP_HEIGHT,
+            )
+        } else {
+            PopupPlan::default()
+        };
+
+        // Custom GPU Context Menu — positioned right at mouse click inside active or split pane!
+        let ctx = if let (Some(info), false) = (self.context_menu.as_ref(), minimized) {
+            let pane_offset_x = if self.split_tab == Some(info.tab_id) {
+                ((vp_w - SPLIT_DIVIDER_PX) * 0.5) + SPLIT_DIVIDER_PX
+            } else {
+                0.0
+            };
+            let mut rows = 4usize; // page actions (translate, theme, bookmark, inspect)
+            let mut seps = 1usize;
+            if !info.link_url.is_empty() {
+                rows += 3;
+                seps += 1;
+            }
+            if !info.image_url.is_empty() {
+                rows += 2;
+                seps += 1;
+            }
+            if !info.selection_text.trim().is_empty() {
+                rows += 2;
+                seps += 1;
+            }
+            if info.is_editable {
+                rows += 6;
+                seps += 1;
+            }
+            let lh = 46.0 + rows as f32 * 30.0 + seps as f32 * 7.0;
+            let raw_x = pane_offset_x + info.x as f32;
+            let raw_y = chrome_h + info.y as f32;
+            let lx = raw_x.clamp(8.0, (vp_w - CONTEXT_MENU_WIDTH - 8.0).max(8.0));
+            let ly = raw_y.clamp(8.0, (vp_h - lh - 8.0).max(8.0));
+            make_plan(lx, ly, CONTEXT_MENU_WIDTH, lh)
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating Downloads Popup — anchored right under the toolbar Download icon!
+        let dl = if self.downloads_popup_open && !minimized {
+            let count = self.downloads.len().clamp(1, 5);
+            let lh = if self.downloads.is_empty() {
+                138.0
+            } else {
+                92.0 + count as f32 * 64.0
+            };
+            make_plan(
+                (vp_w - DOWNLOADS_POPUP_WIDTH - 46.0).max(8.0),
+                TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT + 4.0,
+                DOWNLOADS_POPUP_WIDTH,
+                lh,
+            )
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating left quick-apps Dock capsule (auto-hides to sleek edge pill when cursor moves away!)
+        let dock = if self.dock_enabled && !minimized && self.settings_page.is_none() {
+            let expanded = self.dock_expanded || self.side_panel_tab.is_some();
+            if expanded {
+                let has_pin = self.state.active_tab().is_some_and(|t| {
+                    t.url.starts_with("http://") || t.url.starts_with("https://")
+                });
+                let app_count = self.dock_apps.len();
+                let lh = 14.0
+                    + app_count as f32 * 39.0
+                    + if has_pin { 31.0 } else { 0.0 }
+                    + 10.0
+                    + 3.0 * 35.0;
+                let ly = chrome_h + ((vp_h - chrome_h - lh) * 0.5).max(8.0);
+                make_plan(10.0, ly, DOCK_POPUP_WIDTH, lh)
+            } else {
+                let ly = chrome_h + ((vp_h - chrome_h - DOCK_COLLAPSED_HEIGHT) * 0.5).max(8.0);
+                make_plan(2.0, ly, DOCK_COLLAPSED_WIDTH, DOCK_COLLAPSED_HEIGHT)
+            }
+        } else {
+            PopupPlan::default()
+        };
+
+        // Header strip sitting directly above the open Dock Side Web-Panel
+        let sph = if self.side_panel_tab.is_some() && !minimized && self.settings_page.is_none() {
+            let lw = SIDE_PANEL_WIDTH.min(vp_w - 84.0).max(260.0);
+            make_plan(66.0, chrome_h + 10.0, lw, SIDE_PANEL_HEADER_H)
+        } else {
+            PopupPlan::default()
+        };
+
+        // Floating tooltip after short 220 ms hover delay
+        let tip = if !minimized {
+            self.tooltip
+                .as_ref()
+                .filter(|t| t.since.elapsed() >= Duration::from_millis(220))
+                .map(|t| {
+                    let lw = (t.text.chars().count() as f32 * 7.2 + 24.0).clamp(54.0, 260.0);
+                    let lx = (t.x - lw * 0.5).clamp(8.0, (vp_w - lw - 8.0).max(8.0));
+                    let ly = t.y.clamp(8.0, (vp_h - TOOLTIP_HEIGHT - 8.0).max(8.0));
+                    make_plan(lx, ly, lw, TOOLTIP_HEIGHT)
+                })
+                .unwrap_or_default()
+        } else {
+            PopupPlan::default()
+        };
+
+        self.popup_plans = AllPopupPlans {
+            sug,
+            med,
+            prev,
+            set,
+            bm,
+            ram,
+            ws,
+            tr,
+            ctx,
+            dl,
+            dock,
+            sph,
+            tip,
+        };
+    }
+
+    fn process_pending_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.pending_suggestion_action.take() {
+            self.activate_suggestion(action, window, cx);
+        }
+        if let Some(tab_id) = self.pending_switch_tab.take() {
+            self.select_tab(tab_id, window, cx);
+        }
+        if let Some(ws_id) = self.pending_switch_workspace.take() {
+            self.switch_to_workspace(ws_id, window, cx);
+        }
+        if self.pending_focus_folder_input {
+            self.pending_focus_folder_input = false;
+            if let Some(active) = self.state.active_tab {
+                self.engine.set_browser_focus(active, false);
+            }
+            if let Some(parent) = self.parent_handle {
+                focus_host_window(parent);
+            }
+            window.focus(&self.folder_input_focus, cx);
+        }
+    }
+
+    fn focus_omnibox_from_click(
+        &mut self,
+        mouse_x: f32,
+        click_count: usize,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(active) = self.state.active_tab {
+            self.engine.set_browser_focus(active, false);
+        }
+        if let Some(parent) = self.parent_handle {
+            focus_host_window(parent);
+        }
+        window.focus(&self.omnibox_focus, cx);
+        self.omnibox_focused_at = Instant::now();
+        self.close_all_popups_except(Some(PopupKind::Sug));
+
+        if !self.omnibox_editing {
+            self.omnibox_editing = true;
+            if let Some(tab) = self.state.active_tab() {
+                self.omnibox_text = self.display_url_for_omnibox(&tab.url);
+            }
+            self.omnibox_anchor = 0;
+            self.omnibox_cursor = self.omnibox_text.chars().count();
+            self.omnibox_dragging = false;
+            self.selected_suggestion = 0;
+            cx.notify();
+            return;
+        }
+
+        let idx = self.omnibox_char_index_for_mouse_x(mouse_x, window);
+        if click_count >= 3 {
+            self.omnibox_anchor = 0;
+            self.omnibox_cursor = self.omnibox_text.chars().count();
+            self.omnibox_dragging = false;
+        } else if click_count == 2 {
+            let (s, e) = word_bounds_around(&self.omnibox_text, idx);
+            self.omnibox_anchor = s;
+            self.omnibox_cursor = e;
+            self.omnibox_dragging = false;
+        } else if shift {
+            self.omnibox_cursor = idx;
+            self.omnibox_dragging = true;
+        } else {
+            self.omnibox_anchor = idx;
+            self.omnibox_cursor = idx;
+            self.omnibox_dragging = true;
+        }
+        cx.notify();
+    }
+
+    fn focus_omnibox_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(active) = self.state.active_tab {
+            self.engine.set_browser_focus(active, false);
+        }
+        if let Some(parent) = self.parent_handle {
+            focus_host_window(parent);
+        }
+        window.focus(&self.omnibox_focus, cx);
+        self.omnibox_focused_at = Instant::now();
+        self.close_all_popups_except(Some(PopupKind::Sug));
+        self.omnibox_editing = true;
+        if let Some(tab) = self.state.active_tab() {
+            self.omnibox_text = self.display_url_for_omnibox(&tab.url);
+        }
+        self.omnibox_anchor = 0;
+        self.omnibox_cursor = self.omnibox_text.chars().count();
+        self.omnibox_dragging = false;
+        self.selected_suggestion = 0;
+        cx.notify();
+    }
+
+    fn blur_omnibox(&mut self, cx: &mut Context<Self>) {
+        self.omnibox_editing = false;
+        self.omnibox_dragging = false;
+        self.selected_suggestion = 0;
+        if let Some(tab) = self.state.active_tab() {
+            self.omnibox_text = self.display_url_for_omnibox(&tab.url);
+            let len = self.omnibox_text.chars().count();
+            self.omnibox_anchor = len;
+            self.omnibox_cursor = len;
+            self.engine.set_browser_focus(tab.id, true);
+        }
+        cx.notify();
+    }
+
+    fn step_animations(&mut self, window: &Window) {
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_anim_tick)
+            .as_secs_f32()
+            .clamp(0.0, 0.05);
+        self.last_anim_tick = now;
+
+        let mut animate = false;
+        let bm_target = if self.bookmarks_open {
+            BOOKMARKS_BAR_HEIGHT
+        } else {
+            0.0
+        };
+        if (self.bookmarks_spring.position - bm_target).abs() < 0.25
+            && self.bookmarks_spring.velocity.abs() < 0.5
+        {
+            self.bookmarks_spring.position = bm_target;
+            self.bookmarks_spring.velocity = 0.0;
+        } else {
+            self.bookmarks_spring = self
+                .bookmarks_config
+                .step(self.bookmarks_spring, bm_target, dt);
+            animate = true;
+        }
+
+        // Ultra-lightweight GPU spring for smooth horizontal tab-strip scrolling (~16 bytes RAM, 0% idle CPU).
+        if (self.tab_scroll_spring.position - self.tab_scroll_target_px).abs() < 0.4
+            && self.tab_scroll_spring.velocity.abs() < 1.0
+        {
+            self.tab_scroll_spring.position = self.tab_scroll_target_px;
+            self.tab_scroll_spring.velocity = 0.0;
+            self.tab_scroll_px = self.tab_scroll_target_px;
+        } else {
+            self.tab_scroll_spring = self
+                .bookmarks_config
+                .step(self.tab_scroll_spring, self.tab_scroll_target_px, dt);
+            self.tab_scroll_px = self.tab_scroll_spring.position.max(0.0);
+            animate = true;
+        }
+
+        if animate {
+            window.request_animation_frame();
+        }
+    }
+
+    fn select_tab(&mut self, tab_id: TabId, _window: &Window, cx: &mut Context<Self>) {
+        if self.state.select_tab(tab_id).is_ok() {
+            self.settings_page = None;
+            self.omnibox_editing = false;
+            self.omnibox_dragging = false;
+            self.hovered_tab = None;
+            if self.split_tab == Some(tab_id) {
+                self.split_tab = None;
+            }
+            self.touch_mru(tab_id);
+            if let Some(url) = self.state.active_tab().map(|t| t.url.clone()) {
+                self.omnibox_text = self.display_url_for_omnibox(&url);
+                let len = self.omnibox_text.chars().count();
+                self.omnibox_anchor = len;
+                self.omnibox_cursor = len;
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_group(&mut self, group_id: TabGroupId, cx: &mut Context<Self>) {
+        if let Ok(collapsed) = self.state.toggle_group_collapsed(group_id) {
+            if collapsed {
+                let active = self.state.active_tab;
+                let split = self.split_tab;
+                let to_sleep: Vec<TabId> = self
+                    .state
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        t.group_id == Some(group_id)
+                            && Some(t.id) != active
+                            && Some(t.id) != split
+                            && !t.is_playing_audio
+                            && t.status == TabStatus::Sleeping
+                            && self.engine.has_live_browser(t.id)
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                for id in to_sleep {
+                    self.engine.close_tab(id);
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_tab_volume(&mut self, tab_id: TabId, volume: f32, cx: &mut Context<Self>) {
+        let v = volume.clamp(0.0, 1.0);
+        let muted = v <= 0.001;
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.volume = v;
+            tab.is_muted = muted;
+        }
+        self.engine.set_tab_audio(tab_id, v, muted);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_tab_mute(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let (vol, next_muted) =
+            if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.is_muted = !tab.is_muted;
+                let restore_vol = if !tab.is_muted && tab.volume <= 0.001 {
+                    tab.volume = 0.5;
+                    0.5
+                } else {
+                    tab.volume
+                };
+                (restore_vol, tab.is_muted)
+            } else {
+                return;
+            };
+        self.engine.set_tab_audio(tab_id, vol, next_muted);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
+        if let (Some(tab_id), Some(parent)) = (self.state.active_tab, self.parent_handle) {
+            let _opened = self.engine.toggle_dev_tools(tab_id, parent);
+            cx.notify();
+        }
+    }
+
+    fn switch_to_workspace(&mut self, ws_id: WorkspaceId, _window: &Window, cx: &mut Context<Self>) {
+        if self.state.switch_workspace(ws_id).is_ok() {
+            self.omnibox_editing = false;
+            self.tab_scroll_px = 0.0;
+            self.split_tab = None;
+            if let Some(tab) = self.state.active_tab() {
+                self.omnibox_text = tab.url.clone();
+                let len = self.omnibox_text.chars().count();
+                self.omnibox_anchor = len;
+                self.omnibox_cursor = len;
+                self.touch_mru(tab.id);
+            } else {
+                self.engine.hide_active();
+                self.omnibox_text.clear();
+                self.omnibox_anchor = 0;
+                self.omnibox_cursor = 0;
+            }
+            cx.notify();
+        }
+    }
+
+    fn open_url_in_active_or_new(&mut self, url: &str, window: &Window, cx: &mut Context<Self>) {
+        let lower = url.trim().to_ascii_lowercase();
+        if lower == "zynkn://ajustes" || lower == "zynkn://settings" {
+            self.open_settings_section(SettingsSection::General, cx);
+            return;
+        }
+        if lower == "zynkn://descargas" || lower == "zynkn://downloads" {
+            self.open_settings_section(SettingsSection::Downloads, cx);
+            return;
+        }
+        if lower == "zynkn://extensiones" || lower == "zynkn://extensions" {
+            self.open_settings_section(SettingsSection::Extensions, cx);
+            return;
+        }
+        let resolved = if lower == "zynkn://inicio" || lower == "zynkn://home" {
+            self.welcome_url.clone()
+        } else {
+            url.to_string()
+        };
+        self.settings_page = None;
+        self.omnibox_editing = false;
+        self.omnibox_dragging = false;
+        self.omnibox_text = self.display_url_for_omnibox(&resolved);
+        let len = self.omnibox_text.chars().count();
+        self.omnibox_anchor = len;
+        self.omnibox_cursor = len;
+        if let Some(tab) = self.state.active_tab_mut() {
+            tab.url = resolved.clone();
+            tab.is_playing_audio = false;
+            tab.media = Default::default();
+            let tab_id = tab.id;
+            if self.engine.has_live_browser(tab_id) {
+                self.engine.navigate(tab_id, &resolved);
+                self.engine.set_browser_focus(tab_id, true);
+            }
+        } else {
+            let ws = self.state.active_workspace;
+            let id = self.state.create_tab(ws, None, "Cargando…", &resolved);
+            self.select_tab(id, window, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    fn activate_suggestion(
+        &mut self,
+        action: SuggestionAction,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SuggestionAction::SwitchTab(tab_id) => self.select_tab(tab_id, window, cx),
+            SuggestionAction::Navigate(url) => self.open_url_in_active_or_new(&url, window, cx),
+        }
+    }
+
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.state.active_workspace;
+        let url = self.welcome_url.clone();
+        let id = self.state.create_tab(ws, None, "Inicio — ZynkN", &url);
+        self.select_tab(id, window, cx);
+        self.focus_omnibox_select_all(window, cx);
+        self.omnibox_text.clear();
+        self.omnibox_anchor = 0;
+        self.omnibox_cursor = 0;
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab_id: TabId, _window: &Window, cx: &mut Context<Self>) {
+        self.engine.close_tab(tab_id);
+        self.mru_tabs.retain(|&id| id != tab_id);
+        self.tab_thumbnails.remove(&tab_id);
+        self.tab_heap_metrics.remove(&tab_id);
+        self.tab_bounds_x.remove(&tab_id);
+        if self.split_tab == Some(tab_id) {
+            self.split_tab = None;
+        }
+        if self.hovered_tab.is_some_and(|(id, _)| id == tab_id) {
+            self.hovered_tab = None;
+        }
+        let _ = self.state.close_tab(tab_id);
+        if let Some(tab) = self.state.active_tab() {
+            self.omnibox_text = tab.url.clone();
+            let len = self.omnibox_text.chars().count();
+            self.omnibox_anchor = len;
+            self.omnibox_cursor = len;
+        } else {
+            self.engine.hide_active();
+            self.omnibox_text.clear();
+            self.omnibox_anchor = 0;
+            self.omnibox_cursor = 0;
+        }
+        cx.notify();
+    }
+
+    fn submit_omnibox(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let suggestions = self.build_suggestions();
+        if self.selected_suggestion > 0 {
+            if let Some(item) = suggestions.get(self.selected_suggestion) {
+                let action = item.action.clone();
+                self.activate_suggestion(action, window, cx);
+                return;
+            }
+        }
+        let raw = self.omnibox_text.clone();
+        if raw.trim().to_ascii_lowercase().starts_with("zynkn://") {
+            self.open_url_in_active_or_new(&raw, window, cx);
+            return;
+        }
+        let (_, _, _, incognito) = self.current_workspace();
+        match route_input(&raw, incognito, &self.ai_config) {
+            Ok(RouteDecision::Navigate(url)) => {
+                self.open_url_in_active_or_new(&url, window, cx);
+            }
+            Ok(RouteDecision::DelegateTo { prompt: _, .. }) => {
+                self.omnibox_editing = false;
+            }
+            Ok(RouteDecision::Command(_cmd)) => {
+                self.omnibox_editing = false;
+            }
+            Err(_err) => {
+                self.omnibox_editing = false;
+            }
+        }
+        cx.notify();
+    }
+
+    fn insert_text_at_cursor(&mut self, text: &str) {
+        self.delete_omnibox_selection();
+        let byte_idx = char_to_byte_idx(&self.omnibox_text, self.omnibox_cursor);
+        self.omnibox_text.insert_str(byte_idx, text);
+        self.omnibox_cursor += text.chars().count();
+        self.omnibox_anchor = self.omnibox_cursor;
+        self.selected_suggestion = 0;
+    }
+
+    pub(crate) fn bookmark_active_tab(
+        &mut self,
+        folder_id: Option<BookmarkFolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.state.active_tab().cloned() else {
+            return;
+        };
+        let label = if tab.title.trim().is_empty() {
+            extract_domain(&tab.url)
+        } else {
+            tab.title.chars().take(28).collect()
+        };
+        self.state
+            .add_bookmark(folder_id, &label, &tab.url, GroupColor::Iris);
+        cx.notify();
+    }
+
+    fn handle_folder_input_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        match key {
+            "enter" => self.confirm_new_bookmark_folder(cx),
+            "escape" => {
+                self.new_folder_name.clear();
+                self.creating_folder = false;
+                cx.notify();
+            }
+            "backspace" => {
+                self.new_folder_name.pop();
+                cx.notify();
+            }
+            "space" => {
+                if !ctrl && !event.keystroke.modifiers.alt {
+                    self.new_folder_name.push(' ');
+                    cx.notify();
+                }
+            }
+            _ => {
+                if !ctrl && !event.keystroke.modifiers.alt {
+                    if let Some(ch) = event.keystroke.key_char.as_deref() {
+                        if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                            self.new_folder_name.push_str(ch);
+                            cx.notify();
+                        }
+                    } else if key.chars().count() == 1 {
+                        self.new_folder_name.push_str(key);
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_global_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let shift = event.keystroke.modifiers.shift;
+        let key = event.keystroke.key.as_str();
+
+        if key.eq_ignore_ascii_case("f12") || (ctrl && shift && key.eq_ignore_ascii_case("i")) {
+            self.toggle_devtools(cx);
+        } else if key == "escape" {
+            self.close_all_popups_except(None);
+            cx.notify();
+        } else if ctrl && key.eq_ignore_ascii_case("l") {
+            self.focus_omnibox_select_all(window, cx);
+        } else if ctrl && key.eq_ignore_ascii_case("t") {
+            self.new_tab(window, cx);
+        }
+    }
+
+    fn handle_omnibox_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let shift = event.keystroke.modifiers.shift;
+        let len = self.omnibox_text.chars().count();
+
+        if ctrl && key.eq_ignore_ascii_case("a") {
+            self.omnibox_anchor = 0;
+            self.omnibox_cursor = len;
+            cx.notify();
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("c") {
+            let text = if self.has_omnibox_selection() {
+                self.selected_omnibox_text().to_string()
+            } else {
+                self.omnibox_text.clone()
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("x") {
+            let text = if self.has_omnibox_selection() {
+                self.selected_omnibox_text().to_string()
+            } else {
+                self.omnibox_text.clone()
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if !self.delete_omnibox_selection() {
+                self.omnibox_text.clear();
+                self.omnibox_anchor = 0;
+                self.omnibox_cursor = 0;
+            }
+            self.selected_suggestion = 0;
+            cx.notify();
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                let clean = text.replace(['\r', '\n'], "");
+                self.insert_text_at_cursor(&clean);
+                cx.notify();
+            }
+            return;
+        }
+
+        let suggestion_count = self.build_suggestions().len();
+        match key {
+            "enter" => self.submit_omnibox(window, cx),
+            "escape" => self.blur_omnibox(cx),
+            "down" => {
+                if suggestion_count > 0 {
+                    self.selected_suggestion = (self.selected_suggestion + 1) % suggestion_count;
+                    cx.notify();
+                }
+            }
+            "up" => {
+                if suggestion_count > 0 {
+                    self.selected_suggestion = if self.selected_suggestion == 0 {
+                        suggestion_count - 1
+                    } else {
+                        self.selected_suggestion - 1
+                    };
+                    cx.notify();
+                }
+            }
+            "left" => {
+                if shift {
+                    self.omnibox_cursor = self.omnibox_cursor.saturating_sub(1);
+                } else if self.has_omnibox_selection() {
+                    let (a, _) = self.omnibox_selection_range();
+                    self.omnibox_cursor = a;
+                    self.omnibox_anchor = a;
+                } else {
+                    self.omnibox_cursor = self.omnibox_cursor.saturating_sub(1);
+                    self.omnibox_anchor = self.omnibox_cursor;
+                }
+                cx.notify();
+            }
+            "right" => {
+                if shift {
+                    self.omnibox_cursor = (self.omnibox_cursor + 1).min(len);
+                } else if self.has_omnibox_selection() {
+                    let (_, b) = self.omnibox_selection_range();
+                    self.omnibox_cursor = b;
+                    self.omnibox_anchor = b;
+                } else {
+                    self.omnibox_cursor = (self.omnibox_cursor + 1).min(len);
+                    self.omnibox_anchor = self.omnibox_cursor;
+                }
+                cx.notify();
+            }
+            "home" => {
+                self.omnibox_cursor = 0;
+                if !shift {
+                    self.omnibox_anchor = 0;
+                }
+                cx.notify();
+            }
+            "end" => {
+                self.omnibox_cursor = len;
+                if !shift {
+                    self.omnibox_anchor = len;
+                }
+                cx.notify();
+            }
+            "backspace" => {
+                if !self.delete_omnibox_selection() && self.omnibox_cursor > 0 {
+                    let start = char_to_byte_idx(&self.omnibox_text, self.omnibox_cursor - 1);
+                    let end = char_to_byte_idx(&self.omnibox_text, self.omnibox_cursor);
+                    self.omnibox_text.replace_range(start..end, "");
+                    self.omnibox_cursor -= 1;
+                    self.omnibox_anchor = self.omnibox_cursor;
+                }
+                self.selected_suggestion = 0;
+                cx.notify();
+            }
+            "delete" => {
+                if !self.delete_omnibox_selection() && self.omnibox_cursor < len {
+                    let start = char_to_byte_idx(&self.omnibox_text, self.omnibox_cursor);
+                    let end = char_to_byte_idx(&self.omnibox_text, self.omnibox_cursor + 1);
+                    self.omnibox_text.replace_range(start..end, "");
+                }
+                self.selected_suggestion = 0;
+                cx.notify();
+            }
+            "space" => {
+                if !ctrl && !event.keystroke.modifiers.alt {
+                    self.insert_text_at_cursor(" ");
+                    cx.notify();
+                }
+            }
+            _ => {
+                if !ctrl && !event.keystroke.modifiers.alt {
+                    if let Some(ch) = event.keystroke.key_char.as_deref() {
+                        if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                            self.insert_text_at_cursor(ch);
+                            cx.notify();
+                        }
+                    } else if key.chars().count() == 1 {
+                        self.insert_text_at_cursor(key);
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Non-blocking close sequence:
+    /// 1) Hides main + popup windows immediately so close feels instant.
+    /// 2) Calls `engine.begin_shutdown()` without blocking the GPUI Win32 message loop,
+    ///    preventing the cross-thread `DestroyWindow` deadlock on exit.
+    /// 3) Polls every 16 ms until CEF finishes closing all child browsers, then tears down
+    ///    popups, calls `cef::shutdown()`, removes the main window, and quits.
+    fn begin_close(&mut self, cx: &mut Context<Self>) {
+        if self.shutting_down {
+            return;
+        }
+        self.shutting_down = true;
+        self.force_save_session();
+        self.popup_plans = AllPopupPlans::default();
+
+        for slot in [
+            &mut self.sug_popup,
+            &mut self.med_popup,
+            &mut self.prev_popup,
+            &mut self.set_popup,
+            &mut self.bm_popup,
+            &mut self.ram_popup,
+            &mut self.ws_popup,
+            &mut self.tr_popup,
+            &mut self.ctx_popup,
+            &mut self.dl_popup,
+            &mut self.dock_popup,
+            &mut self.sph_popup,
+            &mut self.tip_popup,
+        ] {
+            slot.visible = false;
+            slot.last_plan = PopupPlan::default();
+            if let Some(hwnd) = slot.hwnd {
+                hide_window(hwnd);
+            }
+        }
+        if let Some(parent) = self.parent_handle {
+            hide_window(parent);
+        }
+
+        self.engine.begin_shutdown();
+
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + Duration::from_millis(2500);
+            let mut timed_out = false;
+            loop {
+                let ready = this
+                    .read_with(cx, |shell, _| shell.engine.is_shutdown_ready())
+                    .unwrap_or(true);
+                if ready {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+
+            let _ = cx.update(|app| {
+                let (popup_handles, main_handle) = this
+                    .update(app, |shell, _| {
+                        let popups: Vec<AnyWindowHandle> = [
+                            &mut shell.sug_popup,
+                            &mut shell.med_popup,
+                            &mut shell.prev_popup,
+                            &mut shell.set_popup,
+                            &mut shell.bm_popup,
+                            &mut shell.ram_popup,
+                            &mut shell.ws_popup,
+                            &mut shell.tr_popup,
+                            &mut shell.ctx_popup,
+                            &mut shell.dl_popup,
+                            &mut shell.dock_popup,
+                            &mut shell.sph_popup,
+                            &mut shell.tip_popup,
+                        ]
+                        .into_iter()
+                        .filter_map(|slot| slot.handle.take())
+                        .collect();
+                        shell.close_ready = true;
+                        shell.engine.finish_shutdown(timed_out);
+                        (popups, shell.main_window_handle.take())
+                    })
+                    .unwrap_or_default();
+
+                for h in popup_handles {
+                    let _ = app.update_window(h, |_, w, _| w.remove_window());
+                }
+                if let Some(h) = main_handle {
+                    let _ = app.update_window(h, |_, w, _| w.remove_window());
+                }
+                app.quit();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ZynknShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.process_pending_actions(window, cx);
+        self.step_animations(window);
+        self.ensure_parent_and_sync_viewport(window);
+        self.store_popup_plans(window);
+
+        let (active_ws, ws_name, accent, _) = self.current_workspace();
+        let active_tab = self.state.active_tab().cloned();
+        let active_tab_id = active_tab.as_ref().map(|t| t.id);
+        let active_title = active_tab
+            .as_ref()
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
+        let active_url = active_tab
+            .as_ref()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        let active_theme = active_tab
+            .as_ref()
+            .map(|t| t.theme_mode)
+            .unwrap_or(PageThemeMode::Auto);
+        let is_loading = active_tab
+            .as_ref()
+            .is_some_and(|t| t.status == TabStatus::Loading);
+        let can_back = active_tab.as_ref().is_some_and(|t| t.can_go_back);
+        let can_fwd = active_tab.as_ref().is_some_and(|t| t.can_go_forward);
+
+        let groups = self
+            .state
+            .groups
+            .iter()
+            .filter(|g| g.workspace_id == active_ws)
+            .cloned()
+            .collect::<Vec<_>>();
+        let ungrouped = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.workspace_id == active_ws
+                    && t.group_id.is_none()
+                    && !self.side_panel_tabs.contains(&t.id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let root_bookmarks = self
+            .state
+            .bookmarks
+            .iter()
+            .filter(|b| b.folder_id.is_none())
+            .cloned()
+            .collect::<Vec<_>>();
+        let folders = self.state.bookmark_folders.clone();
+        let active_media_count = self.media_tabs_for_popup().len();
+
+        let perf = self.state.perf;
+        let live_tab_count = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| self.engine.has_live_browser(t.id))
+            .count();
+        let sleeping_count = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.status == TabStatus::Sleeping)
+            .count();
+        let ram_pill = if sleeping_count > 0 {
+            format!(
+                "{:.0} MB · {} vivas · {}z",
+                perf.total_process_tree_ram_mb, live_tab_count, sleeping_count
+            )
+        } else {
+            format!(
+                "{:.0} MB · {} vivas",
+                perf.total_process_tree_ram_mb, live_tab_count
+            )
+        };
+
+        let is_maximized = window.is_maximized();
+        let domain = if active_url.starts_with("file://") {
+            "zynkn://inicio".to_string()
+        } else {
+            extract_domain(&active_url)
+        };
+        let bookmarks_height = self
+            .bookmarks_spring
+            .position
+            .clamp(0.0, BOOKMARKS_BAR_HEIGHT);
+        // Clamp tab-strip scroll safely to `[0, max_scroll]` so tabs can NEVER shoot off-screen!
+        let vp_w_total = f32::from(window.viewport_size().width);
+        let tab_viewport_w = (vp_w_total - 360.0).max(200.0);
+        let est_tabs_w: f32 = groups
+            .iter()
+            .map(|g| {
+                if g.collapsed {
+                    138.0
+                } else {
+                    let cnt = self
+                        .state
+                        .tabs
+                        .iter()
+                        .filter(|t| t.group_id == Some(g.id))
+                        .count();
+                    44.0 + cnt as f32 * 162.0
+                }
+            })
+            .sum::<f32>()
+            + ungrouped.len() as f32 * 170.0
+            + 42.0;
+        let max_scroll = (est_tabs_w - tab_viewport_w).max(0.0);
+        self.tab_scroll_target_px = self.tab_scroll_target_px.clamp(0.0, max_scroll);
+        self.tab_scroll_px = self.tab_scroll_px.clamp(0.0, max_scroll);
+        let scroll_offset = self.tab_scroll_px;
+        let show_ram_pill = self.show_ram_pill;
+        let is_split = self.split_tab.is_some();
+        let active_favicon = if active_url.starts_with("file://") {
+            Some(self.app_icon_image.clone())
+        } else {
+            self.favicon_cache
+                .get(&extract_domain(&active_url).to_lowercase())
+                .cloned()
+        };
+
+        let (sel_start_c, sel_end_c) = self.omnibox_selection_range();
+        let has_sel = sel_start_c != sel_end_c;
+        let (omni_pre, omni_sel, omni_post) = if self.omnibox_editing {
+            let s_b = char_to_byte_idx(&self.omnibox_text, sel_start_c);
+            let e_b = char_to_byte_idx(&self.omnibox_text, sel_end_c);
+            (
+                self.omnibox_text[..s_b].to_string(),
+                self.omnibox_text[s_b..e_b].to_string(),
+                self.omnibox_text[e_b..].to_string(),
+            )
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+
+        let ws_is_dev = ws_name.to_lowercase().contains("dev");
+        let app_icon_for_btn = self.app_icon_image.clone();
+
+        // Row 1: Frameless horizontal tab strip with upgraded Workspace pill + group capsules
+        let tab_strip = div()
+            .h(px(TAB_STRIP_HEIGHT))
+            .w_full()
+            .bg(rgb(BG_TAB_STRIP))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            // Upgraded sleek Workspace Switcher button (opens WorkspacesPopup card!)
+            .child(
+                div()
+                    .id("ws-switcher-btn")
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let open = !this.workspaces_popup_open;
+                        this.close_all_popups_except(open.then_some(PopupKind::Ws));
+                        this.workspaces_popup_open = open;
+                        cx.notify();
+                    }))
+                    .h(px(30.0))
+                    .pl(px(4.0))
+                    .pr(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(if self.workspaces_popup_open {
+                        rgba((accent << 8) | 0x30)
+                    } else {
+                        rgba(0xFFFFFF0A)
+                    })
+                    .border_1()
+                    .border_color(if self.workspaces_popup_open {
+                        rgba((accent << 8) | 0x80)
+                    } else {
+                        rgba(0xFFFFFF14)
+                    })
+                    .hover(|s| s.bg(rgba((accent << 8) | 0x22)))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .bg(rgba((accent << 8) | 0x36))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(
+                                if ws_is_dev {
+                                    icons::CODE_DEVTOOLS
+                                } else {
+                                    icons::COMPASS
+                                },
+                                12.5,
+                                accent,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .whitespace_nowrap()
+                            .child(ws_name),
+                    )
+                    .child(icons::icon(icons::CHEVRON_DOWN, 11.5, TEXT_MUTED)),
+            )
+            // Scrollable tab container with pixel-exact bounds tracking
+            .child(
+                div()
+                    .id("tabs-viewport")
+                    .flex_1()
+                    .h_full()
+                    .overflow_hidden()
+                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
+                        let delta_y = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                        let delta_x = f32::from(event.delta.pixel_delta(px(16.0)).x);
+                        let d = if delta_x.abs() > delta_y.abs() {
+                            delta_x
+                        } else {
+                            delta_y
+                        };
+                        this.tab_scroll_target_px =
+                            (this.tab_scroll_target_px - d).clamp(0.0, max_scroll);
+                        this.last_anim_tick = Instant::now();
+                        cx.notify();
+                    }))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .ml(px(-scroll_offset))
+                            .children(groups.into_iter().map(|group| {
+                                let g_tabs = self
+                                    .state
+                                    .tabs
+                                    .iter()
+                                    .filter(|t| t.group_id == Some(group.id))
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                let g_color = group.color.hex();
+                                let collapsed = group.collapsed;
+                                let count = g_tabs.len();
+                                let sleepy = g_tabs
+                                    .iter()
+                                    .filter(|t| t.status == TabStatus::Sleeping)
+                                    .count();
+
+                                div()
+                                    .flex_shrink_0()
+                                    .h(px(32.0))
+                                    .px(px(3.0))
+                                    .rounded(px(11.0))
+                                    .bg(rgba((g_color << 8) | 0x22))
+                                    .border_1()
+                                    .border_color(rgba((g_color << 8) | 0x62))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("grp-{}", group.id.0)))
+                                            .flex_shrink_0()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_group(group.id, cx);
+                                            }))
+                                            .h(px(24.0))
+                                            .px(px(7.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgba((g_color << 8) | 0x42))
+                                            .hover(|s| s.bg(rgba((g_color << 8) | 0x66)))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .cursor_pointer()
+                                            .child(icons::icon(
+                                                if collapsed {
+                                                    icons::FOLDER
+                                                } else {
+                                                    icons::FOLDER_OPEN
+                                                },
+                                                13.0,
+                                                TEXT_PRIMARY,
+                                            ))
+                                            .when(collapsed, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(4.0))
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(TEXT_PRIMARY))
+                                                        .whitespace_nowrap()
+                                                        .child(format!("{} · {count}", group.name))
+                                                        .when(sleepy > 0, |r| {
+                                                            r.child(icons::icon(
+                                                                icons::MOON,
+                                                                10.5,
+                                                                TEXT_MUTED,
+                                                            ))
+                                                            .child(format!("{sleepy}"))
+                                                        }),
+                                                )
+                                            }),
+                                    )
+                                    .when(!collapsed, |row| {
+                                        let split_pair = active_tab_id.zip(self.split_tab);
+                                        row.children(g_tabs.into_iter().filter_map(|tab| {
+                                            if let Some((pri, sec)) = split_pair {
+                                                if tab.id == sec {
+                                                    return None;
+                                                }
+                                                if tab.id == pri {
+                                                    if let Some(sec_tab) = self
+                                                        .state
+                                                        .tabs
+                                                        .iter()
+                                                        .find(|t| t.id == sec)
+                                                        .cloned()
+                                                    {
+                                                        let fav1 = self.tab_favicon(&tab.url);
+                                                        let fav2 = self.tab_favicon(&sec_tab.url);
+                                                        return Some(
+                                                            render_split_capsule(
+                                                                tab.id,
+                                                                tab.title,
+                                                                fav1,
+                                                                sec_tab.id,
+                                                                sec_tab.title,
+                                                                fav2,
+                                                                accent,
+                                                                cx,
+                                                            )
+                                                            .into_any_element(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            let fav = self.tab_favicon(&tab.url);
+                                            Some(
+                                                render_tab_pill(
+                                                    tab.id,
+                                                    tab.title,
+                                                    tab.status,
+                                                    tab.is_playing_audio,
+                                                    tab.is_muted,
+                                                    active_tab_id == Some(tab.id),
+                                                    self.split_tab == Some(tab.id),
+                                                    g_color,
+                                                    true,
+                                                    fav,
+                                                    cx,
+                                                )
+                                                .into_any_element(),
+                                            )
+                                        }))
+                                    })
+                            }))
+                            .children(ungrouped.into_iter().filter_map(|tab| {
+                                let split_pair = active_tab_id.zip(self.split_tab);
+                                if let Some((pri, sec)) = split_pair {
+                                    if tab.id == sec {
+                                        return None;
+                                    }
+                                    if tab.id == pri {
+                                        if let Some(sec_tab) = self
+                                            .state
+                                            .tabs
+                                            .iter()
+                                            .find(|t| t.id == sec)
+                                            .cloned()
+                                        {
+                                            let fav1 = self.tab_favicon(&tab.url);
+                                            let fav2 = self.tab_favicon(&sec_tab.url);
+                                            return Some(
+                                                render_split_capsule(
+                                                    tab.id,
+                                                    tab.title,
+                                                    fav1,
+                                                    sec_tab.id,
+                                                    sec_tab.title,
+                                                    fav2,
+                                                    accent,
+                                                    cx,
+                                                )
+                                                .into_any_element(),
+                                            );
+                                        }
+                                    }
+                                }
+                                let fav = self.tab_favicon(&tab.url);
+                                Some(
+                                    render_tab_pill(
+                                        tab.id,
+                                        tab.title,
+                                        tab.status,
+                                        tab.is_playing_audio,
+                                        tab.is_muted,
+                                        active_tab_id == Some(tab.id),
+                                        self.split_tab == Some(tab.id),
+                                        accent,
+                                        false,
+                                        fav,
+                                        cx,
+                                    )
+                                    .into_any_element(),
+                                )
+                            }))
+                            .child(
+                                svg_icon_btn("btn-new-tab", icons::PLUS, 14.0, true).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.new_tab(window, cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            // Draggable spacer
+            .child(
+                div()
+                    .id("titlebar-drag")
+                    .w(px(36.0))
+                    .h_full()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            )
+            // Clickable RAM Inspector Pill
+            .when(show_ram_pill, |bar| {
+                bar.child(
+                    div()
+                        .id("ram-pill-btn")
+                        .flex_shrink_0()
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.set_tooltip("Monitor de memoria RAM", vp_w_total - 165.0, 44.0, cx);
+                            } else {
+                                this.clear_tooltip("Monitor de memoria RAM", cx);
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let open = !this.ram_popup_open;
+                            this.close_all_popups_except(open.then_some(PopupKind::Ram));
+                            this.ram_popup_open = open;
+                            cx.notify();
+                        }))
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(999.0))
+                        .bg(if self.ram_popup_open {
+                            rgba((accent << 8) | 0x35)
+                        } else {
+                            rgb(BG_PILL)
+                        })
+                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                        .border_1()
+                        .border_color(if self.ram_popup_open {
+                            rgb(accent)
+                        } else {
+                            rgb(BORDER_SUBTLE)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .child(icons::icon(icons::GAUGE, 11.5, TEXT_MUTED))
+                        .child(ram_pill),
+                )
+            })
+            // Window controls
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(1.0))
+                    .pl(px(4.0))
+                    .child(
+                        window_control_btn("win-min", icons::WIN_MIN, false).on_click(
+                            |_, window, _| {
+                                window.minimize_window();
+                            },
+                        ),
+                    )
+                    .child(
+                        window_control_btn(
+                            "win-max",
+                            if is_maximized {
+                                icons::WIN_RESTORE
+                            } else {
+                                icons::WIN_MAX
+                            },
+                            false,
+                        )
+                        .on_click(|_, window, _| {
+                            window.zoom_window();
+                        }),
+                    )
+                    .child(
+                        window_control_btn("win-close", icons::WIN_CLOSE, true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.begin_close(cx);
+                            }),
+                        ),
+                    ),
+            );
+
+        // Row 2: Address Bar + Split View + Theme + Translate + Media + DevTools + Bookmarks + Z
+        let address_bar = div()
+            .h(px(ADDRESS_BAR_HEIGHT))
+            .w_full()
+            .bg(rgb(BG_ADDRESS_BAR))
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                svg_icon_btn("btn-back", icons::CHEVRON_LEFT, 16.0, can_back).on_click(
+                    cx.listener(|this, _, _, _| {
+                        if let Some(id) = this.state.active_tab {
+                            this.engine.go_back(id);
+                        }
+                    }),
+                ),
+            )
+            .child(
+                svg_icon_btn("btn-fwd", icons::CHEVRON_RIGHT, 16.0, can_fwd).on_click(
+                    cx.listener(|this, _, _, _| {
+                        if let Some(id) = this.state.active_tab {
+                            this.engine.go_forward(id);
+                        }
+                    }),
+                ),
+            )
+            .child(
+                svg_icon_btn(
+                    "btn-reload",
+                    if is_loading {
+                        icons::CLOSE_X
+                    } else {
+                        icons::REFRESH
+                    },
+                    14.0,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, _| {
+                    if let Some(id) = this.state.active_tab {
+                        if is_loading {
+                            this.engine.stop(id);
+                        } else {
+                            this.engine.reload(id);
+                        }
+                    }
+                })),
+            )
+            // Exact-selectable omnibox
+            .child(
+                div()
+                    .id("omnibox")
+                    .ml(px(4.0))
+                    .track_focus(&self.omnibox_focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.focus_omnibox_from_click(
+                                f32::from(event.position.x),
+                                event.click_count,
+                                event.modifiers.shift,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        if this.omnibox_dragging && event.pressed_button == Some(MouseButton::Left)
+                        {
+                            let idx = this
+                                .omnibox_char_index_for_mouse_x(f32::from(event.position.x), window);
+                            if idx != this.omnibox_cursor {
+                                this.omnibox_cursor = idx;
+                                cx.notify();
+                            }
+                        } else if this.omnibox_dragging {
+                            this.omnibox_dragging = false;
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.omnibox_dragging = false;
+                        }),
+                    )
+                    .on_key_down(cx.listener(Self::handle_omnibox_key))
+                    .flex_1()
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(if self.omnibox_editing {
+                        rgb(BG_PILL)
+                    } else {
+                        rgba(0xFFFFFF08)
+                    })
+                    .border_1()
+                    .border_color(if self.omnibox_editing {
+                        rgb(accent)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .overflow_hidden()
+                    .cursor_text()
+                    .child(if self.omnibox_editing {
+                        icons::icon(
+                            icons::SEARCH,
+                            13.0,
+                            if is_loading { 0x22D3EE } else { accent },
+                        )
+                        .into_any_element()
+                    } else {
+                        favicon_element(
+                            active_favicon,
+                            14.0,
+                            if is_loading { 0x22D3EE } else { accent },
+                        )
+                    })
+                    .child(if self.omnibox_editing {
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .whitespace_nowrap()
+                            .text_size(px(OMNIBOX_FONT_SIZE))
+                            .child(if self.omnibox_text.is_empty() {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(px(1.5))
+                                            .h(px(15.0))
+                                            .bg(rgb(accent))
+                                            .mr(px(2.0)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(rgb(TEXT_DIM))
+                                            .child("Busca o escribe una URL…"),
+                                    )
+                            } else {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(omni_pre)
+                                    .when(has_sel, |el| {
+                                        el.child(
+                                            div()
+                                                .bg(rgba((accent << 8) | 0x55))
+                                                .rounded(px(2.0))
+                                                .text_color(rgb(0xFFFFFF))
+                                                .child(omni_sel),
+                                        )
+                                    })
+                                    .when(!has_sel, |el| {
+                                        el.child(div().w(px(1.5)).h(px(15.0)).bg(rgb(accent)))
+                                    })
+                                    .child(omni_post)
+                            })
+                    } else {
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .text_size(px(OMNIBOX_FONT_SIZE))
+                            .whitespace_nowrap()
+                            .child(
+                                div()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .whitespace_nowrap()
+                                    .child(domain),
+                            )
+                            .when(!active_title.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_color(rgb(TEXT_DIM))
+                                        .child(format!("/ {active_title}")),
+                                )
+                            })
+                    }),
+            )
+            // Hidden keyboard focus sink for inline bookmark folder naming inside floating popup
+            .when(self.creating_folder, |el| {
+                el.child(
+                    div()
+                        .id("hidden-folder-sink")
+                        .track_focus(&self.folder_input_focus)
+                        .on_key_down(cx.listener(Self::handle_folder_input_key))
+                        .w(px(1.0))
+                        .h(px(1.0)),
+                )
+            })
+            // Split View swap button when active
+            .when(is_split, |bar| {
+                bar.child(
+                    svg_icon_btn("btn-split-swap", icons::SWAP_H, 14.0, true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.swap_split_panes(cx);
+                        }),
+                    ),
+                )
+            })
+            // Sleek grouped toolbar capsule: [ Split | Theme | Translate ] | [ Media | Downloads ] | [ DevTools | Bookmarks ]
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .ml(px(4.0))
+                    .h(px(28.0))
+                    .px(px(3.0))
+                    .rounded(px(9.0))
+                    .bg(rgba(0xFFFFFF08))
+                    .border_1()
+                    .border_color(rgba(0xFFFFFF12))
+                    .flex()
+                    .items_center()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .id("btn-split-view")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("Pantalla dividida", vp_w_total - 230.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("Pantalla dividida", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_split_view(cx);
+                            }))
+                            .w(px(26.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .bg(if is_split {
+                                rgba((accent << 8) | 0x38)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icons::icon(
+                                icons::SPLIT_VIEW,
+                                13.5,
+                                if is_split { accent } else { TEXT_MUTED },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("btn-page-theme")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("Tema web (Auto / Oscuro / Claro)", vp_w_total - 200.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("Tema web (Auto / Oscuro / Claro)", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cycle_active_page_theme(cx);
+                            }))
+                            .w(px(26.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .bg(if active_theme != PageThemeMode::Auto {
+                                rgba((accent << 8) | 0x30)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icons::icon(
+                                match active_theme {
+                                    PageThemeMode::Auto => icons::CONTRAST,
+                                    PageThemeMode::Dark => icons::MOON,
+                                    PageThemeMode::Light => icons::SUN,
+                                },
+                                13.5,
+                                if active_theme == PageThemeMode::Auto {
+                                    TEXT_MUTED
+                                } else {
+                                    accent
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("btn-translate")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("Traductor de página", vp_w_total - 170.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("Traductor de página", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let open = !this.translate_popup_open;
+                                this.close_all_popups_except(open.then_some(PopupKind::Tr));
+                                this.translate_popup_open = open;
+                                cx.notify();
+                            }))
+                            .h(px(22.0))
+                            .px(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(if self.translate_popup_open {
+                                rgba((accent << 8) | 0x38)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .cursor_pointer()
+                            .child(icons::icon(
+                                icons::LANGUAGES,
+                                13.5,
+                                if self.translate_popup_open
+                                    || active_tab_id
+                                        .is_some_and(|id| self.translation_state.contains_key(&id))
+                                {
+                                    accent
+                                } else {
+                                    TEXT_MUTED
+                                },
+                            ))
+                            .when(
+                                active_tab_id
+                                    .is_some_and(|id| self.translation_state.contains_key(&id)),
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .w(px(5.0))
+                                            .h(px(5.0))
+                                            .rounded_full()
+                                            .bg(rgb(0x34D399)),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(3.0)).bg(rgba(0xFFFFFF18)))
+                    .child(
+                        div()
+                            .id("btn-media-hub")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("Control multimedia", vp_w_total - 138.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("Control multimedia", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let open = !this.media_popup_open;
+                                this.close_all_popups_except(open.then_some(PopupKind::Med));
+                                this.media_popup_open = open;
+                                cx.notify();
+                            }))
+                            .h(px(22.0))
+                            .px(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(if self.media_popup_open {
+                                rgba((accent << 8) | 0x38)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .cursor_pointer()
+                            .child(icons::icon(
+                                icons::MEDIA_LIST,
+                                14.0,
+                                if active_media_count > 0 || self.media_popup_open {
+                                    TEXT_PRIMARY
+                                } else {
+                                    TEXT_MUTED
+                                },
+                            ))
+                            .when(active_media_count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(5.0))
+                                        .h(px(5.0))
+                                        .rounded_full()
+                                        .bg(rgb(accent)),
+                                )
+                            }),
+                    )
+                    .child({
+                        let dl_active = self.downloads.iter().any(|d| d.is_in_progress);
+                        div()
+                            .id("btn-downloads")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("Descargas", vp_w_total - 110.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("Descargas", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let open = !this.downloads_popup_open;
+                                this.close_all_popups_except(open.then_some(PopupKind::Dl));
+                                this.downloads_popup_open = open;
+                                cx.notify();
+                            }))
+                            .h(px(22.0))
+                            .px(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(if self.downloads_popup_open {
+                                rgba((accent << 8) | 0x38)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .cursor_pointer()
+                            .child(icons::icon(
+                                icons::DOWNLOAD,
+                                13.5,
+                                if dl_active || self.downloads_popup_open {
+                                    accent
+                                } else {
+                                    TEXT_MUTED
+                                },
+                            ))
+                            .when(dl_active, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(5.0))
+                                        .h(px(5.0))
+                                        .rounded_full()
+                                        .bg(rgb(0x22D3EE)),
+                                )
+                            })
+                    })
+                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(3.0)).bg(rgba(0xFFFFFF18)))
+                    .child(
+                        div()
+                            .id("btn-devtools")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("DevTools (F12)", vp_w_total - 78.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("DevTools (F12)", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_devtools(cx);
+                            }))
+                            .w(px(26.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icons::icon(icons::CODE_DEVTOOLS, 13.5, TEXT_MUTED)),
+                    )
+                    .child(
+                        div()
+                            .id("btn-toggle-bookmarks")
+                            .flex_shrink_0()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.set_tooltip("Barra de marcadores", vp_w_total - 52.0, 86.0, cx);
+                                } else {
+                                    this.clear_tooltip("Barra de marcadores", cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bookmarks_open = !this.bookmarks_open;
+                                this.last_anim_tick = Instant::now();
+                                cx.notify();
+                            }))
+                            .w(px(26.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icons::icon(icons::STAR, 13.5, TEXT_MUTED)),
+                    ),
+            )
+            // Custom ZynkN Icon Settings Button
+            .child(
+                div()
+                    .id("btn-settings-z")
+                    .flex_shrink_0()
+                    .ml(px(2.0))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.set_tooltip("Ajustes de ZynkN", vp_w_total - 24.0, 86.0, cx);
+                        } else {
+                            this.clear_tooltip("Ajustes de ZynkN", cx);
+                        }
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let open = !this.settings_popup_open;
+                        this.close_all_popups_except(open.then_some(PopupKind::Set));
+                        this.settings_popup_open = open;
+                        cx.notify();
+                    }))
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(8.0))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(if self.settings_popup_open {
+                        rgb(accent)
+                    } else {
+                        rgba(0xFFFFFF22)
+                    })
+                    .cursor_pointer()
+                    .child(
+                        img(ImageSource::Image(app_icon_for_btn))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+
+        // Row 3: Slim Bookmarks Bar (right button toggles floating BookmarksPopup ON TOP of web!)
+        let bookmarks_bar = div()
+            .h(px(bookmarks_height))
+            .w_full()
+            .overflow_hidden()
+            .bg(rgb(BG_BOOKMARKS))
+            .when(bookmarks_height > 2.0, |el| {
+                el.border_b_1().border_color(rgb(BORDER_SUBTLE))
+            })
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .when(bookmarks_height > 12.0, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .children(folders.iter().map(|folder| {
+                            let fid = folder.id;
+                            let fc = folder.color.hex();
+                            div()
+                                .id(SharedString::from(format!("bmbar-f-{}", fid.0)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_all_popups_except(Some(PopupKind::Bm));
+                                    this.bookmarks_drawer_open = true;
+                                    this.selected_bookmark_folder = Some(fid);
+                                    if let Some(f) =
+                                        this.state.bookmark_folders.iter_mut().find(|f| f.id == fid)
+                                    {
+                                        f.expanded = true;
+                                    }
+                                    cx.notify();
+                                }))
+                                .h(px(22.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .hover(|s| s.bg(rgba(0xFFFFFF10)))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::FOLDER, 12.0, fc))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .whitespace_nowrap()
+                                        .child(folder.name.clone()),
+                                )
+                        }))
+                        .children(root_bookmarks.into_iter().map(|bm| {
+                            let url = bm.url.clone();
+                            let dot = bm.color.hex();
+                            let fav = self
+                                .favicon_cache
+                                .get(&extract_domain(&bm.url).to_lowercase())
+                                .cloned();
+                            div()
+                                .id(SharedString::from(format!("bmbar-{}", bm.id.0)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_url_in_active_or_new(&url, window, cx);
+                                }))
+                                .h(px(22.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .hover(|s| s.bg(rgba(0xFFFFFF10)))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .cursor_pointer()
+                                .child(favicon_element(fav, 12.0, dot))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .whitespace_nowrap()
+                                        .child(bm.label),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .id("btn-bookmarks-drawer")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let open = !this.bookmarks_drawer_open;
+                            this.close_all_popups_except(open.then_some(PopupKind::Bm));
+                            this.bookmarks_drawer_open = open;
+                            cx.notify();
+                        }))
+                        .h(px(22.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(if self.bookmarks_drawer_open {
+                            rgba((accent << 8) | 0x2E)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .hover(|s| s.bg(rgba(0xFFFFFF10)))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .child(icons::icon(icons::BOOKMARK, 12.0, TEXT_MUTED))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .whitespace_nowrap()
+                                .child("Todos los marcadores"),
+                        ),
+                )
+            });
+
+        // Full-window viewport: either native 120 FPS Settings page OR live Chromium surface
+        let viewport = if let Some(section) = self.settings_page {
+            div()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .child(settings_view::render_settings_page(self, section, accent, cx))
+        } else {
+            div()
+                .flex_1()
+                .w_full()
+                .bg(rgb(BG_ROOT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(is_split, |el| {
+                    el.child(div().w(px(SPLIT_DIVIDER_PX)).h_full().bg(rgb(accent)))
+                })
+                .when(active_tab_id.is_none(), |el| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT_DIM))
+                            .child("No hay pestañas abiertas. Pulsa + para abrir una."),
+                    )
+                })
+        };
+
+        div()
+            .size_full()
+            .bg(rgb(BG_ROOT))
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(Self::handle_global_shortcut))
+            .on_mouse_move(cx.listener(Self::handle_tab_drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_tab_drag_end))
+            .child(tab_strip)
+            .child(address_bar)
+            .child(bookmarks_bar)
+            .child(viewport)
+    }
+}
+
+fn apply_all_popup_plans(weak: &gpui::WeakEntity<ZynknShell>, cx: &mut App, dirty: bool) {
+    let Some(shell) = weak.upgrade() else {
+        return;
+    };
+    let (shutting_down, plans, slots) = shell.read_with(cx, |s, _| {
+        (
+            s.shutting_down,
+            s.popup_plans,
+            [
+                (PopupKind::Sug, s.sug_popup.handle, s.sug_popup.hwnd, s.sug_popup.opening, s.sug_popup.visible, s.sug_popup.last_plan),
+                (PopupKind::Med, s.med_popup.handle, s.med_popup.hwnd, s.med_popup.opening, s.med_popup.visible, s.med_popup.last_plan),
+                (PopupKind::Prev, s.prev_popup.handle, s.prev_popup.hwnd, s.prev_popup.opening, s.prev_popup.visible, s.prev_popup.last_plan),
+                (PopupKind::Set, s.set_popup.handle, s.set_popup.hwnd, s.set_popup.opening, s.set_popup.visible, s.set_popup.last_plan),
+                (PopupKind::Bm, s.bm_popup.handle, s.bm_popup.hwnd, s.bm_popup.opening, s.bm_popup.visible, s.bm_popup.last_plan),
+                (PopupKind::Ram, s.ram_popup.handle, s.ram_popup.hwnd, s.ram_popup.opening, s.ram_popup.visible, s.ram_popup.last_plan),
+                (PopupKind::Ws, s.ws_popup.handle, s.ws_popup.hwnd, s.ws_popup.opening, s.ws_popup.visible, s.ws_popup.last_plan),
+                (PopupKind::Tr, s.tr_popup.handle, s.tr_popup.hwnd, s.tr_popup.opening, s.tr_popup.visible, s.tr_popup.last_plan),
+                (PopupKind::Ctx, s.ctx_popup.handle, s.ctx_popup.hwnd, s.ctx_popup.opening, s.ctx_popup.visible, s.ctx_popup.last_plan),
+                (PopupKind::Dl, s.dl_popup.handle, s.dl_popup.hwnd, s.dl_popup.opening, s.dl_popup.visible, s.dl_popup.last_plan),
+                (PopupKind::Dock, s.dock_popup.handle, s.dock_popup.hwnd, s.dock_popup.opening, s.dock_popup.visible, s.dock_popup.last_plan),
+                (PopupKind::Sph, s.sph_popup.handle, s.sph_popup.hwnd, s.sph_popup.opening, s.sph_popup.visible, s.sph_popup.last_plan),
+                (PopupKind::Tip, s.tip_popup.handle, s.tip_popup.hwnd, s.tip_popup.opening, s.tip_popup.visible, s.tip_popup.last_plan),
+            ],
+        )
+    });
+    if shutting_down {
+        return;
+    }
+
+    let mut need_refresh = false;
+    for (kind, _handle, hwnd, opening, was_visible, last_plan) in slots {
+        let plan = match kind {
+            PopupKind::Sug => plans.sug,
+            PopupKind::Med => plans.med,
+            PopupKind::Prev => plans.prev,
+            PopupKind::Set => plans.set,
+            PopupKind::Bm => plans.bm,
+            PopupKind::Ram => plans.ram,
+            PopupKind::Ws => plans.ws,
+            PopupKind::Tr => plans.tr,
+            PopupKind::Ctx => plans.ctx,
+            PopupKind::Dl => plans.dl,
+            PopupKind::Dock => plans.dock,
+            PopupKind::Sph => plans.sph,
+            PopupKind::Tip => plans.tip,
+        };
+        if plan.visible {
+            if let Some(hwnd) = hwnd {
+                if !was_visible || last_plan != plan {
+                    place_popup_window(hwnd, plan.sx, plan.sy, plan.phys_w, plan.phys_h, true);
+                    shell.update(cx, |s, _| {
+                        let slot = slot_mut(s, kind);
+                        slot.visible = true;
+                        slot.last_plan = plan;
+                    });
+                    need_refresh = true;
+                } else if dirty {
+                    need_refresh = true;
+                }
+            } else if !opening {
+                shell.update(cx, |s, _| {
+                    let slot = slot_mut(s, kind);
+                    slot.opening = true;
+                    slot.last_plan = plan;
+                });
+                let pop_bounds = Bounds::new(
+                    point(px(plan.sx as f32 / plan.scale), px(plan.sy as f32 / plan.scale)),
+                    size(px(plan.logical_w), px(plan.logical_h)),
+                );
+                let opts = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
+                    titlebar: None,
+                    focus: false,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                };
+                match kind {
+                    PopupKind::Sug => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SuggestionsPopup::new(w))),
+                    PopupKind::Med => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| MediaPopup::new(w))),
+                    PopupKind::Prev => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TabPreviewPopup::new(w))),
+                    PopupKind::Set => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SettingsPopup::new(w))),
+                    PopupKind::Bm => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| BookmarksPopup::new(w))),
+                    PopupKind::Ram => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| RamPopup::new(w))),
+                    PopupKind::Ws => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| WorkspacesPopup::new(w))),
+                    PopupKind::Tr => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TranslatePopup::new(w))),
+                    PopupKind::Ctx => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ContextMenuPopup::new(w))),
+                    PopupKind::Dl => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DownloadsPopup::new(w))),
+                    PopupKind::Dock => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DockPopup::new(w))),
+                    PopupKind::Sph => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SidePanelHeaderPopup::new(w))),
+                    PopupKind::Tip => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TooltipPopup::new(w))),
+                }
+            }
+        } else if let Some(hwnd) = hwnd {
+            if was_visible {
+                place_popup_window(hwnd, 0, 0, 1, 1, false);
+                shell.update(cx, |s, _| {
+                    let slot = slot_mut(s, kind);
+                    slot.visible = false;
+                    slot.last_plan = PopupPlan::default();
+                });
+            }
+        }
+    }
+    // Single non-reentrant invalidation flag sweep avoids `RefCell already borrowed` inside AsyncApp::update.
+    if need_refresh {
+        cx.refresh_windows();
+    }
+}
+
+fn slot_mut(s: &mut ZynknShell, kind: PopupKind) -> &mut PopupSlot {
+    match kind {
+        PopupKind::Sug => &mut s.sug_popup,
+        PopupKind::Med => &mut s.med_popup,
+        PopupKind::Prev => &mut s.prev_popup,
+        PopupKind::Set => &mut s.set_popup,
+        PopupKind::Bm => &mut s.bm_popup,
+        PopupKind::Ram => &mut s.ram_popup,
+        PopupKind::Ws => &mut s.ws_popup,
+        PopupKind::Tr => &mut s.tr_popup,
+        PopupKind::Ctx => &mut s.ctx_popup,
+        PopupKind::Dl => &mut s.dl_popup,
+        PopupKind::Dock => &mut s.dock_popup,
+        PopupKind::Sph => &mut s.sph_popup,
+        PopupKind::Tip => &mut s.tip_popup,
+    }
+}
+
+fn spawn_popup_window<V: 'static + Render>(
+    weak_shell: gpui::WeakEntity<ZynknShell>,
+    opts: WindowOptions,
+    kind: PopupKind,
+    cx: &mut App,
+    build: impl FnOnce(gpui::WeakEntity<ZynknShell>, &mut App) -> gpui::Entity<V> + 'static,
+) {
+    let weak_for_view = weak_shell.clone();
+    let task = cx.open_window(opts, move |_, cx| build(weak_for_view, cx));
+    cx.spawn(async move |cx| {
+        if let Ok(handle) = task.await {
+            let _ = weak_shell.update(cx, |s, _| {
+                let slot = slot_mut(s, kind);
+                slot.handle = Some(handle.into());
+                slot.opening = false;
+                slot.visible = true;
+            });
+        }
+    })
+    .detach();
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(idx, _)| idx)
+        .unwrap_or(s.len())
+}
+
+fn word_bounds_around(s: &str, char_idx: usize) -> (usize, usize) {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let idx = char_idx.min(chars.len() - 1);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    if !is_word(chars[idx]) {
+        return (idx, idx + 1);
+    }
+    let mut start = idx;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < chars.len() && is_word(chars[end]) {
+        end += 1;
+    }
+    (start, end)
+}
+
+pub(crate) fn extract_domain(url: &str) -> String {
+    let without_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+pub(crate) fn favicon_element(
+    fav: Option<Arc<Image>>,
+    size_px: f32,
+    fallback_color: u32,
+) -> gpui::AnyElement {
+    if let Some(image) = fav {
+        img(ImageSource::Image(image))
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .rounded(px(3.0))
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    } else {
+        icons::icon(icons::GLOBE, size_px, fallback_color).into_any_element()
+    }
+}
+
+fn load_cached_favicons() -> HashMap<String, Arc<Image>> {
+    let mut map = HashMap::new();
+    let dir = resolve_profile_dir().join("favicons");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("png") {
+                if let (Some(stem), Ok(bytes)) = (
+                    path.file_stem().and_then(|s| s.to_str()),
+                    std::fs::read(&path),
+                ) {
+                    if !bytes.is_empty() {
+                        map.insert(
+                            stem.to_lowercase(),
+                            Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn svg_icon_btn(
+    id: &'static str,
+    svg_data: &'static [u8],
+    icon_size: f32,
+    enabled: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .w(px(28.0))
+        .h(px(26.0))
+        .rounded(px(7.0))
+        .when(enabled, |el| el.hover(|s| s.bg(rgb(BG_PILL_HOVER))))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(enabled, |el| el.cursor_pointer())
+        .child(icons::icon(
+            svg_data,
+            icon_size,
+            if enabled { TEXT_MUTED } else { TEXT_DIM },
+        ))
+}
+
+fn window_control_btn(
+    id: &'static str,
+    svg_data: &'static [u8],
+    is_close: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(36.0))
+        .h(px(28.0))
+        .rounded(px(6.0))
+        .hover(move |s| {
+            s.bg(if is_close {
+                rgb(0xC42B1C)
+            } else {
+                rgba(0xFFFFFF16)
+            })
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(icons::icon(svg_data, 13.0, TEXT_PRIMARY))
+}
+
+/// Renders a tab pill wrapped with `on_children_prepainted` for 100% pixel-exact hover preview X!
+#[allow(clippy::too_many_arguments)]
+fn render_tab_pill(
+    tab_id: TabId,
+    title: String,
+    status: TabStatus,
+    is_playing_audio: bool,
+    is_muted: bool,
+    is_active: bool,
+    is_split_secondary: bool,
+    group_color: u32,
+    in_group: bool,
+    favicon: Option<Arc<Image>>,
+    cx: &mut Context<ZynknShell>,
+) -> gpui::Div {
+    let dot_color = match status {
+        TabStatus::Loading => 0x22D3EE,
+        TabStatus::Sleeping => TEXT_DIM,
+        TabStatus::Idle => group_color,
+    };
+    let active_bg = if in_group {
+        rgba(0xFFFFFF20)
+    } else {
+        rgb(BG_PILL)
+    };
+    let hover_bg = if in_group {
+        rgba(0xFFFFFF12)
+    } else {
+        rgba(0xFFFFFF0D)
+    };
+    let text_color = match (is_active || is_split_secondary, status) {
+        (true, _) => TEXT_PRIMARY,
+        (false, TabStatus::Sleeping) => TEXT_DIM,
+        (false, _) => TEXT_MUTED,
+    };
+
+    let pill = div()
+        .id(SharedString::from(format!("tab-{}", tab_id.0)))
+        .flex_shrink_0()
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered {
+                if this.state.active_tab != Some(tab_id) {
+                    this.hovered_tab = Some((tab_id, Instant::now()));
+                    cx.notify();
+                }
+            } else if this.hovered_tab.is_some_and(|(id, _)| id == tab_id) {
+                this.hovered_tab = None;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                this.dragging_tab = Some((
+                    tab_id,
+                    f32::from(event.position.x),
+                    f32::from(event.position.y),
+                ));
+                this.drag_last_x = f32::from(event.position.x);
+                this.drag_moved = false;
+            }),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.select_tab(tab_id, window, cx);
+        }))
+        .h(px(if in_group { 25.0 } else { 29.0 }))
+        .w(px(if in_group { 156.0 } else { 164.0 }))
+        .px(px(8.0))
+        .rounded(px(8.0))
+        .bg(if is_active {
+            active_bg
+        } else if is_split_secondary {
+            rgba((group_color << 8) | 0x26)
+        } else {
+            rgba(0x00000000)
+        })
+        .when(is_split_secondary, |el| {
+            el.border_1().border_color(rgba((group_color << 8) | 0x70))
+        })
+        .hover(move |s| s.bg(hover_bg))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .overflow_hidden()
+        .cursor_pointer()
+        .child(if status == TabStatus::Sleeping {
+            icons::icon(icons::MOON, 12.0, TEXT_DIM).into_any_element()
+        } else {
+            favicon_element(favicon, 13.0, dot_color)
+        })
+        .child(
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_xs()
+                .font_weight(if is_active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(text_color))
+                .child(title),
+        )
+        .when(is_playing_audio || is_muted, |el| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("audio-tab-{}", tab_id.0)))
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let open = !this.media_popup_open;
+                        this.close_all_popups_except(open.then_some(PopupKind::Med));
+                        this.media_popup_open = open;
+                        cx.notify();
+                    }))
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(rgba(0xFFFFFF22)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(
+                        if is_muted {
+                            icons::VOLUME_OFF
+                        } else {
+                            icons::VOLUME_ON
+                        },
+                        12.0,
+                        if is_muted { TEXT_DIM } else { group_color },
+                    )),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("close-tab-{}", tab_id.0)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(tab_id, window, cx);
+                }))
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .hover(|s| s.bg(rgba(0xFFFFFF22)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
+        );
+
+    let weak = cx.entity().downgrade();
+    div()
+        .flex_shrink_0()
+        .on_children_prepainted(move |bounds_vec, _, cx| {
+            if let Some(b) = bounds_vec.first() {
+                let x = f32::from(b.origin.x);
+                let _ = weak.update(cx, |s, _| {
+                    s.tab_bounds_x.insert(tab_id, x);
+                });
+            }
+        })
+        .child(pill)
+}
+
+/// Fuses the two active Split-View tabs into one clean capsule pill `[ fav A | ⇄ | fav B × ]`.
+#[allow(clippy::too_many_arguments)]
+fn render_split_capsule(
+    pri_id: TabId,
+    pri_title: String,
+    pri_fav: Option<Arc<Image>>,
+    sec_id: TabId,
+    sec_title: String,
+    sec_fav: Option<Arc<Image>>,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .h(px(28.0))
+        .px(px(4.0))
+        .rounded(px(9.0))
+        .bg(rgba((accent << 8) | 0x24))
+        .border_1()
+        .border_color(rgba((accent << 8) | 0x88))
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .child(
+            div()
+                .id(SharedString::from(format!("spl-l-{}", pri_id.0)))
+                .w(px(122.0))
+                .h(px(22.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .bg(rgba(0xFFFFFF18))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .overflow_hidden()
+                .cursor_pointer()
+                .child(favicon_element(pri_fav, 12.0, accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(pri_title),
+                ),
+        )
+        .child(
+            div()
+                .id("spl-swap-pill")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.swap_split_panes(cx);
+                }))
+                .w(px(18.0))
+                .h(px(18.0))
+                .flex_shrink_0()
+                .rounded(px(5.0))
+                .hover(|s| s.bg(rgba(0xFFFFFF24)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icons::icon(icons::SWAP_H, 11.0, accent)),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("spl-r-{}", sec_id.0)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.swap_split_panes(cx);
+                }))
+                .w(px(122.0))
+                .h(px(22.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .hover(|s| s.bg(rgba(0xFFFFFF14)))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .overflow_hidden()
+                .cursor_pointer()
+                .child(favicon_element(sec_fav, 12.0, accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(sec_title),
+                ),
+        )
+        .child(
+            div()
+                .id("spl-unsplit-pill")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.split_tab = None;
+                    cx.notify();
+                }))
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .hover(|s| s.bg(rgba(0xFFFFFF24)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icons::icon(icons::CLOSE_X, 10.5, TEXT_DIM)),
+        )
+}
+
+fn resolve_profile_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join(".zynkn-profile");
+        }
+    }
+    PathBuf::from(".zynkn-profile")
+}
+
+fn ensure_welcome_page(profile_dir: &PathBuf) -> String {
+    let _ = std::fs::create_dir_all(profile_dir);
+    let path = profile_dir.join("welcome.html");
+    let _ = std::fs::write(&path, WELCOME_HTML);
+    let norm = path.to_string_lossy().replace('\\', "/");
+    format!("file:///{norm}")
+}
+
+fn main() {
+    if let Some(exit_code) = execute_subprocess_if_needed() {
+        std::process::exit(exit_code);
+    }
+
+    let startup_instant = Instant::now();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let profile_dir = resolve_profile_dir();
+    let welcome_url = ensure_welcome_page(&profile_dir);
+
+    let mut engine = CefEngine::initialize(&profile_dir).expect("failed to initialize CEF engine");
+    engine.set_app_icon_png(APP_ICON_PNG.to_vec());
+
+    let app = gpui_platform::application();
+    app.run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1360.0), px(840.0)), cx);
+
+        let window = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("ZynkN".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let main_handle: AnyWindowHandle = Window::window_handle(window);
+                let view = cx.new(|cx| {
+                    let mut shell = ZynknShell::new(engine, welcome_url, startup_instant, cx);
+                    shell.main_window_handle = Some(main_handle);
+                    shell
+                });
+                let weak_view = view.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    if let Some(view) = weak_view.upgrade() {
+                        let ready = view.read(cx).close_ready;
+                        if !ready {
+                            view.update(cx, |shell, cx| shell.begin_close(cx));
+                            return false;
+                        }
+                    }
+                    true
+                });
+                view
+            },
+        );
+
+        cx.spawn(async move |cx| {
+            if let Err(err) = window.await {
+                tracing::error!("Failed to open ZynkN window: {err:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}

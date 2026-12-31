@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zynkn-core",
+    "crates/zynkn-engine",
+    "crates/zynkn-storage",
+    "crates/zynkn-ai",
+    "crates/zynkn-agent",
+    "crates/zynkn-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+raw-window-handle = "0.6"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+cef = "158.1.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+zynkn-core = { path = "crates/zynkn-core" }
+zynkn-engine = { path = "crates/zynkn-engine" }
+zynkn-storage = { path = "crates/zynkn-storage" }
+zynkn-ai = { path = "crates/zynkn-ai" }
+zynkn-agent = { path = "crates/zynkn-agent" }

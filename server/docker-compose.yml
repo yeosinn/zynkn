@@ -1,0 +1,16 @@
+services:
+  zynkn-sync:
+    build: .
+    container_name: zynkn-sync
+    restart: unless-stopped
+    environment:
+      - SYNC_PORT=${SYNC_PORT:-18420}
+      - DATA_DIR=/data
+    ports:
+      # Bound to loopback so only Cloudflare Tunnel / reverse proxy can reach it.
+      - "127.0.0.1:${SYNC_PORT:-18420}:${SYNC_PORT:-18420}"
+    volumes:
+      - zynkn-sync-data:/data
+
+volumes:
+  zynkn-sync-data:

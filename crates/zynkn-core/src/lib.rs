@@ -1,0 +1,540 @@
+//! Core domain types and state transitions for ZynkN.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorkspaceId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabGroupId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupColor {
+    Iris,
+    Cyan,
+    Emerald,
+    Amber,
+    Rose,
+    Slate,
+}
+
+impl GroupColor {
+    pub fn hex(self) -> u32 {
+        match self {
+            Self::Iris => 0x8B7CFF,
+            Self::Cyan => 0x22D3EE,
+            Self::Emerald => 0x34D399,
+            Self::Amber => 0xFBBF24,
+            Self::Rose => 0xE06C75,
+            Self::Slate => 0x94A3B8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabStatus {
+    Idle,
+    Loading,
+    Sleeping,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SleepPolicy {
+    pub sleep_on_group_collapse: bool,
+    pub idle_timeout_secs: u64,
+}
+
+impl Default for SleepPolicy {
+    fn default() -> Self {
+        Self {
+            sleep_on_group_collapse: true,
+            idle_timeout_secs: 600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageThemeMode {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl PageThemeMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Dark,
+            Self::Dark => Self::Light,
+            Self::Light => Self::Auto,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Dark => "Oscuro",
+            Self::Light => "Claro",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: TabId,
+    pub workspace_id: WorkspaceId,
+    pub group_id: Option<TabGroupId>,
+    pub title: String,
+    pub url: String,
+    pub status: TabStatus,
+    pub pinned: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub is_playing_audio: bool,
+    pub is_muted: bool,
+    pub volume: f32,
+    pub media: MediaInfo,
+    pub theme_mode: PageThemeMode,
+    pub estimated_ram_mb: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabGroup {
+    pub id: TabGroupId,
+    pub workspace_id: WorkspaceId,
+    pub name: String,
+    pub color: GroupColor,
+    pub collapsed: bool,
+    pub sleep_policy: SleepPolicy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub accent: GroupColor,
+    pub incognito: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BookmarkFolderId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BookmarkId(pub u64);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookmarkFolder {
+    pub id: BookmarkFolderId,
+    pub name: String,
+    pub color: GroupColor,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub id: BookmarkId,
+    pub folder_id: Option<BookmarkFolderId>,
+    pub label: String,
+    pub url: String,
+    pub color: GroupColor,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaInfo {
+    pub playing: bool,
+    pub paused: bool,
+    pub is_live: bool,
+    pub current_secs: f64,
+    pub duration_secs: f64,
+    pub has_media: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct PerfSnapshot {
+    pub startup_ms: u64,
+    pub ui_process_ram_mb: f64,
+    pub total_process_tree_ram_mb: f64,
+    pub process_count: usize,
+    pub saved_by_sleep_mb: u32,
+    pub blocked_requests: u64,
+}
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("tab {0:?} not found")]
+    TabNotFound(TabId),
+    #[error("group {0:?} not found")]
+    GroupNotFound(TabGroupId),
+    #[error("workspace {0:?} not found")]
+    WorkspaceNotFound(WorkspaceId),
+}
+
+/// Normalizes user input from the omnibox into a navigable URL.
+pub fn normalize_omnibox_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "https://duckduckgo.com".to_string();
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("about:")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("file://")
+    {
+        return trimmed.to_string();
+    }
+    let looks_like_url = !trimmed.contains(' ')
+        && (trimmed.contains('.') || trimmed.starts_with("localhost"));
+    if looks_like_url {
+        let scheme = if trimmed.starts_with("localhost") || trimmed.starts_with("127.0.0.1") {
+            "http://"
+        } else {
+            "https://"
+        };
+        format!("{scheme}{trimmed}")
+    } else {
+        let query = trimmed
+            .bytes()
+            .flat_map(|b| match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    vec![b as char]
+                }
+                b' ' => vec!['+'],
+                _ => format!("%{b:02X}").chars().collect(),
+            })
+            .collect::<String>();
+        format!("https://duckduckgo.com/?q={query}")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserState {
+    next_id: u64,
+    pub workspaces: Vec<Workspace>,
+    pub groups: Vec<TabGroup>,
+    pub tabs: Vec<Tab>,
+    pub bookmark_folders: Vec<BookmarkFolder>,
+    pub bookmarks: Vec<Bookmark>,
+    pub active_workspace: WorkspaceId,
+    pub active_tab: Option<TabId>,
+    #[serde(skip)]
+    pub perf: PerfSnapshot,
+}
+
+impl BrowserState {
+    pub fn new_demo() -> Self {
+        let mut state = Self {
+            next_id: 1,
+            workspaces: Vec::new(),
+            groups: Vec::new(),
+            tabs: Vec::new(),
+            bookmark_folders: Vec::new(),
+            bookmarks: Vec::new(),
+            active_workspace: WorkspaceId(0),
+            active_tab: None,
+            perf: PerfSnapshot::default(),
+        };
+
+        let f_dev = state.create_bookmark_folder("Dev", GroupColor::Iris);
+        let f_media = state.create_bookmark_folder("Streaming", GroupColor::Rose);
+
+        state.add_bookmark(None, "Rust", "https://www.rust-lang.org/", GroupColor::Amber);
+        state.add_bookmark(None, "GitHub", "https://github.com/", GroupColor::Slate);
+        state.add_bookmark(Some(f_dev), "GPUI", "https://www.gpui.rs/", GroupColor::Iris);
+        state.add_bookmark(
+            Some(f_dev),
+            "CEF",
+            "https://bitbucket.org/chromiumembedded/cef",
+            GroupColor::Cyan,
+        );
+        state.add_bookmark(
+            Some(f_dev),
+            "MDN",
+            "https://developer.mozilla.org/",
+            GroupColor::Emerald,
+        );
+        state.add_bookmark(
+            Some(f_media),
+            "YouTube",
+            "https://www.youtube.com/",
+            GroupColor::Rose,
+        );
+        state.add_bookmark(
+            Some(f_media),
+            "Twitch",
+            "https://www.twitch.tv/",
+            GroupColor::Iris,
+        );
+
+        let dev = state.create_workspace("Dev", GroupColor::Rose, false);
+        let research = state.create_workspace("Investigación", GroupColor::Cyan, false);
+        state.active_workspace = dev;
+
+        let g_core = state.create_group(dev, "ZynkN", GroupColor::Rose);
+        let _g_ai = state.create_group(research, "IA & Docs", GroupColor::Cyan);
+
+        let first = state.create_tab(
+            dev,
+            Some(g_core),
+            "Rust Language",
+            "https://www.rust-lang.org/",
+        );
+        state.create_tab(dev, Some(g_core), "GitHub", "https://github.com/");
+        state.create_tab(dev, Some(g_core), "GPUI", "https://www.gpui.rs/");
+        state.create_tab(
+            dev,
+            None,
+            "CEF Repo",
+            "https://bitbucket.org/chromiumembedded/cef",
+        );
+        state.create_tab(
+            research,
+            Some(_g_ai),
+            "MDN Web Docs",
+            "https://developer.mozilla.org/",
+        );
+
+        state.active_tab = Some(first);
+        state
+    }
+
+    pub fn create_bookmark_folder(&mut self, name: &str, color: GroupColor) -> BookmarkFolderId {
+        let id = BookmarkFolderId(self.alloc_id());
+        self.bookmark_folders.push(BookmarkFolder {
+            id,
+            name: name.to_string(),
+            color,
+            expanded: true,
+        });
+        id
+    }
+
+    pub fn toggle_bookmark_folder(&mut self, id: BookmarkFolderId) {
+        if let Some(f) = self.bookmark_folders.iter_mut().find(|f| f.id == id) {
+            f.expanded = !f.expanded;
+        }
+    }
+
+    pub fn delete_bookmark_folder(&mut self, id: BookmarkFolderId) {
+        self.bookmark_folders.retain(|f| f.id != id);
+        for bm in &mut self.bookmarks {
+            if bm.folder_id == Some(id) {
+                bm.folder_id = None;
+            }
+        }
+    }
+
+    pub fn add_bookmark(
+        &mut self,
+        folder_id: Option<BookmarkFolderId>,
+        label: &str,
+        url: &str,
+        color: GroupColor,
+    ) -> BookmarkId {
+        let id = BookmarkId(self.alloc_id());
+        self.bookmarks.push(Bookmark {
+            id,
+            folder_id,
+            label: label.to_string(),
+            url: url.to_string(),
+            color,
+        });
+        id
+    }
+
+    pub fn delete_bookmark(&mut self, id: BookmarkId) {
+        self.bookmarks.retain(|b| b.id != id);
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn create_workspace(&mut self, name: &str, accent: GroupColor, incognito: bool) -> WorkspaceId {
+        let id = WorkspaceId(self.alloc_id());
+        self.workspaces.push(Workspace {
+            id,
+            name: name.to_string(),
+            accent,
+            incognito,
+        });
+        id
+    }
+
+    pub fn create_group(&mut self, workspace_id: WorkspaceId, name: &str, color: GroupColor) -> TabGroupId {
+        let id = TabGroupId(self.alloc_id());
+        self.groups.push(TabGroup {
+            id,
+            workspace_id,
+            name: name.to_string(),
+            color,
+            collapsed: false,
+            sleep_policy: SleepPolicy::default(),
+        });
+        id
+    }
+
+    pub fn create_tab(
+        &mut self,
+        workspace_id: WorkspaceId,
+        group_id: Option<TabGroupId>,
+        title: &str,
+        url: &str,
+    ) -> TabId {
+        let id = TabId(self.alloc_id());
+        self.tabs.push(Tab {
+            id,
+            workspace_id,
+            group_id,
+            title: title.to_string(),
+            url: url.to_string(),
+            status: TabStatus::Idle,
+            pinned: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_playing_audio: false,
+            is_muted: false,
+            volume: 1.0,
+            media: MediaInfo::default(),
+            theme_mode: PageThemeMode::Auto,
+            estimated_ram_mb: 0,
+        });
+        id
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        let id = self.active_tab?;
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let id = self.active_tab?;
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn select_tab(&mut self, id: TabId) -> Result<(), CoreError> {
+        let tab = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or(CoreError::TabNotFound(id))?;
+        let ws = tab.workspace_id;
+        if tab.status == TabStatus::Sleeping {
+            tab.status = TabStatus::Idle;
+        }
+        self.active_workspace = ws;
+        self.active_tab = Some(id);
+        Ok(())
+    }
+
+    pub fn toggle_group_collapsed(&mut self, group_id: TabGroupId) -> Result<bool, CoreError> {
+        let (collapsed, sleep_on_collapse) = {
+            let group = self
+                .groups
+                .iter_mut()
+                .find(|g| g.id == group_id)
+                .ok_or(CoreError::GroupNotFound(group_id))?;
+            group.collapsed = !group.collapsed;
+            (group.collapsed, group.sleep_policy.sleep_on_group_collapse)
+        };
+
+        if collapsed && sleep_on_collapse {
+            let active = self.active_tab;
+            for tab in &mut self.tabs {
+                if tab.group_id == Some(group_id) && Some(tab.id) != active {
+                    tab.status = TabStatus::Sleeping;
+                }
+            }
+        }
+        Ok(collapsed)
+    }
+
+    pub fn switch_workspace(&mut self, workspace_id: WorkspaceId) -> Result<(), CoreError> {
+        if !self.workspaces.iter().any(|w| w.id == workspace_id) {
+            return Err(CoreError::WorkspaceNotFound(workspace_id));
+        }
+        self.active_workspace = workspace_id;
+        self.active_tab = self
+            .tabs
+            .iter()
+            .find(|t| t.workspace_id == workspace_id)
+            .map(|t| t.id);
+        Ok(())
+    }
+
+    pub fn workspace_groups(&self, workspace_id: WorkspaceId) -> Vec<&TabGroup> {
+        self.groups
+            .iter()
+            .filter(|g| g.workspace_id == workspace_id)
+            .collect()
+    }
+
+    pub fn group_tabs(&self, group_id: TabGroupId) -> Vec<&Tab> {
+        self.tabs
+            .iter()
+            .filter(|t| t.group_id == Some(group_id))
+            .collect()
+    }
+
+    pub fn ungrouped_tabs(&self, workspace_id: WorkspaceId) -> Vec<&Tab> {
+        self.tabs
+            .iter()
+            .filter(|t| t.workspace_id == workspace_id && t.group_id.is_none())
+            .collect()
+    }
+
+    pub fn close_tab(&mut self, id: TabId) -> Result<(), CoreError> {
+        let idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(CoreError::TabNotFound(id))?;
+        let removed_ws = self.tabs.remove(idx).workspace_id;
+        if self.active_tab == Some(id) {
+            self.active_tab = self
+                .tabs
+                .iter()
+                .find(|t| t.workspace_id == removed_ws)
+                .map(|t| t.id);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omnibox_normalizes_urls_and_queries() {
+        assert_eq!(normalize_omnibox_input("rust-lang.org"), "https://rust-lang.org");
+        assert_eq!(normalize_omnibox_input("http://example.com"), "http://example.com");
+        assert_eq!(normalize_omnibox_input("localhost:3000"), "http://localhost:3000");
+        assert_eq!(
+            normalize_omnibox_input("gpui cef rust"),
+            "https://duckduckgo.com/?q=gpui+cef+rust"
+        );
+    }
+
+    #[test]
+    fn collapse_group_sleeps_inactive_tabs() {
+        let mut state = BrowserState::new_demo();
+        let active = state.active_tab.unwrap();
+        let group_id = state.active_tab().unwrap().group_id.unwrap();
+        let collapsed = state.toggle_group_collapsed(group_id).unwrap();
+        assert!(collapsed);
+        for tab in state.group_tabs(group_id) {
+            if tab.id == active {
+                assert_ne!(tab.status, TabStatus::Sleeping);
+            } else {
+                assert_eq!(tab.status, TabStatus::Sleeping);
+            }
+        }
+    }
+}

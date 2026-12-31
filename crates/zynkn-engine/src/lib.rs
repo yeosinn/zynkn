@@ -1,0 +1,375 @@
+//! Engine traits, shared surface types, and backend exports for ZynkN.
+
+use raw_window_handle::RawWindowHandle;
+use zynkn_core::TabId;
+
+pub mod extensions;
+pub mod metrics;
+pub mod translate;
+
+#[cfg(feature = "cef-backend")]
+pub mod cef_backend;
+
+/// Live state snapshot for a browser file download.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DownloadInfo {
+    pub id: u32,
+    pub file_name: String,
+    pub full_path: String,
+    pub url: String,
+    pub received_bytes: i64,
+    pub total_bytes: i64,
+    pub speed_bps: i64,
+    pub is_complete: bool,
+    pub is_canceled: bool,
+    pub is_in_progress: bool,
+}
+
+/// Snapshot of a right-click inside a Chromium page, used to render ZynkN's custom GPU menu.
+#[derive(Debug, Clone)]
+pub struct ContextMenuInfo {
+    pub tab_id: TabId,
+    /// Mouse position inside the browser viewport (CSS/logical px).
+    pub x: i32,
+    pub y: i32,
+    pub link_url: String,
+    pub image_url: String,
+    pub selection_text: String,
+    pub is_editable: bool,
+    pub page_url: String,
+}
+
+/// Viewport rectangle in physical pixels relative to the parent native window client area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl SurfaceBounds {
+    pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x,
+            y,
+            width: width.max(1),
+            height: height.max(1),
+        }
+    }
+}
+
+/// Platform-neutral wrapper over a parent native window handle.
+#[derive(Debug, Clone, Copy)]
+pub struct NativeParentHandle(pub usize);
+
+impl NativeParentHandle {
+    pub fn from_raw(handle: RawWindowHandle) -> Option<Self> {
+        match handle {
+            #[cfg(target_os = "windows")]
+            RawWindowHandle::Win32(h) => Some(Self(h.hwnd.get() as usize)),
+            #[cfg(target_os = "macos")]
+            RawWindowHandle::AppKit(h) => Some(Self(h.ns_view.as_ptr() as usize)),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            RawWindowHandle::Xlib(h) => Some(Self(h.window as usize)),
+            _ => None,
+        }
+    }
+}
+
+/// Events emitted asynchronously from the web engine back to the UI shell.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    TabCreated {
+        tab_id: TabId,
+    },
+    TitleChanged {
+        tab_id: TabId,
+        title: String,
+    },
+    AddressChanged {
+        tab_id: TabId,
+        url: String,
+    },
+    LoadingStateChanged {
+        tab_id: TabId,
+        is_loading: bool,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    AudioPlayingChanged {
+        tab_id: TabId,
+        playing: bool,
+    },
+    MediaStateChanged {
+        tab_id: TabId,
+        has_media: bool,
+        playing: bool,
+        paused: bool,
+        is_live: bool,
+        current_secs: f64,
+        duration_secs: f64,
+    },
+    BrowserFocused {
+        tab_id: TabId,
+    },
+    FaviconReady {
+        domain: String,
+        png_bytes: Vec<u8>,
+    },
+    TabThumbnailReady {
+        tab_id: TabId,
+        jpeg_bytes: Vec<u8>,
+    },
+    TabHeapMetrics {
+        tab_id: TabId,
+        js_heap_mb: f64,
+        nodes: u64,
+    },
+    ContextMenuRequested(ContextMenuInfo),
+    TranslationBatchReady {
+        tab_id: TabId,
+        lang: String,
+        offset: usize,
+        total: usize,
+        translated: Vec<String>,
+    },
+    TranslationProgress {
+        tab_id: TabId,
+        lang: String,
+        done: usize,
+        total: usize,
+        error: Option<String>,
+    },
+    DownloadUpdated(DownloadInfo),
+    BlockedTracker {
+        total_blocked: u64,
+    },
+    TabClosed {
+        tab_id: TabId,
+    },
+}
+
+/// Converts a client-area point inside `parent` into physical screen coordinates.
+pub fn client_to_screen(parent: NativeParentHandle, client_x: i32, client_y: i32) -> (i32, i32) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        let hwnd = HWND(parent.0 as *mut _);
+        let mut pt = POINT {
+            x: client_x,
+            y: client_y,
+        };
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut pt);
+        }
+        (pt.x, pt.y)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = parent;
+        (client_x, client_y)
+    }
+}
+
+/// Positions and sizes a native floating popup window above Chromium without stealing focus.
+/// Compensates for Windows' invisible non-client border offset so the *client area* matches
+/// `(screen_x, screen_y, width, height)` exactly (eliminating right-edge clipping and shift).
+pub fn place_popup_window(
+    popup: NativeParentHandle,
+    screen_x: i32,
+    screen_y: i32,
+    width: i32,
+    height: i32,
+    visible: bool,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SetWindowPos, ShowWindow,
+        };
+        let hwnd = HWND(popup.0 as *mut _);
+        unsafe {
+            if visible {
+                let mut wr = RECT::default();
+                let mut cr = RECT::default();
+                let (bw, bh) = if GetWindowRect(hwnd, &mut wr).is_ok()
+                    && GetClientRect(hwnd, &mut cr).is_ok()
+                {
+                    let w_off = ((wr.right - wr.left) - (cr.right - cr.left)).max(0);
+                    let h_off = ((wr.bottom - wr.top) - (cr.bottom - cr.top)).max(0);
+                    (w_off, h_off)
+                } else {
+                    (0, 0)
+                };
+                let left_off = bw / 2;
+                let top_off = bh / 2;
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    screen_x - left_off,
+                    screen_y - top_off,
+                    width.max(1) + bw,
+                    height.max(1) + bh,
+                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (popup, screen_x, screen_y, width, height, visible);
+    }
+}
+
+/// Applies custom PNG icon bytes to any native Win32 window (main shell or DevTools).
+pub fn apply_window_icon_png(handle: NativeParentHandle, png_bytes: &[u8]) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateIconFromResourceEx, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW,
+            WM_SETICON,
+        };
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            if let Ok(hicon) =
+                CreateIconFromResourceEx(png_bytes, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR)
+            {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(hicon.0 as isize)),
+                );
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(hicon.0 as isize)),
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, png_bytes);
+    }
+}
+
+/// Returns true if the given native top-level window is minimized or hidden.
+pub fn is_window_minimized(handle: NativeParentHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe { IsIconic(hwnd).as_bool() }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        false
+    }
+}
+
+/// Returns true when the current OS foreground window belongs to ZynkN's process.
+/// Used to hide floating `HWND_TOPMOST` popups immediately when switching to another app.
+pub fn is_app_foreground() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            fg_pid == std::process::id()
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+/// Immediately hides a native window without blocking or destroying child HWNDs.
+pub fn hide_window(handle: NativeParentHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+    }
+}
+
+/// Returns the OS cursor position in physical client coordinates relative to `parent`.
+pub fn cursor_client_pos(parent: NativeParentHandle) -> Option<(i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok()
+                && ScreenToClient(HWND(parent.0 as *mut _), &mut pt).as_bool()
+            {
+                return Some((pt.x, pt.y));
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = parent;
+        None
+    }
+}
+
+/// Restores Win32 OS keyboard focus from a child CEF HWND back to the host GPUI window.
+pub fn focus_host_window(parent: NativeParentHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        let hwnd = HWND(parent.0 as *mut _);
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = parent;
+    }
+}
+
+/// Executes a Chromium/CEF helper subprocess if invoked with CEF switches.
+/// Must be called at the very start of `main()` before creating the GUI.
+pub fn execute_subprocess_if_needed() -> Option<i32> {
+    #[cfg(feature = "cef-backend")]
+    {
+        cef_backend::execute_subprocess_if_needed()
+    }
+    #[cfg(not(feature = "cef-backend"))]
+    {
+        None
+    }
+}
