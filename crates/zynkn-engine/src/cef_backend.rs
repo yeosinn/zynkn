@@ -62,6 +62,7 @@ struct SharedBrowsers {
     succeeded_favicon_domains: HashSet<String>,
     favicon_cache_dir: PathBuf,
     creating_tabs: HashSet<TabId>,
+    closing_tabs: HashSet<TabId>,
     detached_tabs: HashSet<TabId>,
     tab_by_browser_id: HashMap<i32, TabId>,
     tab_volumes: HashMap<TabId, f32>,
@@ -147,6 +148,7 @@ impl CefEngine {
                 succeeded_favicon_domains: HashSet::new(),
                 favicon_cache_dir,
                 creating_tabs: HashSet::new(),
+                closing_tabs: HashSet::new(),
                 detached_tabs: HashSet::new(),
                 tab_by_browser_id: HashMap::new(),
                 tab_volumes: HashMap::new(),
@@ -189,7 +191,10 @@ impl CefEngine {
     pub fn has_live_browser(&self, tab_id: TabId) -> bool {
         self.shared
             .lock()
-            .map(|s| s.by_tab.contains_key(&tab_id) || s.creating_tabs.contains(&tab_id))
+            .map(|s| {
+                !s.closing_tabs.contains(&tab_id)
+                    && (s.by_tab.contains_key(&tab_id) || s.creating_tabs.contains(&tab_id))
+            })
             .unwrap_or(false)
     }
 
@@ -299,14 +304,18 @@ impl CefEngine {
         self.last_overlay_tab = keep_overlay;
         self.last_overlay_bounds = next_ov_bounds;
         let need_create_primary = if let Ok(mut shared) = self.shared.lock() {
-            shared.pending_visible = Some(primary);
-            shared.pending_bounds = primary_bounds;
-            shared.pending_split = secondary.map(|(id, _, b)| (id, b));
-            shared.pending_overlay = overlay.map(|(id, _, b)| (id, b));
-            if shared.by_tab.contains_key(&primary) {
+            if shared.closing_tabs.contains(&primary) {
                 false
             } else {
-                shared.creating_tabs.insert(primary)
+                shared.pending_visible = Some(primary);
+                shared.pending_bounds = primary_bounds;
+                shared.pending_split = secondary.map(|(id, _, b)| (id, b));
+                shared.pending_overlay = overlay.map(|(id, _, b)| (id, b));
+                if shared.by_tab.contains_key(&primary) {
+                    false
+                } else {
+                    shared.creating_tabs.insert(primary)
+                }
             }
         } else {
             false
@@ -314,7 +323,7 @@ impl CefEngine {
 
         if need_create_primary {
             self.create_child_browser(primary, parent, primary_bounds, primary_url);
-        } else if primary_changed || overlay_changed {
+        } else if (primary_changed || overlay_changed) && !self.is_closing(primary) {
             self.set_tab_visibility(primary, true, primary_bounds);
         }
 
@@ -418,13 +427,19 @@ impl CefEngine {
         }
     }
 
-    /// Closes a tab's CEF browser so Chromium tears down the renderer and frees real RAM.
+    /// Closes a tab's CEF browser ONCE so Chromium tears down the renderer and frees real RAM.
+    /// Guards against repeated `host.close_browser(1)` calls on every 120 FPS frame while the
+    /// child browser is already tearing down (which caused `0xc0000005` in `libcef.dll+0x2f134c`).
     pub fn close_tab(&mut self, tab_id: TabId) {
-        let browser = self
-            .shared
-            .lock()
-            .ok()
-            .and_then(|s| s.by_tab.get(&tab_id).cloned());
+        let browser = if let Ok(mut s) = self.shared.lock() {
+            if !s.closing_tabs.insert(tab_id) {
+                None
+            } else {
+                s.by_tab.get(&tab_id).cloned()
+            }
+        } else {
+            None
+        };
         if let Some(browser) = browser {
             if let Some(host) = browser.host() {
                 host.close_browser(1);
@@ -814,7 +829,19 @@ impl CefEngine {
             shared.shutting_down = true;
             shared.pending_visible = None;
             shared.pending_split = None;
-            shared.by_tab.values().cloned().collect()
+            shared.pending_overlay = None;
+            let mut list = Vec::new();
+            for (&id, browser) in &shared.by_tab {
+                if !shared.closing_tabs.contains(&id) {
+                    list.push((id, browser.clone()));
+                }
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for (id, browser) in list {
+                shared.closing_tabs.insert(id);
+                out.push(browser);
+            }
+            out
         } else {
             Vec::new()
         };
@@ -924,7 +951,17 @@ impl CefEngine {
         }
     }
 
+    fn is_closing(&self, tab_id: TabId) -> bool {
+        self.shared
+            .lock()
+            .map(|s| s.closing_tabs.contains(&tab_id))
+            .unwrap_or(false)
+    }
+
     fn set_tab_visibility(&self, tab_id: TabId, visible: bool, bounds: SurfaceBounds) {
+        if self.is_closing(tab_id) {
+            return;
+        }
         let Some(browser) = self.browser_for(tab_id) else {
             return;
         };
@@ -1099,10 +1136,12 @@ impl DetachedBrowser {
 
     pub fn close(&self) {
         let browser = if let Ok(mut s) = self.shared.lock() {
-            s.detached_tabs.remove(&self.tab_id);
-            s.creating_tabs.remove(&self.tab_id);
-            s.observers.remove(&self.tab_id);
-            s.by_tab.remove(&self.tab_id)
+            if !s.closing_tabs.insert(self.tab_id) {
+                None
+            } else {
+                s.detached_tabs.remove(&self.tab_id);
+                s.by_tab.get(&self.tab_id).cloned()
+            }
         } else {
             None
         };
@@ -1574,21 +1613,22 @@ wrap_life_span_handler! {
             let Some(browser) = browser else {
                 return;
             };
-            let shutting_down = self
-                .shared
-                .lock()
-                .map(|s| s.shutting_down)
-                .unwrap_or(false);
-            if shutting_down {
-                if let Ok(mut shared) = self.shared.lock() {
-                    shared.creating_tabs.remove(&self.tab_id);
-                    shared.by_tab.insert(self.tab_id, browser.clone());
-                }
-                if let Some(host) = browser.host() {
-                    host.close_browser(1);
-                }
-                return;
+        let should_close = self
+            .shared
+            .lock()
+            .map(|s| s.shutting_down || s.closing_tabs.contains(&self.tab_id))
+            .unwrap_or(false);
+        if should_close {
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.creating_tabs.remove(&self.tab_id);
+                shared.closing_tabs.insert(self.tab_id);
+                shared.by_tab.insert(self.tab_id, browser.clone());
             }
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+            return;
+        }
             let reg = browser.host().and_then(|host| {
                 let mut observer =
                     ZynknDevToolsObserver::new(self.tab_id, self.event_tx.clone());
@@ -1663,6 +1703,8 @@ wrap_life_span_handler! {
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             if let Ok(mut shared) = self.shared.lock() {
                 shared.creating_tabs.remove(&self.tab_id);
+                shared.closing_tabs.remove(&self.tab_id);
+                shared.detached_tabs.remove(&self.tab_id);
                 shared.by_tab.remove(&self.tab_id);
                 shared.observers.remove(&self.tab_id);
                 if let Some(browser) = browser {

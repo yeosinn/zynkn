@@ -3454,9 +3454,11 @@ impl Render for ZynknShell {
         } else {
             156.0
         };
-        let tab_viewport_w = (vp_w_total - (124.0 + 36.0 + ram_pill_est_w + 124.0 + 24.0)).max(160.0);
+        let ws_est_w = 64.0 + ws_name.chars().count() as f32 * 6.8;
+        let tab_viewport_w =
+            (vp_w_total - (ws_est_w + 36.0 + 36.0 + ram_pill_est_w + 124.0 + 28.0)).max(160.0);
         let mut total_slots: f32 = ungrouped.len() as f32;
-        let mut fixed_overhead: f32 = 36.0; // + button & outer spacing
+        let mut fixed_overhead: f32 = 8.0; // outer spacing (+ button sits cleanly outside viewport)
         if let Some((pri, sec)) = active_tab_id.zip(self.split_tab) {
             if pri != sec && self.state.tabs.iter().any(|t| t.id == sec) {
                 // Split capsule holds two panes (~1.55 tab slots + swap/close overhead)
@@ -3588,11 +3590,11 @@ impl Render for ZynknShell {
                     )
                     .child(icons::icon(icons::CHEVRON_DOWN, 11.5, TEXT_MUTED)),
             )
-            // Scrollable tab container with pixel-exact bounds tracking
+            // Scrollable tab container — hugs tabs tightly so `+` stays right next to the last tab!
             .child(
                 div()
                     .id("tabs-viewport")
-                    .flex_1()
+                    .flex_initial()
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
@@ -3801,23 +3803,24 @@ impl Render for ZynknShell {
                                     )
                                     .into_any_element(),
                                 )
-                            }))
-                            .child(
-                                svg_icon_btn("btn-new-tab", icons::PLUS, 14.0, true).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.new_tab(window, cx);
-                                    }),
-                                ),
-                            ),
+                            })),
                     ),
             )
-            // Draggable spacer
+            // New Tab `+` button pinned immediately after the tabs (never scrolls away or jumps far right)
+            .child(
+                svg_icon_btn("btn-new-tab", icons::PLUS, 14.0, true).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.new_tab(window, cx);
+                    },
+                )),
+            )
+            // Draggable spacer absorbs remaining space after `+`
             .child(
                 div()
                     .id("titlebar-drag")
-                    .w(px(36.0))
+                    .flex_1()
+                    .min_w(px(36.0))
                     .h_full()
-                    .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
                         if event.click_count == 2 {
                             window.zoom_window();
