@@ -64,7 +64,7 @@ use zynkn_storage::{InMemoryStore, StorageStore};
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/zynkn-64.png");
 const WELCOME_HTML: &str = include_str!("../assets/welcome.html");
 const ONBOARDING_HTML: &str = include_str!("../assets/onboarding.html");
-const ONBOARDING_VERSION: u32 = 2;
+const ONBOARDING_VERSION: u32 = 3;
 
 const TAB_STRIP_HEIGHT: f32 = 42.0;
 const ADDRESS_BAR_HEIGHT: f32 = 40.0;
@@ -715,6 +715,7 @@ impl ZynknShell {
             )
         };
 
+        let network_cfg = NetworkPrivacyConfig::load(&resolve_profile_dir());
         let mut split_tab = split_tab;
         if let Some(opt_url) = secondary_initial {
             state.tabs.clear();
@@ -733,6 +734,7 @@ impl ZynknShell {
         } else if onboarding_version < ONBOARDING_VERSION {
             let init_onb_url = format_onboarding_url(
                 &onboarding_url,
+                theme_preset,
                 state
                     .workspaces
                     .iter()
@@ -742,8 +744,10 @@ impl ZynknShell {
                 search_engine,
                 compact_mode,
                 shield_enabled,
+                network_cfg.block_third_party_cookies,
                 https_only_enabled,
                 auto_sleep_enabled,
+                network_cfg.doh_provider,
             );
             if let Some(existing) = state.tabs.iter_mut().find(|t| is_onboarding_url(&t.url)) {
                 existing.url = init_onb_url;
@@ -794,7 +798,6 @@ impl ZynknShell {
             APP_ICON_PNG.to_vec(),
         ));
 
-        let network_cfg = NetworkPrivacyConfig::load(&resolve_profile_dir());
         let proxy_input = network_cfg.proxy_url.clone();
         engine.set_block_third_party_cookies(network_cfg.block_third_party_cookies);
         let shell = Self {
@@ -3497,12 +3500,15 @@ impl ZynknShell {
             .unwrap_or(GroupColor::Rose);
         let url = format_onboarding_url(
             &self.onboarding_url,
+            self.theme_preset,
             accent,
             self.search_engine,
             self.compact_mode,
             self.shield_enabled,
+            self.network_cfg.block_third_party_cookies,
             self.https_only_enabled,
             self.auto_sleep_enabled,
+            self.network_cfg.doh_provider,
         );
         self.settings_page = None;
         if let Some(tab) = self.state.active_tab_mut() {
@@ -3526,6 +3532,19 @@ impl ZynknShell {
         };
         let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
+            "theme" => {
+                let preset = match val.get("value").and_then(|v| v.as_str()).unwrap_or("") {
+                    "oled" => ThemePreset::ObsidianOled,
+                    "nord" => ThemePreset::NordAurora,
+                    "catppuccin" => ThemePreset::CatppuccinMocha,
+                    "daylight" => ThemePreset::SolarizedDaylight,
+                    "cyber" => ThemePreset::CyberViolet,
+                    _ => ThemePreset::MidnightCosmic,
+                };
+                self.theme_preset = preset;
+                self.session_dirty = true;
+                cx.notify();
+            }
             "accent" => {
                 let color = match val.get("value").and_then(|v| v.as_str()).unwrap_or("") {
                     "indigo" => GroupColor::Iris,
@@ -3564,6 +3583,64 @@ impl ZynknShell {
                 self.session_dirty = true;
                 cx.notify();
             }
+            "block_3pc" => {
+                let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.network_cfg.block_third_party_cookies = on;
+                self.network_cfg.save(&resolve_profile_dir());
+                self.engine.set_block_third_party_cookies(on);
+                cx.notify();
+            }
+            "doh" => {
+                let prov = match val.get("value").and_then(|v| v.as_str()).unwrap_or("") {
+                    "cloudflare" => zynkn_core::DohProvider::Cloudflare,
+                    "quad9" => zynkn_core::DohProvider::Quad9,
+                    "adguard" => zynkn_core::DohProvider::AdGuard,
+                    _ => zynkn_core::DohProvider::Auto,
+                };
+                self.network_cfg.doh_provider = prov;
+                self.network_cfg.save(&resolve_profile_dir());
+                cx.notify();
+            }
+            "open_import" => {
+                // Keep Onboarding tab intact so returning from Import resumes on the same step.
+                self.open_settings_section(SettingsSection::Import, cx);
+            }
+            "open_extensions" => {
+                self.close_all_popups_except(Some(PopupKind::Ext));
+                self.extensions_popup_open = true;
+                cx.notify();
+            }
+            "open_glance" => {
+                if let Some(target) = val
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                {
+                    let ws = self.state.active_workspace;
+                    let gid = self.state.create_tab(ws, None, "Glance…", target);
+                    self.side_panel_tabs.insert(gid);
+                    self.side_panel_tab = Some(gid);
+                    self.glance_active = true;
+                    self.settings_page = None;
+                    self.close_all_popups_except(None);
+                    cx.notify();
+                }
+            }
+            "zoom_test" => {
+                let z = val.get("value").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.5, 2.5);
+                if let Some(url) = self.state.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()) {
+                    let dom = extract_domain(&url).to_lowercase();
+                    if !dom.is_empty() {
+                        if (z - 1.0).abs() < 0.01 {
+                            self.zoom_by_domain.remove(&dom);
+                        } else {
+                            self.zoom_by_domain.insert(dom, z);
+                        }
+                    }
+                }
+                self.engine.set_zoom_factor(tab_id, z);
+                cx.notify();
+            }
             "https_only" => {
                 let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
                 self.https_only_enabled = on;
@@ -3592,6 +3669,9 @@ impl ZynknShell {
             }
             "finish" => {
                 self.onboarding_version = ONBOARDING_VERSION;
+                if self.zoom_by_domain.remove("archivo local").is_some() {
+                    self.engine.set_zoom_factor(tab_id, 1.0);
+                }
                 let dest = val
                     .get("url")
                     .and_then(|v| v.as_str())
@@ -5112,12 +5192,15 @@ impl ZynknShell {
                 .unwrap_or(GroupColor::Rose);
             format_onboarding_url(
                 &self.onboarding_url,
+                self.theme_preset,
                 accent,
                 self.search_engine,
                 self.compact_mode,
                 self.shield_enabled,
+                self.network_cfg.block_third_party_cookies,
                 self.https_only_enabled,
                 self.auto_sleep_enabled,
+                self.network_cfg.doh_provider,
             )
         } else {
             url.to_string()
@@ -7823,13 +7906,24 @@ fn format_welcome_url(
 
 fn format_onboarding_url(
     base_url: &str,
+    theme: ThemePreset,
     accent: GroupColor,
     engine: SearchEngine,
     compact: bool,
     shield: bool,
+    block_3pc: bool,
     https_only: bool,
     auto_sleep: bool,
+    doh: zynkn_core::DohProvider,
 ) -> String {
+    let theme_name = match theme {
+        ThemePreset::ObsidianOled => "oled",
+        ThemePreset::NordAurora => "nord",
+        ThemePreset::CatppuccinMocha => "catppuccin",
+        ThemePreset::SolarizedDaylight => "daylight",
+        ThemePreset::CyberViolet => "cyber",
+        ThemePreset::MidnightCosmic => "midnight",
+    };
     let acc_name = match accent {
         GroupColor::Iris => "indigo",
         GroupColor::Slate => "indigo",
@@ -7846,11 +7940,18 @@ fn format_onboarding_url(
         SearchEngine::Perplexity => "perplexity",
         SearchEngine::DuckDuckGo => "duckduckgo",
     };
+    let doh_name = match doh {
+        zynkn_core::DohProvider::Cloudflare => "cloudflare",
+        zynkn_core::DohProvider::Quad9 => "quad9",
+        zynkn_core::DohProvider::AdGuard => "adguard",
+        zynkn_core::DohProvider::Auto => "auto",
+    };
     let mut q = format!(
-        "{base_url}?engine={}&accent={acc_name}&search={eng_name}&compact={}&shield={}&https={}&sleep={}",
+        "{base_url}?engine={}&theme={theme_name}&accent={acc_name}&search={eng_name}&compact={}&shield={}&third_party={}&https={}&sleep={}&doh={doh_name}",
         percent_encode_param(zynkn_engine::active_engine_label()),
         if compact { 1 } else { 0 },
         if shield { 1 } else { 0 },
+        if block_3pc { 1 } else { 0 },
         if https_only { 1 } else { 0 },
         if auto_sleep { 1 } else { 0 },
     );

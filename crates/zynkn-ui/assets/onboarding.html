@@ -10,13 +10,14 @@
     --accent-2: #8b7cff;
     --accent-rgb: 224, 108, 138;
     --bg: #07080d;
-    --surface: rgba(18, 20, 30, 0.72);
-    --surface-strong: rgba(24, 27, 40, 0.88);
+    --surface: rgba(18, 20, 30, 0.74);
+    --surface-strong: rgba(24, 27, 40, 0.90);
     --border: rgba(255, 255, 255, 0.11);
     --border-hi: rgba(255, 255, 255, 0.24);
     --text: #f4f6fb;
     --muted: #a1abc0;
     --dim: #6e7891;
+    --ok: #34d399;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -30,18 +31,16 @@
     user-select: none;
     transition: background 0.35s ease;
   }
-  canvas#stars {
-    position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none;
-  }
+  canvas#stars { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .frame {
     position: relative; z-index: 2;
     width: 100%; height: 100%;
     display: flex; flex-direction: column;
     align-items: center; justify-content: space-between;
-    padding: 22px 28px 20px;
+    padding: 20px 28px 18px;
   }
   .topbar {
-    width: 100%; max-width: 960px;
+    width: 100%; max-width: 980px;
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
   }
   .brand {
@@ -57,18 +56,18 @@
   }
   .steps-pill {
     display: flex; align-items: center; gap: 6px;
-    padding: 5px 8px; border-radius: 999px;
+    padding: 6px 10px; border-radius: 999px;
     background: var(--surface); border: 1px solid var(--border);
     backdrop-filter: blur(16px);
   }
   .step-dot {
     height: 7px; width: 7px; border-radius: 999px;
-    background: rgba(255,255,255,0.18);
+    background: rgba(255,255,255,0.2);
     border: none; cursor: pointer;
     transition: width 0.26s cubic-bezier(.22,1,.36,1), background 0.26s ease;
   }
-  .step-dot.done { background: rgba(var(--accent-rgb), 0.55); }
-  .step-dot.active { width: 26px; background: var(--accent); }
+  .step-dot.done { background: rgba(var(--accent-rgb), 0.58); }
+  .step-dot.active { width: 28px; background: var(--accent); }
   .skip-btn {
     background: transparent; border: 1px solid var(--border);
     color: var(--muted); font-size: 12.5px; font-weight: 500;
@@ -79,7 +78,7 @@
 
   .stage {
     position: relative;
-    width: 100%; max-width: 960px; flex: 1;
+    width: 100%; max-width: 980px; flex: 1;
     display: flex; align-items: center; justify-content: center;
     min-height: 0;
   }
@@ -99,24 +98,24 @@
     background: rgba(var(--accent-rgb), 0.12);
     border: 1px solid rgba(var(--accent-rgb), 0.32);
     font-size: 11.5px; letter-spacing: 0.03em; color: #f6dbe3;
-    margin-bottom: 12px;
+    margin-bottom: 11px;
   }
   h1 {
-    font-size: clamp(26px, 3.6vw, 42px);
+    font-size: clamp(25px, 3.4vw, 40px);
     font-weight: 700; letter-spacing: -0.03em; line-height: 1.08;
     background: linear-gradient(180deg, #ffffff 0%, #cfd6e8 100%);
     -webkit-background-clip: text; color: transparent;
-    margin-bottom: 8px;
+    margin-bottom: 7px;
   }
   .lead {
-    font-size: 14px; color: var(--muted); max-width: 580px; line-height: 1.5;
-    margin-bottom: 18px;
+    font-size: 13.5px; color: var(--muted); max-width: 610px; line-height: 1.5;
+    margin-bottom: 16px;
   }
 
-  /* Step 1 Trailer frame */
+  /* Step 1 Trailer */
   .video-shell {
     position: relative;
-    height: min(46vh, 410px);
+    height: min(46vh, 400px);
     aspect-ratio: 16 / 9;
     max-width: 92%;
     border-radius: 18px;
@@ -125,10 +124,7 @@
     border: 1px solid rgba(255,255,255,0.16);
     box-shadow: 0 24px 70px rgba(0,0,0,0.62), 0 0 60px rgba(var(--accent-rgb), 0.18), 0 0 110px rgba(139,124,255,0.12);
   }
-  .video-shell video {
-    width: 100%; height: 100%; object-fit: contain; display: block;
-    background: #05060a;
-  }
+  .video-shell video { width: 100%; height: 100%; object-fit: contain; display: block; background: #05060a; }
   .video-fallback {
     position: absolute; inset: 0;
     display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -144,171 +140,192 @@
     backdrop-filter: blur(12px);
     font-size: 11px; color: #e5e9f4;
   }
-  .live-dot {
-    width: 7px; height: 7px; border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 10px var(--accent);
-  }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
   .mute-btn {
     position: absolute; top: 12px; right: 12px;
     padding: 5px 11px; border-radius: 999px;
     background: rgba(8,10,16,0.76); border: 1px solid rgba(255,255,255,0.16);
     color: #fff; font-size: 11.5px; cursor: pointer; backdrop-filter: blur(12px);
-    transition: background 0.16s ease;
   }
   .mute-btn:hover { background: rgba(255,255,255,0.16); }
 
-  /* Step 2 Personalize */
-  .config-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
-    width: 100%; max-width: 780px; text-align: left;
-  }
-  @media (max-width: 760px) { .config-grid { grid-template-columns: 1fr; } }
+  /* Reusable glass card */
   .box {
-    padding: 18px; border-radius: 16px;
+    padding: 15px 16px; border-radius: 15px;
     background: var(--surface); border: 1px solid var(--border);
-    backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px); text-align: left;
   }
-  .box.wide { grid-column: 1 / -1; }
-  .box-title { font-size: 13px; font-weight: 640; color: var(--text); margin-bottom: 4px; }
-  .box-sub { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
-  .swatches { display: flex; flex-wrap: wrap; gap: 10px; }
-  .swatch {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 8px 13px; border-radius: 12px;
-    background: rgba(255,255,255,0.045); border: 1px solid var(--border);
-    color: var(--text); font-size: 12.5px; cursor: pointer;
-    transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
-  }
-  .swatch:hover { transform: translateY(-1px); background: rgba(255,255,255,0.09); }
-  .swatch.selected {
-    border-color: var(--sw);
-    background: rgba(255,255,255,0.10);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--sw) 34%, transparent);
-  }
-  .swatch-dot { width: 12px; height: 12px; border-radius: 99px; background: var(--sw); }
+  .box-title { font-size: 13px; font-weight: 640; color: var(--text); margin-bottom: 3px; }
+  .box-sub { font-size: 11.8px; color: var(--muted); line-height: 1.44; margin-bottom: 11px; }
 
-  .engines { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .eng-btn {
-    padding: 9px 10px; border-radius: 11px;
+  /* Step 2 Import */
+  .import-card {
+    width: 100%; max-width: 660px;
+    padding: 22px 24px; border-radius: 20px;
+    background: var(--surface-strong); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(22px);
+    display: flex; flex-direction: column; align-items: center; gap: 15px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.46);
+  }
+  .browser-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .bpill {
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(255,255,255,0.055); border: 1px solid var(--border);
+    font-size: 12px; color: #e2e8f0;
+  }
+  .import-grid {
+    width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; text-align: left;
+  }
+  .imp-item {
+    padding: 11px; border-radius: 11px;
     background: rgba(255,255,255,0.04); border: 1px solid var(--border);
-    color: var(--muted); font-size: 12.5px; font-weight: 540; cursor: pointer;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .imp-item strong { display: block; color: var(--text); font-size: 12px; margin-bottom: 2px; }
+
+  /* Step 3 Style */
+  .style-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+    width: 100%; max-width: 880px;
+  }
+  @media (max-width: 780px) { .style-grid { grid-template-columns: 1fr; } }
+  .box.wide { grid-column: 1 / -1; }
+  .themes-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tcard {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 11px; border-radius: 11px;
+    border: 1px solid var(--border); cursor: pointer;
+    font-size: 12px; font-weight: 560; transition: all 0.15s ease;
+  }
+  .tcard:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .tcard.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.3); }
+  .tswatch { width: 16px; height: 16px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.28); flex-shrink: 0; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+  .swatch {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 11px; border-radius: 11px;
+    background: rgba(255,255,255,0.045); border: 1px solid var(--border);
+    color: var(--text); font-size: 12px; cursor: pointer; transition: all 0.15s ease;
+  }
+  .swatch.selected { border-color: var(--sw); background: rgba(255,255,255,0.11); }
+  .swatch-dot { width: 11px; height: 11px; border-radius: 99px; background: var(--sw); }
+  .engines { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .eng-btn {
+    padding: 8px 6px; border-radius: 10px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+    color: var(--muted); font-size: 11.8px; font-weight: 550; cursor: pointer;
     transition: all 0.15s ease;
   }
-  .eng-btn:hover { color: var(--text); background: rgba(255,255,255,0.09); }
-  .eng-btn.selected {
-    color: var(--text);
-    border-color: var(--accent);
-    background: rgba(var(--accent-rgb), 0.16);
-  }
+  .eng-btn.selected { color: var(--text); border-color: var(--accent); background: rgba(var(--accent-rgb), 0.18); }
 
-  .toggle-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
   .switch {
-    position: relative; width: 44px; height: 24px; flex-shrink: 0;
+    position: relative; width: 42px; height: 22px; flex-shrink: 0;
     border-radius: 999px; border: 1px solid rgba(255,255,255,0.14);
-    background: rgba(255,255,255,0.1); cursor: pointer;
-    transition: background 0.2s ease, border-color 0.2s ease;
+    background: rgba(255,255,255,0.1); cursor: pointer; transition: background 0.2s ease, border-color 0.2s ease;
   }
   .switch::after {
     content: ""; position: absolute; top: 2px; left: 2px;
-    width: 18px; height: 18px; border-radius: 50%;
-    background: #fff;
+    width: 16px; height: 16px; border-radius: 50%; background: #fff;
     transition: transform 0.2s cubic-bezier(.22,1,.36,1);
   }
   .switch.on { background: var(--accent); border-color: var(--accent); }
   .switch.on::after { transform: translateX(20px); }
 
-  /* Step 3 Features */
+  /* Step 4 Privacy & Network */
   .feat-grid {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px;
     width: 100%; max-width: 860px; text-align: left;
   }
-  @media (max-width: 780px) { .feat-grid { grid-template-columns: 1fr 1fr; } }
   .fcard {
+    padding: 15px; border-radius: 15px;
+    background: var(--surface); border: 1px solid var(--border); backdrop-filter: blur(16px);
+  }
+  .fcard.wide { grid-column: 1 / -1; }
+  .fcard-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 5px; }
+  .fcard h3 { font-size: 13px; font-weight: 640; color: var(--text); }
+  .fcard p { font-size: 11.8px; color: var(--muted); line-height: 1.45; }
+  .doh-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+  .doh-btn {
+    padding: 6px 12px; border-radius: 9px;
+    background: rgba(255,255,255,0.05); border: 1px solid var(--border);
+    color: var(--muted); font-size: 11.8px; cursor: pointer;
+  }
+  .doh-btn.selected { color: var(--text); border-color: var(--accent); background: rgba(var(--accent-rgb), 0.18); }
+
+  /* Step 5 Interactive Try */
+  .try-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+    width: 100%; max-width: 840px; text-align: left;
+  }
+  .try-card {
     padding: 16px; border-radius: 16px;
     background: var(--surface); border: 1px solid var(--border);
     backdrop-filter: blur(16px);
-    display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
-    transition: transform 0.16s ease, border-color 0.16s ease;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+    transition: border-color 0.2s ease, transform 0.16s ease;
   }
-  .fcard:hover { transform: translateY(-2px); border-color: var(--border-hi); }
-  .fcard.wide { grid-column: span 2; }
-  .fcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-  .fico {
-    width: 32px; height: 32px; border-radius: 10px;
-    display: grid; place-items: center; font-size: 15px;
-    background: rgba(var(--accent-rgb), 0.16); color: #fff;
+  .try-card.done { border-color: rgba(52, 211, 153, 0.65); background: rgba(16, 40, 34, 0.56); }
+  .try-card:hover { transform: translateY(-2px); }
+  .try-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .try-badge {
+    font-size: 10.5px; font-weight: 640; padding: 2px 8px; border-radius: 99px;
+    background: rgba(255,255,255,0.08); color: var(--muted);
   }
-  .fcard h3 { font-size: 13.5px; font-weight: 640; color: var(--text); margin-bottom: 4px; }
-  .fcard p { font-size: 12px; color: var(--muted); line-height: 1.48; }
+  .try-card.done .try-badge { background: rgba(52,211,153,0.22); color: var(--ok); }
+  .try-card h3 { font-size: 13.5px; font-weight: 650; margin-bottom: 4px; }
+  .try-card p { font-size: 11.8px; color: var(--muted); line-height: 1.45; }
+  .try-action {
+    align-self: flex-start; height: 30px; padding: 0 13px; border-radius: 9px;
+    border: 1px solid var(--border-hi); background: rgba(255,255,255,0.07);
+    color: var(--text); font-size: 11.8px; font-weight: 580; cursor: pointer; text-decoration: none;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .try-action:hover { background: rgba(255,255,255,0.14); border-color: var(--accent); }
+
+  /* Step 6 Account + Ready */
+  .account-card {
+    width: 100%; max-width: 640px;
+    padding: 24px 26px; border-radius: 20px;
+    background: var(--surface-strong); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(22px);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.48);
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+  }
+  .quick-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
+  .qchip {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 8px 14px; border-radius: 12px;
+    background: rgba(255,255,255,0.055); border: 1px solid var(--border);
+    color: var(--text); font-size: 12.5px; font-weight: 540; cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .qchip:hover { transform: translateY(-2px); border-color: var(--accent); }
+  .qdot { width: 8px; height: 8px; border-radius: 99px; }
+
   .kbd {
     display: inline-block; padding: 2px 6px; border-radius: 5px;
     background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14);
     font-size: 10.5px; color: #e2e8f0;
   }
-
-  /* Step 4 Account */
-  .account-card {
-    width: 100%; max-width: 580px;
-    padding: 26px 28px; border-radius: 20px;
-    background: var(--surface-strong); border: 1px solid var(--border-hi);
-    backdrop-filter: blur(22px);
-    box-shadow: 0 24px 60px rgba(0,0,0,0.48);
-    display: flex; flex-direction: column; align-items: center; gap: 16px;
-  }
-  .perks {
-    width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: center;
-  }
-  .perk {
-    padding: 12px 10px; border-radius: 12px;
-    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
-    font-size: 12px; color: var(--muted);
-  }
-  .perk strong { display: block; color: var(--text); font-size: 12.5px; margin-bottom: 3px; }
-
-  /* Step 5 Ready */
-  .quick-grid {
-    display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
-    max-width: 680px; margin: 10px 0 8px;
-  }
-  .qchip {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 10px 16px; border-radius: 13px;
-    background: var(--surface); border: 1px solid var(--border);
-    color: var(--text); font-size: 13px; font-weight: 530; cursor: pointer;
-    transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
-  }
-  .qchip:hover { transform: translateY(-2px); border-color: var(--accent); background: rgba(255,255,255,0.1); }
-  .qdot { width: 9px; height: 9px; border-radius: 99px; }
-
-  /* Footer nav */
   .bottombar {
-    width: 100%; max-width: 960px;
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding-top: 10px;
+    width: 100%; max-width: 980px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px;
   }
   .btn-group { display: flex; gap: 10px; align-items: center; }
   .btn {
-    height: 40px; padding: 0 20px; border-radius: 12px;
+    height: 39px; padding: 0 19px; border-radius: 12px;
     font-size: 13px; font-weight: 620; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 8px;
-    transition: transform 0.14s ease, filter 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    display: inline-flex; align-items: center; gap: 8px; transition: all 0.14s ease;
   }
-  .btn-ghost {
-    background: rgba(255,255,255,0.055); border: 1px solid var(--border); color: var(--text);
-  }
+  .btn-ghost { background: rgba(255,255,255,0.055); border: 1px solid var(--border); color: var(--text); }
   .btn-ghost:hover { background: rgba(255,255,255,0.11); border-color: var(--border-hi); }
   .btn-primary {
     background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
-    border: none; color: #090a10;
-    box-shadow: 0 10px 28px rgba(var(--accent-rgb), 0.28);
+    border: none; color: #090a10; box-shadow: 0 10px 28px rgba(var(--accent-rgb), 0.28);
   }
   .btn-primary:hover { transform: translateY(-1px); filter: brightness(1.08); }
-  .btn-white {
-    background: #ffffff; border: none; color: #090a10;
-  }
+  .btn-white { background: #ffffff; border: none; color: #090a10; }
   .btn-white:hover { transform: translateY(-1px); filter: brightness(0.95); }
   .hint-text { font-size: 11.5px; color: var(--dim); }
 </style>
@@ -325,43 +342,78 @@
           <path d="M51 6L52.8 11.2L58 13L52.8 14.8L51 20L49.2 14.8L44 13L49.2 11.2L51 6Z" fill="#FFF5DC"/>
         </svg>
       </div>
-      <span>ZynkN <span style="color:var(--dim);font-weight:500;">v0.3.1</span></span>
+      <span>ZynkN <span style="color:var(--dim);font-weight:500;">v0.3.2</span></span>
     </div>
-
     <div class="steps-pill" id="stepDots" aria-label="Progreso"></div>
-
     <button class="skip-btn" id="btnSkip" type="button">Saltar</button>
   </header>
 
   <main class="stage">
     <!-- Step 1: Welcome + Trailer -->
     <section class="panel" data-step="0">
-      <div class="eyebrow"><span id="engineBadge">Motor WebView2 · H.264 / Widevine DRM · 120 FPS</span></div>
-      <h1>Bienvenido a ZynkN.</h1>
-      <p class="lead">Un navegador nativo en Rust diseñado para consumir menos RAM, reproducir Twitch y streaming sin límites, y mantener todo tu espacio bajo control.</p>
-
+      <div class="eyebrow"><span id="engineBadge">Motor WebView2 · H.264 / Widevine DRM · ~19 MB UI RAM</span></div>
+      <h1>Bienvenido al nuevo ZynkN.</h1>
+      <p class="lead">Directos de Twitch sin errores, 11 extensiones con popup, 6 temas, importador en 1 clic y ventanas completas — todo en un instalador de ~12 MB.</p>
       <div class="video-shell">
         <video id="promoVideo" autoplay muted playsinline controls preload="auto"></video>
         <div class="video-badge"><span class="live-dot"></span><span>Tráiler oficial</span></div>
         <button class="mute-btn" id="btnMute" type="button">Activar sonido</button>
         <div class="video-fallback" id="videoFallback">
-          <strong style="font-size:16px;">ZynkN v0.2.0</strong>
-          <span style="font-size:13px;color:var(--muted);">El tráiler local no está disponible en este perfil. Puedes verlo online en n.zynkapp.es.</span>
+          <strong style="font-size:16px;">ZynkN v0.3.2</strong>
+          <span style="font-size:13px;color:var(--muted);">Tráiler local no encontrado. Puedes verlo en n.zynkapp.es.</span>
           <button class="btn btn-ghost" id="btnOpenOnlineTrailer" type="button" style="height:34px;font-size:12px;">Abrir tráiler online</button>
         </div>
       </div>
     </section>
 
-    <!-- Step 2: Personalize -->
+    <!-- Step 2: Import -->
     <section class="panel hidden" data-step="1">
-      <div class="eyebrow">Paso 2 · Personalización en vivo</div>
-      <h1>Hazlo tuyo en segundos.</h1>
-      <p class="lead">Cada cambio se aplica al instante en tu ventana y se guarda automáticamente en tu sesión.</p>
+      <div class="eyebrow">Paso 2 · Migración sin pereza</div>
+      <h1>Trae tu navegador en 1 clic.</h1>
+      <p class="lead">No empieces de cero. ZynkN detecta automáticamente tus perfiles locales sin tener que cerrar tu navegador anterior.</p>
+      <div class="import-card">
+        <div class="browser-pills">
+          <span class="bpill">Google Chrome</span>
+          <span class="bpill">Comet</span>
+          <span class="bpill">Microsoft Edge</span>
+          <span class="bpill">Brave</span>
+          <span class="bpill">Opera / GX</span>
+          <span class="bpill">Firefox</span>
+        </div>
+        <div class="import-grid">
+          <div class="imp-item"><strong>Marcadores</strong>Conserva tus carpetas y omite duplicados automáticamente.</div>
+          <div class="imp-item"><strong>Historial</strong>Hasta 1.000 sitios recientes para tu autocompletado.</div>
+          <div class="imp-item"><strong>Contraseñas CSV</strong>Cifradas al instante en tu bóveda local DPAPI.</div>
+        </div>
+        <div class="btn-group" style="margin-top:4px;">
+          <button class="btn btn-primary" id="btnOpenImport" type="button">Abrir importador ahora</button>
+          <button class="btn btn-ghost" id="btnSkipImport" type="button">Hacerlo más tarde</button>
+        </div>
+        <span class="hint-text">Al cerrar el panel de Ajustes volverás justo a este paso del tutorial.</span>
+      </div>
+    </section>
 
-      <div class="config-grid">
+    <!-- Step 3: Themes & Style -->
+    <section class="panel hidden" data-step="2">
+      <div class="eyebrow">Paso 3 · Tu estilo en vivo</div>
+      <h1>Hazlo tuyo al instante.</h1>
+      <p class="lead">Pulsa cualquier tema o color para ver cómo cambia ZynkN en tiempo real.</p>
+      <div class="style-grid">
         <div class="box wide">
+          <div class="box-title">Paquete de tema (UI de ZynkN)</div>
+          <div class="box-sub">Incluye modo oscuro puro OLED y tema claro completo.</div>
+          <div class="themes-row" id="themeList">
+            <button class="tcard" data-theme="midnight" style="background:#16181d;color:#f3f4f6"><span class="tswatch" style="background:#111215"></span>Midnight Cosmic</button>
+            <button class="tcard" data-theme="oled" style="background:#050608;color:#f9fafb"><span class="tswatch" style="background:#000000"></span>Obsidian OLED</button>
+            <button class="tcard" data-theme="nord" style="background:#2e3440;color:#eceff4"><span class="tswatch" style="background:#3b4252"></span>Nord Aurora</button>
+            <button class="tcard" data-theme="catppuccin" style="background:#1e1e2e;color:#cdd6f4"><span class="tswatch" style="background:#181825"></span>Catppuccin Mocha</button>
+            <button class="tcard" data-theme="daylight" style="background:#ffffff;color:#111827"><span class="tswatch" style="background:#e5e7eb;border-color:#9ca3af"></span>Daylight (Claro)</button>
+            <button class="tcard" data-theme="cyber" style="background:#160e28;color:#f5f3ff"><span class="tswatch" style="background:#120b21"></span>Cyber Violet</button>
+          </div>
+        </div>
+        <div class="box">
           <div class="box-title">Color de acento</div>
-          <div class="box-sub">Se aplica a tu espacio activo, botones y detalles de la barra.</div>
+          <div class="box-sub">Para pestañas, botones y detalles del espacio.</div>
           <div class="swatches" id="swatchList">
             <button class="swatch" data-accent="rose" style="--sw:#e06c8a"><span class="swatch-dot"></span>Rosa</button>
             <button class="swatch" data-accent="indigo" style="--sw:#8b7cff"><span class="swatch-dot"></span>Índigo</button>
@@ -370,11 +422,9 @@
             <button class="swatch" data-accent="amber" style="--sw:#fbbf24"><span class="swatch-dot"></span>Ámbar</button>
           </div>
         </div>
-
         <div class="box">
           <div class="box-title">Motor de búsqueda</div>
-          <div class="box-sub">Usado al escribir desde la barra o nueva pestaña.</div>
-          <div class="engines" id="engineList">
+          <div class="engines" id="engineList" style="margin-bottom:10px;">
             <button class="eng-btn" data-engine="duckduckgo">DuckDuckGo</button>
             <button class="eng-btn" data-engine="google">Google</button>
             <button class="eng-btn" data-engine="brave">Brave</button>
@@ -382,121 +432,114 @@
             <button class="eng-btn" data-engine="startpage">Startpage</button>
             <button class="eng-btn" data-engine="perplexity">Perplexity</button>
           </div>
-        </div>
-
-        <div class="box" style="display:flex;flex-direction:column;justify-content:center;">
           <div class="toggle-row">
-            <div>
-              <div class="box-title">Modo Compacto</div>
-              <div class="box-sub" style="margin-bottom:0;">Oculta la barra superior automáticamente para ganar pantalla. Actívalo o desactívalo cuando quieras con <span class="kbd">Ctrl+Shift+C</span>.</div>
-            </div>
-            <button class="switch" id="swCompact" type="button" aria-label="Modo Compacto"></button>
+            <span style="font-size:12px;color:var(--muted);">Modo Compacto (<span class="kbd">Ctrl+Shift+C</span>)</span>
+            <button class="switch" id="swCompact" type="button"></button>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Step 3: Privacy & Superpowers -->
-    <section class="panel hidden" data-step="2">
-      <div class="eyebrow">Paso 3 · Privacidad y rendimiento</div>
-      <h1>Rápido por dentro. Seguro por defecto.</h1>
-      <p class="lead">Ajusta las protecciones base ahora o cámbialas cuando quieras desde <strong>Ajustes → Privacidad</strong>.</p>
-
+    <!-- Step 4: Privacy & Network -->
+    <section class="panel hidden" data-step="3">
+      <div class="eyebrow">Paso 4 · Privacidad y Red</div>
+      <h1>Rápido y protegido por defecto.</h1>
+      <p class="lead">Configura tus capas de defensa ahora. Todo se guarda al instante en tu equipo.</p>
       <div class="feat-grid">
         <div class="fcard">
-          <div>
-            <div class="fcard-head">
-              <div class="fico">🛡</div>
-              <button class="switch" id="swShield" type="button" aria-label="Escudo anti-rastreadores"></button>
-            </div>
-            <h3>Escudo anti-rastreadores</h3>
-            <p>Bloquea dominios de tracking antes de conectar, con contadores en tiempo real y cero impacto en velocidad.</p>
-          </div>
+          <div class="fcard-head"><h3>🛡 Escudo web completo</h3><button class="switch" id="swShield" type="button"></button></div>
+          <p>Bloquea anuncios, rastreadores, criptomineros y dominios phishing antes de conectar.</p>
         </div>
-
         <div class="fcard">
-          <div>
-            <div class="fcard-head">
-              <div class="fico">🔒</div>
-              <button class="switch" id="swHttps" type="button" aria-label="HTTPS automático"></button>
-            </div>
-            <h3>HTTPS automático</h3>
-            <p>Actualiza conexiones <code>http://</code> públicas a <code>https://</code> antes de cargarlas, respetando <code>localhost</code>.</p>
-          </div>
+          <div class="fcard-head"><h3>🍪 Cookies de terceros</h3><button class="switch" id="sw3pc" type="button"></button></div>
+          <p>Bloquea cookies cross-site al instante para frenar el rastreo entre páginas.</p>
         </div>
-
         <div class="fcard">
-          <div>
-            <div class="fcard-head">
-              <div class="fico">☾</div>
-              <button class="switch" id="swSleep" type="button" aria-label="Auto-sleep de pestañas"></button>
-            </div>
-            <h3>Auto-sleep real de RAM</h3>
-            <p>Libera de verdad el proceso de las pestañas inactivas para mantener el consumo bajo aunque tengas decenas abiertas.</p>
-          </div>
+          <div class="fcard-head"><h3>🔒 Forzar HTTPS</h3><button class="switch" id="swHttps" type="button"></button></div>
+          <p>Actualiza sitios públicos <code>http://</code> a <code>https://</code> (respeta localhost y LAN).</p>
         </div>
-
         <div class="fcard">
-          <div>
-            <div class="fico" style="margin-bottom:8px;">✦</div>
-            <h3>Vista Glance</h3>
-            <p>Pulsa <span class="kbd">Alt + Clic</span> sobre cualquier enlace para previsualizarlo en una tarjeta flotante sin perder tu pestaña actual.</p>
-          </div>
+          <div class="fcard-head"><h3>☾ Auto-sleep real de RAM</h3><button class="switch" id="swSleep" type="button"></button></div>
+          <p>Cierra procesos de pestañas inactivas y paneles laterales al ocultarlos para ahorrar memoria.</p>
         </div>
-
         <div class="fcard wide">
-          <div>
-            <div class="fico" style="margin-bottom:8px;">🔑</div>
-            <h3>Bóveda de contraseñas local (DPAPI)</h3>
-            <p>Tus contraseñas se cifran en tu propio equipo con las claves del sistema operativo (Windows DPAPI) y nunca salen en texto plano. Además incluye generador seguro CSPRNG y auditoría de reutilización.</p>
+          <h3>DNS sobre HTTPS (DoH · aplica al reiniciar)</h3>
+          <p>Cifra tus consultas DNS para mayor privacidad sin tocar tu VPS. También puedes añadir un Proxy o usar Cloudflare WARP desde <strong>Ajustes → Privacidad y Red</strong>.</p>
+          <div class="doh-row" id="dohList">
+            <button class="doh-btn" data-doh="auto">Automático</button>
+            <button class="doh-btn" data-doh="cloudflare">Cloudflare (1.1.1.1)</button>
+            <button class="doh-btn" data-doh="quad9">Quad9 (Seguridad)</button>
+            <button class="doh-btn" data-doh="adguard">AdGuard DNS (Anti-ads)</button>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Step 4: Account Hub -->
-    <section class="panel hidden" data-step="3">
-      <div class="eyebrow">Paso 4 · Opcional</div>
-      <h1>Sincroniza con Account Hub.</h1>
-      <p class="lead">ZynkN funciona 100 % sin cuenta. Si te apetece sincronizar tus marcadores y espacios entre PCs, puedes conectarte ahora o más tarde.</p>
-
-      <div class="account-card">
-        <div class="perks">
-          <div class="perk"><strong>Marcadores y grupos</strong>Siempre al día en todos tus equipos.</div>
-          <div class="perk"><strong>Argon2id + HTTPS</strong>Cifrado moderno en <code>n.zynkapp.es</code>.</div>
-          <div class="perk"><strong>Sin telemetría</strong>Cero tracking ni perfiles publicitarios.</div>
+    <!-- Step 5: Interactive Try -->
+    <section class="panel hidden" data-step="4">
+      <div class="eyebrow">Paso 5 · Pruébalo en 30 segundos</div>
+      <h1>4 trucos que te van a ahorrar tiempo.</h1>
+      <p class="lead">Haz clic en cada tarjeta para probarlo ahora mismo y marcarlo en verde.</p>
+      <div class="try-grid">
+        <div class="try-card" id="tryExt">
+          <div>
+            <div class="try-top"><h3>🧩 11 Extensiones con popup</h3><span class="try-badge" id="bExt">Probar</span></div>
+            <p>Botón Puzzle junto a la estrella: <em>YouTube Zen</em>, <em>Velocidad de Vídeo</em>, <em>Audio Booster 200%</em>, <em>Pomodoro</em> y <em>Notas</em>.</p>
+          </div>
+          <button class="try-action" id="btnTryExt" type="button">Abrir menú de Extensiones</button>
         </div>
-        <div class="btn-group" style="margin-top:6px;">
-          <button class="btn btn-primary" id="btnOpenSync" type="button">Iniciar sesión / Crear cuenta</button>
-          <button class="btn btn-ghost" id="btnNoAccount" type="button">Continuar sin cuenta</button>
+        <div class="try-card" id="tryGlance">
+          <div>
+            <div class="try-top"><h3>✦ Peek / Glance (<span class="kbd">Alt+Clic</span>)</h3><span class="try-badge" id="bGlance">Probar</span></div>
+            <p>Mantén <span class="kbd">Alt</span> y pulsa cualquier enlace para previsualizarlo flotando. Pulsa <span class="kbd">Esc</span> para cerrarlo y liberar RAM.</p>
+          </div>
+          <a class="try-action" id="btnTryGlance" href="https://github.com/yeosinn/zynkn">Probar Glance en GitHub →</a>
+        </div>
+        <div class="try-card" id="tryZoom">
+          <div>
+            <div class="try-top"><h3>🔍 Zoom inteligente</h3><span class="try-badge" id="bZoom">Probar</span></div>
+            <p>Usa <span class="kbd">Ctrl + Ruleta</span> o <span class="kbd">Ctrl++ / -</span>. Verás la lupa <strong>%</strong> en la barra y se recuerda por sitio.</p>
+          </div>
+          <button class="try-action" id="btnTryZoom" type="button">Probar zoom 110 %</button>
+        </div>
+        <div class="try-card" id="tryWin">
+          <div>
+            <div class="try-top"><h3>🪟 Ventanas completas (<span class="kbd">Ctrl+N</span>)</h3><span class="try-badge" id="bWin">Probar</span></div>
+            <p>Arrastra cualquier pestaña fuera o pulsa <span class="kbd">Ctrl+N</span> para abrir una ventana ZynkN completa compartiendo tus sesiones.</p>
+          </div>
+          <button class="try-action" id="btnTryWin" type="button">Entendido ✓</button>
         </div>
       </div>
     </section>
 
-    <!-- Step 5: Ready -->
-    <section class="panel hidden" data-step="4">
-      <div class="eyebrow">Todo listo ✦</div>
+    <!-- Step 6: Account Hub + Ready -->
+    <section class="panel hidden" data-step="5">
+      <div class="eyebrow">Paso 6 · ¡Todo listo!</div>
       <h1>Empieza a navegar sin límites.</h1>
-      <p class="lead">Tu configuración ya está guardada. Abre uno de tus sitios favoritos (ahora con H.264, AAC y Widevine DRM) o entra a la pantalla de inicio.</p>
-
-      <div class="quick-grid">
-        <button class="qchip" data-url="https://www.twitch.tv/"><span class="qdot" style="background:#9146ff"></span>Twitch</button>
-        <button class="qchip" data-url="https://www.youtube.com/"><span class="qdot" style="background:#ff4e45"></span>YouTube</button>
-        <button class="qchip" data-url="https://github.com/"><span class="qdot" style="background:#c9d1d9"></span>GitHub</button>
-        <button class="qchip" data-url="https://www.netflix.com/"><span class="qdot" style="background:#e50914"></span>Netflix</button>
-        <button class="qchip" data-url="https://chatgpt.com/"><span class="qdot" style="background:#10a37f"></span>ChatGPT</button>
-        <button class="qchip" data-url="https://x.com/"><span class="qdot" style="background:#e2e8f0"></span>X</button>
-        <button class="qchip" data-url="https://www.rust-lang.org/"><span class="qdot" style="background:#fbbf24"></span>Rust</button>
+      <p class="lead">ZynkN funciona 100 % sin cuenta. Si quieres sincronizar marcadores y espacios entre PCs, conéctate a <strong>Account Hub</strong>.</p>
+      <div class="account-card">
+        <div class="btn-group">
+          <button class="btn btn-primary" id="btnOpenSync" type="button">Iniciar sesión / Crear cuenta</button>
+          <button class="btn btn-ghost" id="btnGoHome" type="button">Ir a Inicio</button>
+        </div>
+        <span class="hint-text">O salta directo a un sitio (con H.264, AAC y Widevine DRM):</span>
+        <div class="quick-grid">
+          <button class="qchip" data-url="https://www.twitch.tv/"><span class="qdot" style="background:#9146ff"></span>Twitch</button>
+          <button class="qchip" data-url="https://www.youtube.com/"><span class="qdot" style="background:#ff4e45"></span>YouTube</button>
+          <button class="qchip" data-url="https://github.com/"><span class="qdot" style="background:#c9d1d9"></span>GitHub</button>
+          <button class="qchip" data-url="https://www.netflix.com/"><span class="qdot" style="background:#e50914"></span>Netflix</button>
+          <button class="qchip" data-url="https://chatgpt.com/"><span class="qdot" style="background:#10a37f"></span>ChatGPT</button>
+          <button class="qchip" data-url="https://x.com/"><span class="qdot" style="background:#e2e8f0"></span>X</button>
+        </div>
       </div>
-      <p class="hint-text" style="margin-top:10px;">Puedes volver a abrir este asistente cuando quieras desde <strong>Ajustes (Z) → Onboarding</strong>.</p>
     </section>
   </main>
 
   <footer class="bottombar">
-    <div class="hint-text" id="footerHint"><span class="kbd">Ctrl+L</span> Buscar &nbsp;·&nbsp; <span class="kbd">Ctrl+Shift+C</span> Compacto &nbsp;·&nbsp; <span class="kbd">F12</span> DevTools</div>
+    <div class="hint-text"><span class="kbd">Ctrl+L</span> Buscar &nbsp;·&nbsp; <span class="kbd">Ctrl+N</span> Ventana &nbsp;·&nbsp; <span class="kbd">Ctrl+Ruleta</span> Zoom &nbsp;·&nbsp; <span class="kbd">F12</span> DevTools</div>
     <div class="btn-group">
       <button class="btn btn-ghost" id="btnPrev" type="button" style="visibility:hidden;">← Atrás</button>
-      <button class="btn btn-primary" id="btnNext" type="button">Siguiente →</button>
+      <button class="btn btn-primary" id="btnNext" type="button">Empezar →</button>
     </div>
   </footer>
 </div>
@@ -515,11 +558,8 @@
   function sendToHost(payload) {
     const msg = '__ZYNKN_ONB__:' + JSON.stringify(payload);
     try {
-      if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage(msg);
-      } else {
-        console.debug(msg);
-      }
+      if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+      else console.debug(msg);
     } catch (_) {}
   }
 
@@ -527,75 +567,80 @@
     const pair = ACCENTS[name] || ACCENTS.rose;
     document.documentElement.style.setProperty('--accent', pair[0]);
     document.documentElement.style.setProperty('--accent-rgb', pair[1]);
-    document.querySelectorAll('.swatch').forEach(el => {
-      el.classList.toggle('selected', el.dataset.accent === name);
-    });
+    document.querySelectorAll('.swatch').forEach(el => el.classList.toggle('selected', el.dataset.accent === name));
   }
 
   const state = {
+    theme: params.get('theme') || 'midnight',
     accent: params.get('accent') || 'rose',
     search: params.get('search') || 'duckduckgo',
     compact: params.get('compact') === '1',
     shield: params.get('shield') !== '0',
+    block3pc: params.get('third_party') === '1',
     https: params.get('https') === '1',
     sleep: params.get('sleep') !== '0',
+    doh: params.get('doh') || 'auto',
     engine: params.get('engine') || 'WebView2',
     video: params.get('video') || 'zynkn-promo.mp4',
   };
 
   document.getElementById('engineBadge').textContent =
     state.engine.toLowerCase().includes('webview2')
-      ? 'Motor WebView2 · H.264 / Widevine DRM · 120 FPS'
+      ? 'Motor WebView2 · H.264 / Widevine DRM · ~19 MB UI RAM'
       : `Motor ${state.engine} · 120 FPS`;
 
-  // Setup trailer video
+  // Trailer
   const video = document.getElementById('promoVideo');
   const fallback = document.getElementById('videoFallback');
   const muteBtn = document.getElementById('btnMute');
   video.src = state.video;
-  video.addEventListener('error', () => {
-    fallback.classList.add('show');
-    muteBtn.style.display = 'none';
-  });
+  video.addEventListener('error', () => { fallback.classList.add('show'); muteBtn.style.display = 'none'; });
   muteBtn.addEventListener('click', () => {
     video.muted = !video.muted;
     muteBtn.textContent = video.muted ? 'Activar sonido' : 'Silenciar';
-    if (!video.paused) return;
-    video.play().catch(() => {});
+    if (video.paused) video.play().catch(() => {});
   });
   document.getElementById('btnOpenOnlineTrailer').addEventListener('click', () => {
     sendToHost({ type: 'open_url', url: 'https://n.zynkapp.es/assets/zynkn-promo.mp4?v=3' });
   });
 
-  // Apply initial visual state
+  // Initial selections
   applyAccent(state.accent);
-  document.querySelectorAll('.eng-btn').forEach(el => {
-    el.classList.toggle('selected', el.dataset.engine === state.search);
-  });
+  document.querySelectorAll('.tcard').forEach(el => el.classList.toggle('selected', el.dataset.theme === state.theme));
+  document.querySelectorAll('.eng-btn').forEach(el => el.classList.toggle('selected', el.dataset.engine === state.search));
+  document.querySelectorAll('.doh-btn').forEach(el => el.classList.toggle('selected', el.dataset.doh === state.doh));
   const swCompact = document.getElementById('swCompact');
   const swShield = document.getElementById('swShield');
+  const sw3pc = document.getElementById('sw3pc');
   const swHttps = document.getElementById('swHttps');
   const swSleep = document.getElementById('swSleep');
   swCompact.classList.toggle('on', state.compact);
   swShield.classList.toggle('on', state.shield);
+  sw3pc.classList.toggle('on', state.block3pc);
   swHttps.classList.toggle('on', state.https);
   swSleep.classList.toggle('on', state.sleep);
 
-  // Preference interactions
-  document.querySelectorAll('.swatch').forEach(el => {
-    el.addEventListener('click', () => {
-      state.accent = el.dataset.accent;
-      applyAccent(state.accent);
-      sendToHost({ type: 'accent', value: state.accent });
-    });
-  });
-  document.querySelectorAll('.eng-btn').forEach(el => {
-    el.addEventListener('click', () => {
-      state.search = el.dataset.engine;
-      document.querySelectorAll('.eng-btn').forEach(b => b.classList.toggle('selected', b === el));
-      sendToHost({ type: 'search_engine', value: state.search });
-    });
-  });
+  // Live bindings
+  document.querySelectorAll('.tcard').forEach(el => el.addEventListener('click', () => {
+    state.theme = el.dataset.theme;
+    document.querySelectorAll('.tcard').forEach(b => b.classList.toggle('selected', b === el));
+    sendToHost({ type: 'theme', value: state.theme });
+  }));
+  document.querySelectorAll('.swatch').forEach(el => el.addEventListener('click', () => {
+    state.accent = el.dataset.accent;
+    applyAccent(state.accent);
+    sendToHost({ type: 'accent', value: state.accent });
+  }));
+  document.querySelectorAll('.eng-btn').forEach(el => el.addEventListener('click', () => {
+    state.search = el.dataset.engine;
+    document.querySelectorAll('.eng-btn').forEach(b => b.classList.toggle('selected', b === el));
+    sendToHost({ type: 'search_engine', value: state.search });
+  }));
+  document.querySelectorAll('.doh-btn').forEach(el => el.addEventListener('click', () => {
+    state.doh = el.dataset.doh;
+    document.querySelectorAll('.doh-btn').forEach(b => b.classList.toggle('selected', b === el));
+    sendToHost({ type: 'doh', value: state.doh });
+  }));
   function bindSwitch(el, key, msgType) {
     el.addEventListener('click', () => {
       state[key] = !state[key];
@@ -605,8 +650,36 @@
   }
   bindSwitch(swCompact, 'compact', 'compact_mode');
   bindSwitch(swShield, 'shield', 'shield_enabled');
+  bindSwitch(sw3pc, 'block3pc', 'block_3pc');
   bindSwitch(swHttps, 'https', 'https_only');
   bindSwitch(swSleep, 'sleep', 'auto_sleep');
+
+  // Step 2 Import
+  document.getElementById('btnOpenImport').addEventListener('click', () => sendToHost({ type: 'open_import' }));
+  document.getElementById('btnSkipImport').addEventListener('click', () => go(2));
+
+  // Step 5 Interactive checklist
+  function markDone(cardId, badgeId) {
+    document.getElementById(cardId).classList.add('done');
+    document.getElementById(badgeId).textContent = '✓ Listo';
+  }
+  document.getElementById('btnTryExt').addEventListener('click', () => {
+    markDone('tryExt', 'bExt');
+    sendToHost({ type: 'open_extensions' });
+  });
+  document.getElementById('btnTryGlance').addEventListener('click', e => {
+    e.preventDefault();
+    markDone('tryGlance', 'bGlance');
+    sendToHost({ type: 'open_glance', url: 'https://github.com/yeosinn/zynkn' });
+  });
+  let zoomed = false;
+  document.getElementById('btnTryZoom').addEventListener('click', () => {
+    zoomed = !zoomed;
+    markDone('tryZoom', 'bZoom');
+    document.getElementById('btnTryZoom').textContent = zoomed ? 'Volver a 100 %' : 'Probar zoom 110 %';
+    sendToHost({ type: 'zoom_test', value: zoomed ? 1.1 : 1.0 });
+  });
+  document.getElementById('btnTryWin').addEventListener('click', () => markDone('tryWin', 'bWin'));
 
   // Stepper
   const panels = [...document.querySelectorAll('.panel')];
@@ -618,8 +691,7 @@
 
   panels.forEach((_, idx) => {
     const d = document.createElement('button');
-    d.className = 'step-dot';
-    d.type = 'button';
+    d.className = 'step-dot'; d.type = 'button';
     d.addEventListener('click', () => go(idx));
     dotsWrap.appendChild(d);
   });
@@ -627,9 +699,7 @@
   function go(nextIdx) {
     step = Math.max(0, Math.min(panels.length - 1, nextIdx));
     try { sessionStorage.setItem('zynkn_onb_step', String(step)); } catch (_) {}
-    if (step !== 0 && !video.paused) {
-      video.pause();
-    }
+    if (step !== 0 && !video.paused) video.pause();
     panels.forEach((p, i) => p.classList.toggle('hidden', i !== step));
     [...dotsWrap.children].forEach((d, i) => {
       d.classList.toggle('active', i === step);
@@ -641,7 +711,7 @@
       btnNext.className = 'btn btn-white';
       btnSkip.style.visibility = 'hidden';
     } else if (step === 0) {
-      btnNext.textContent = 'Empezar configuración →';
+      btnNext.textContent = 'Empezar →';
       btnNext.className = 'btn btn-primary';
       btnSkip.style.visibility = 'visible';
     } else {
@@ -651,31 +721,22 @@
     }
   }
 
-  btnPrev.addEventListener('click', () => go(step - 1));
-  btnNext.addEventListener('click', () => {
-    if (step === panels.length - 1) {
-      try { sessionStorage.removeItem('zynkn_onb_step'); } catch (_) {}
-      sendToHost({ type: 'finish' });
-    } else {
-      go(step + 1);
-    }
-  });
-  btnSkip.addEventListener('click', () => {
+  function finish(url) {
     try { sessionStorage.removeItem('zynkn_onb_step'); } catch (_) {}
-    sendToHost({ type: 'finish' });
-  });
+    sendToHost(url ? { type: 'finish', url } : { type: 'finish' });
+  }
+
+  btnPrev.addEventListener('click', () => go(step - 1));
+  btnNext.addEventListener('click', () => (step === panels.length - 1 ? finish() : go(step + 1)));
+  btnSkip.addEventListener('click', () => finish());
   document.getElementById('btnOpenSync').addEventListener('click', () => sendToHost({ type: 'open_sync' }));
-  document.getElementById('btnNoAccount').addEventListener('click', () => go(4));
-  document.querySelectorAll('.qchip').forEach(btn => {
-    btn.addEventListener('click', () => {
-      try { sessionStorage.removeItem('zynkn_onb_step'); } catch (_) {}
-      sendToHost({ type: 'finish', url: btn.dataset.url });
-    });
-  });
+  document.getElementById('btnGoHome').addEventListener('click', () => finish());
+  document.querySelectorAll('.qchip').forEach(btn => btn.addEventListener('click', () => finish(btn.dataset.url)));
+
   const savedStep = Number(params.get('step') ?? sessionStorage.getItem('zynkn_onb_step') ?? 0);
   go(Number.isFinite(savedStep) ? savedStep : 0);
 
-  // Subtle starfield + shooting stars (no planets!)
+  // Subtle starfield (zero planets!)
   const canvas = document.getElementById('stars');
   const ctx = canvas.getContext('2d');
   let W = 0, H = 0, dpr = 1;
@@ -691,29 +752,21 @@
     const count = Math.min(180, Math.floor((W * H) / 8000));
     const tints = ['#ffffff', '#fff5dc', '#dbe8ff', '#ffd9e6'];
     for (let i = 0; i < count; i++) {
-      const layer = Math.random() < 0.14 ? 2 : (Math.random() < 0.45 ? 1 : 0);
       stars.push({
         x: Math.random() * W, y: Math.random() * H,
-        r: layer === 2 ? Math.random() * 1.4 + 1.0 : Math.random() * 0.8 + 0.3,
-        a: Math.random() * 0.6 + 0.2,
-        phase: Math.random() * Math.PI * 2,
-        speed: Math.random() * 0.8 + 0.3,
-        vx: (Math.random() - 0.5) * (0.04 + layer * 0.04),
-        vy: (Math.random() - 0.5) * (0.04 + layer * 0.04),
-        color: tints[i % tints.length],
+        r: Math.random() * 1.1 + 0.3, a: Math.random() * 0.56 + 0.2,
+        p: Math.random() * Math.PI * 2, s: Math.random() * 0.8 + 0.3,
+        vx: (Math.random() - 0.5) * 0.05, vy: (Math.random() - 0.5) * 0.05,
+        c: tints[i % tints.length],
       });
     }
   }
   function spawnComet() {
     const angle = Math.PI * 0.64 + Math.random() * 0.26;
     const sp = 7 + Math.random() * 4;
-    comets.push({
-      x: Math.random() * W * 0.7 + W * 0.2, y: -15,
-      vx: Math.cos(angle) * sp, vy: Math.sin(angle) * sp,
-      len: 85 + Math.random() * 75, life: 1.0,
-    });
+    comets.push({ x: Math.random() * W * 0.7 + W * 0.2, y: -15, vx: Math.cos(angle) * sp, vy: Math.sin(angle) * sp, len: 85 + Math.random() * 75, life: 1.0 });
   }
-  let last = performance.now(), timer = 2.6;
+  let last = performance.now(), timer = 2.8;
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     ctx.clearRect(0, 0, W, H);
@@ -721,13 +774,13 @@
       s.x += s.vx; s.y += s.vy;
       if (s.x < -8) s.x = W + 8; if (s.x > W + 8) s.x = -8;
       if (s.y < -8) s.y = H + 8; if (s.y > H + 8) s.y = -8;
-      ctx.globalAlpha = s.a * (0.62 + 0.38 * Math.sin(now * 0.0016 * s.speed + s.phase));
-      ctx.fillStyle = s.color;
+      ctx.globalAlpha = s.a * (0.62 + 0.38 * Math.sin(now * 0.0016 * s.s + s.p));
+      ctx.fillStyle = s.c;
       ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
     timer -= dt;
-    if (timer <= 0) { spawnComet(); timer = 3.8 + Math.random() * 4.5; }
+    if (timer <= 0) { spawnComet(); timer = 4.0 + Math.random() * 4.5; }
     for (let i = comets.length - 1; i >= 0; i--) {
       const c = comets[i]; c.x += c.vx; c.y += c.vy; c.life -= dt * 0.68;
       const d = Math.hypot(c.vx, c.vy);
