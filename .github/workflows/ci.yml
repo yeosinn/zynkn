@@ -43,4 +43,7 @@ jobs:
       - name: Audit workspace dependencies
         run: cargo audit
       - name: Audit sync server dependencies
-        run: cargo audit --file server/Cargo.lock
+        # server builds with sqlx default-features = false (postgres only).
+        # sqlx 0.8 still lists optional sqlx-sqlite (libsqlite3-sys) and sqlx-mysql (rsa)
+        # in Cargo.lock even though neither crate is compiled or linked (`cargo tree` empty).
+        run: cargo audit --file server/Cargo.lock --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071
