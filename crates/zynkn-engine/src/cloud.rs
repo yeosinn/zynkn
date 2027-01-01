@@ -95,23 +95,75 @@ pub fn fetch_url_text(url: &str) -> Result<String> {
     String::from_utf8(bytes).context("El archivo no es texto UTF-8 válido")
 }
 
+fn is_cloud_metadata_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "169.254.169.254"
+        || h == "metadata.google.internal"
+        || h == "metadata.goog"
+        || h == "instance-data"
+}
+
+fn is_private_or_reserved_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_private_or_reserved_ip(std::net::IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn is_private_or_reserved_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if h.is_empty() || h == "localhost" || h.ends_with(".localhost") || is_cloud_metadata_host(&h) {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return is_private_or_reserved_ip(ip);
+    }
+    false
+}
+
 /// Checks if a URL host is allowed by a userscript's `@connect` allowlist.
-/// Blocks private/localhost hosts unless explicitly listed.
+/// Unconditionally blocks cloud metadata endpoints and blocks all private/loopback/reserved
+/// hosts under `*` (including IPv4-mapped IPv6, link-local, CGNAT, and `localhost.`).
 pub fn is_connect_allowed(url: &str, allowlist: &[String]) -> bool {
     let Ok((_, host, _, _)) = parse_url(url) else {
         return false;
     };
-    let h = host.to_ascii_lowercase();
-    if allowlist.is_empty() {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if allowlist.is_empty() || h.is_empty() || is_cloud_metadata_host(&h) {
         return false;
     }
-    let is_local = h == "localhost"
-        || h == "127.0.0.1"
-        || h.starts_with("192.168.")
-        || h.starts_with("10.")
-        || h.starts_with("172.16.");
+    let is_local = is_private_or_reserved_host(&h);
     allowlist.iter().any(|rule| {
-        let r = rule.trim().to_ascii_lowercase();
+        let r = rule.trim().trim_end_matches('.').to_ascii_lowercase();
         if r == "*" {
             return !is_local;
         }
@@ -119,7 +171,8 @@ pub fn is_connect_allowed(url: &str, allowlist: &[String]) -> bool {
     })
 }
 
-/// Executes a sandboxed userscript `GM_xmlhttpRequest` via WinHTTP enforcing `@connect`.
+/// Executes a sandboxed userscript `GM_xmlhttpRequest` via WinHTTP enforcing `@connect`
+/// and disabling automatic redirects so a `302` cannot pivot into internal/loopback services.
 pub fn fetch_url_for_userscript(
     method: &str,
     url: &str,
@@ -134,13 +187,8 @@ pub fn fetch_url_for_userscript(
         bail!("Método HTTP no permitido: {m}");
     }
     let payload = body.filter(|b| !b.is_empty()).map(|b| b.as_bytes());
-    let resp = http_request(&m, url, None, payload)?;
-    let capped = if resp.len() > 1_048_576 {
-        &resp[..1_048_576]
-    } else {
-        &resp
-    };
-    Ok((200, String::from_utf8_lossy(capped).into_owned()))
+    let resp = http_request_extra_opts(url, &m, &[], payload, false, 1_048_576)?;
+    Ok((200, String::from_utf8_lossy(&resp).into_owned()))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -212,13 +260,14 @@ pub fn call_ai_chat(
             }
             let m = if model.trim().is_empty() { "gemini-2.0-flash" } else { model.trim() };
             let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={trimmed_key}"
+                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             );
             let payload = serde_json::json!({
                 "systemInstruction": { "parts": [{ "text": system_prompt }] },
                 "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }]
             });
-            let body = http_request_extra(&url, "POST", &[], Some(&serde_json::to_vec(&payload)?))?;
+            let headers = [("x-goog-api-key", trimmed_key)];
+            let body = http_request_extra(&url, "POST", &headers, Some(&serde_json::to_vec(&payload)?))?;
             let val: serde_json::Value = serde_json::from_slice(&body)?;
             val.pointer("/candidates/0/content/parts/0/text")
                 .and_then(|v| v.as_str())
@@ -610,12 +659,25 @@ fn http_request_extra(
     extra_headers: &[(&str, &str)],
     json_body: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
+    http_request_extra_opts(url, method, extra_headers, json_body, true, 5 * 1024 * 1024)
+}
+
+#[cfg(target_os = "windows")]
+fn http_request_extra_opts(
+    url: &str,
+    method: &str,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<&[u8]>,
+    allow_redirects: bool,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+        WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+        WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
     };
     use windows::core::{PCWSTR, w};
 
@@ -665,6 +727,15 @@ fn http_request_extra(
             let _ = WinHttpCloseHandle(conn);
             let _ = WinHttpCloseHandle(session);
             bail!("WinHttpOpenRequest failed");
+        }
+
+        if !allow_redirects {
+            let disable_bytes = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+            let _ = WinHttpSetOption(
+                Some(req),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&disable_bytes),
+            );
         }
 
         let mut header_str = String::new();
@@ -723,7 +794,8 @@ fn http_request_extra(
                 break;
             }
             buf.extend_from_slice(&chunk[..read as usize]);
-            if buf.len() > 5 * 1024 * 1024 {
+            if buf.len() > max_bytes {
+                buf.truncate(max_bytes);
                 break;
             }
         }
@@ -764,6 +836,18 @@ fn http_request_extra(
     bail!("WinHTTP client is only available on Windows")
 }
 
+#[cfg(not(target_os = "windows"))]
+fn http_request_extra_opts(
+    _url: &str,
+    _method: &str,
+    _extra_headers: &[(&str, &str)],
+    _json_body: Option<&[u8]>,
+    _allow_redirects: bool,
+    _max_bytes: usize,
+) -> Result<Vec<u8>> {
+    bail!("WinHTTP client is only available on Windows")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,5 +870,33 @@ mod tests {
         assert!(is_newer_version("0.1.0", "v0.2.0"));
         assert!(!is_newer_version("0.1.0", "0.1.0"));
         assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+
+    #[test]
+    fn ssrf_allowlist_blocks_private_loopback_and_metadata() {
+        let wild = vec!["*".to_string()];
+        assert!(is_connect_allowed("https://api.github.com/repos", &wild));
+        for blocked in [
+            "http://127.0.0.1:18420/health",
+            "http://127.0.0.2/secret",
+            "http://localhost./api",
+            "http://sub.localhost/api",
+            "http://10.0.0.1/",
+            "http://172.20.0.5/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "http://0.0.0.0/",
+            "http://[::1]:8080/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(
+                !is_connect_allowed(blocked, &wild),
+                "Expected SSRF block for {blocked}"
+            );
+        }
+        let explicit_meta = vec!["169.254.169.254".to_string(), "metadata.google.internal".to_string()];
+        assert!(!is_connect_allowed("http://169.254.169.254/", &explicit_meta));
+        assert!(!is_connect_allowed("http://metadata.google.internal/", &explicit_meta));
     }
 }

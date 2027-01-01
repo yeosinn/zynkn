@@ -155,7 +155,7 @@ const SHARED_POPUP_JS: &str = r#"(function(){
 
 fn wrap_popup(title: &str, icon_glyph: &str, accent: &str, subtitle: &str, body_html: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><title>{title}</title><link rel="stylesheet" href="../_shared/popup.css"></head><body style="--accent:{accent}"><div class="hdr"><div class="ico">{icon_glyph}</div><div><h1>{title}</h1><small>{subtitle}</small></div></div>{body_html}<script src="../_shared/popup.js"></script></body></html>"#
+        r#"<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>{title}</title><link rel="stylesheet" href="../_shared/popup.css"></head><body style="--accent:{accent}"><div class="hdr"><div class="ico">{icon_glyph}</div><div><h1>{title}</h1><small>{subtitle}</small></div></div>{body_html}<script src="../_shared/popup.js"></script></body></html>"#
     )
 }
 

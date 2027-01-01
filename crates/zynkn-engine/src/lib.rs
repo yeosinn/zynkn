@@ -191,6 +191,12 @@ pub enum EngineEvent {
         domain: String,
         detail: String,
     },
+    SecurityWarning {
+        tab_id: TabId,
+        kind: String,
+        domain: String,
+        detail: String,
+    },
     FindResult {
         tab_id: TabId,
         active: usize,

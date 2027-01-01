@@ -14,12 +14,12 @@ use crate::{
     TEXT_PRIMARY, ZynknShell, extract_domain, favicon_element,
 };
 use gpui::{
-    App, Context, FocusHandle, FontWeight, Image, ImageSource, KeyDownEvent, MouseButton,
+    Context, FocusHandle, FontWeight, Image, ImageSource, KeyDownEvent, MouseButton,
     ObjectFit, SharedString, WeakEntity, Window, div, img, prelude::*, px, rgb, rgba,
 };
 use raw_window_handle::HasWindowHandle;
 use std::sync::Arc;
-use zynkn_core::{GroupColor, PageThemeMode, TabStatus};
+use zynkn_core::{PageThemeMode, TabStatus};
 use zynkn_engine::NativeParentHandle;
 
 pub const SUG_ROW_HEIGHT: f32 = 38.0;
@@ -2421,41 +2421,6 @@ fn popup_close_btn(
         .justify_center()
         .cursor_pointer()
         .child(icons::icon(icons::CLOSE_X, 12.0, TEXT_DIM))
-}
-
-fn settings_toggle_row(
-    id: &'static str,
-    label: &'static str,
-    on: bool,
-    accent: u32,
-    on_toggle: impl Fn(&mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            on_toggle(cx);
-        })
-        .h(px(26.0))
-        .px(px(6.0))
-        .rounded(px(7.0))
-        .hover(|s| s.bg(rgba(0xFFFFFF08)))
-        .flex()
-        .items_center()
-        .justify_between()
-        .cursor_pointer()
-        .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(label))
-        .child(
-            div()
-                .w(px(30.0))
-                .h(px(16.0))
-                .rounded_full()
-                .bg(if on { rgb(accent) } else { rgb(BG_PILL_HOVER) })
-                .p(px(2.0))
-                .flex()
-                .items_center()
-                .when(on, |el| el.justify_end())
-                .child(div().w(px(12.0)).h(px(12.0)).rounded_full().bg(rgb(0xFFFFFF))),
-        )
 }
 
 /// Redesigned Extensions popup synced with all 6 live themes, unique colored SVG badges,

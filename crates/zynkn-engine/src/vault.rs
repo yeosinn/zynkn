@@ -10,6 +10,39 @@ use std::path::{Path, PathBuf};
 const VAULT_FILE: &str = "vault.dpapi";
 const AI_KEYS_FILE: &str = "ai_keys.dpapi";
 
+/// Result of reading the encrypted password vault, distinguishing missing vs corrupt files so
+/// callers never silently wipe an undecryptable vault on subsequent saves.
+#[derive(Debug)]
+pub enum VaultLoadResult {
+    Entries(Vec<VaultEntry>),
+    Missing,
+    Corrupt(String),
+}
+
+/// Best-effort volatile zeroization for sensitive plaintext byte buffers in RAM.
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+fn write_dpapi_atomic(path: &Path, mut plain: Vec<u8>) -> Result<()> {
+    let enc_res = dpapi_protect(&plain);
+    zeroize_bytes(&mut plain);
+    let encrypted = enc_res?;
+    if path.exists() {
+        let bak = path.with_extension("dpapi.bak");
+        let _ = std::fs::copy(path, &bak);
+    }
+    let tmp = path.with_extension("dpapi.tmp");
+    std::fs::write(&tmp, &encrypted)
+        .with_context(|| format!("failed to write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("failed to replace {}", path.display()))?;
+    Ok(())
+}
+
 /// Loads encrypted BYOK AI provider keys from `<profile_dir>/ai_keys.dpapi`.
 pub fn load_ai_keys(profile_dir: &Path) -> HashMap<String, String> {
     let Ok(encrypted) = std::fs::read(profile_dir.join(AI_KEYS_FILE)) else {
@@ -18,22 +51,21 @@ pub fn load_ai_keys(profile_dir: &Path) -> HashMap<String, String> {
     if encrypted.is_empty() {
         return HashMap::new();
     }
-    dpapi_unprotect(&encrypted)
-        .ok()
-        .and_then(|plain| serde_json::from_slice(&plain).ok())
-        .unwrap_or_default()
+    match dpapi_unprotect(&encrypted) {
+        Ok(mut plain) => {
+            let parsed = serde_json::from_slice(&plain).unwrap_or_default();
+            zeroize_bytes(&mut plain);
+            parsed
+        }
+        Err(_) => HashMap::new(),
+    }
 }
 
-/// Encrypts and writes BYOK AI provider keys atomically using OS DPAPI.
+/// Encrypts and writes BYOK AI provider keys atomically using OS DPAPI (with `.bak` backup).
 pub fn save_ai_keys(profile_dir: &Path, keys: &HashMap<String, String>) -> Result<()> {
     std::fs::create_dir_all(profile_dir)?;
     let plain = serde_json::to_vec(keys)?;
-    let encrypted = dpapi_protect(&plain)?;
-    let path = profile_dir.join(AI_KEYS_FILE);
-    let tmp = path.with_extension("dpapi.tmp");
-    std::fs::write(&tmp, &encrypted)?;
-    let _ = std::fs::rename(&tmp, &path);
-    Ok(())
+    write_dpapi_atomic(&profile_dir.join(AI_KEYS_FILE), plain)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,36 +84,51 @@ fn vault_path(profile_dir: &Path) -> PathBuf {
     profile_dir.join(VAULT_FILE)
 }
 
-/// Loads and decrypts all saved vault entries from `<profile_dir>/vault.dpapi`.
-pub fn load_vault(profile_dir: &Path) -> Vec<VaultEntry> {
+/// Loads and decrypts all saved vault entries while reporting corrupt/undecryptable states explicitly.
+pub fn load_vault_checked(profile_dir: &Path) -> VaultLoadResult {
     let path = vault_path(profile_dir);
-    let Ok(encrypted) = std::fs::read(&path) else {
-        return Vec::new();
+    if !path.exists() {
+        return VaultLoadResult::Missing;
+    }
+    let encrypted = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) => return VaultLoadResult::Corrupt(format!("No se pudo leer vault.dpapi: {err}")),
     };
     if encrypted.is_empty() {
-        return Vec::new();
+        return VaultLoadResult::Missing;
     }
     match dpapi_unprotect(&encrypted) {
-        Ok(plain) => serde_json::from_slice(&plain).unwrap_or_default(),
+        Ok(mut plain) => {
+            let parsed = serde_json::from_slice::<Vec<VaultEntry>>(&plain);
+            zeroize_bytes(&mut plain);
+            match parsed {
+                Ok(entries) => VaultLoadResult::Entries(entries),
+                Err(err) => {
+                    VaultLoadResult::Corrupt(format!("Contenido JSON inválido en vault.dpapi: {err}"))
+                }
+            }
+        }
         Err(err) => {
             tracing::warn!("Could not decrypt password vault: {err}");
-            Vec::new()
+            VaultLoadResult::Corrupt(format!("No se pudo descifrar vault.dpapi: {err}"))
         }
     }
 }
 
-/// Encrypts and writes all vault entries atomically to `<profile_dir>/vault.dpapi`.
+/// Loads and decrypts all saved vault entries from `<profile_dir>/vault.dpapi`.
+pub fn load_vault(profile_dir: &Path) -> Vec<VaultEntry> {
+    match load_vault_checked(profile_dir) {
+        VaultLoadResult::Entries(entries) => entries,
+        VaultLoadResult::Missing | VaultLoadResult::Corrupt(_) => Vec::new(),
+    }
+}
+
+/// Encrypts and writes all vault entries atomically to `<profile_dir>/vault.dpapi` with `.bak`.
 pub fn save_vault(profile_dir: &Path, entries: &[VaultEntry]) -> Result<()> {
     std::fs::create_dir_all(profile_dir)
         .with_context(|| format!("failed to create profile dir {}", profile_dir.display()))?;
     let plain = serde_json::to_vec(entries).context("failed to serialize vault")?;
-    let encrypted = dpapi_protect(&plain)?;
-    let path = vault_path(profile_dir);
-    let tmp = path.with_extension("dpapi.tmp");
-    std::fs::write(&tmp, &encrypted)
-        .with_context(|| format!("failed to write {}", tmp.display()))?;
-    let _ = std::fs::rename(&tmp, &path);
-    Ok(())
+    write_dpapi_atomic(&vault_path(profile_dir), plain)
 }
 
 /// Returns `(score 0..=4, spanish label)` evaluating password strength.
@@ -323,7 +370,20 @@ mod tests {
         let secret = b"ZynkN-vault-secret-check-123";
         let enc = dpapi_protect(secret).expect("encrypt");
         assert_ne!(enc.as_slice(), secret.as_slice());
-        let dec = dpapi_unprotect(&enc).expect("decrypt");
+        let mut dec = dpapi_unprotect(&enc).expect("decrypt");
         assert_eq!(dec.as_slice(), secret.as_slice());
+        zeroize_bytes(&mut dec);
+        assert!(dec.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn load_vault_checked_distinguishes_missing_and_corrupt() {
+        let dir = std::env::temp_dir().join(format!("zynkn-vault-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(matches!(load_vault_checked(&dir), VaultLoadResult::Missing));
+        std::fs::write(dir.join(VAULT_FILE), b"not-valid-dpapi-ciphertext").unwrap();
+        assert!(matches!(load_vault_checked(&dir), VaultLoadResult::Corrupt(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

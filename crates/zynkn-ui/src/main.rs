@@ -218,6 +218,7 @@ pub(crate) enum ToastSeverity {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(crate) enum ToastAction {
     RestartNow,
     EnableGpuAndRestart,
@@ -535,6 +536,7 @@ pub(crate) struct ZynknShell {
     pub(crate) sync_form_focus: FocusHandle,
     pub(crate) sync_status_msg: Option<(String, bool)>,
     pub(crate) vault_entries: Vec<zynkn_engine::vault::VaultEntry>,
+    pub(crate) vault_corrupt_error: Option<String>,
     pub(crate) vault_revealed_ids: HashSet<u64>,
     pub(crate) vault_site_input: String,
     pub(crate) vault_user_input: String,
@@ -729,6 +731,17 @@ impl ZynknShell {
         let site_permissions = zynkn_engine::shared::SitePermissionsConfig::load(&prof_for_v05);
         engine.set_site_permissions(site_permissions.clone());
         let ai_keys_saved = zynkn_engine::vault::load_ai_keys(&prof_for_v05);
+        let (vault_entries, vault_corrupt_error, vault_status_msg) =
+            match zynkn_engine::vault::load_vault_checked(&prof_for_v05) {
+                zynkn_engine::vault::VaultLoadResult::Entries(e) => (e, None, None),
+                zynkn_engine::vault::VaultLoadResult::Missing => (Vec::new(), None, None),
+                zynkn_engine::vault::VaultLoadResult::Corrupt(err) => {
+                    let msg = format!(
+                        "Bóveda protegida (no se sobrescribirá): {err}. Revisa vault.dpapi.bak."
+                    );
+                    (Vec::new(), Some(err), Some((msg, false)))
+                }
+            };
         let session_snapshots: Vec<SessionSnapshot> = std::fs::read_to_string(prof_for_v05.join("session_snapshots.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -1060,14 +1073,15 @@ impl ZynknShell {
             sync_active_field: 1,
             sync_form_focus: cx.focus_handle(),
             sync_status_msg: None,
-            vault_entries: zynkn_engine::vault::load_vault(&resolve_profile_dir()),
+            vault_entries,
+            vault_corrupt_error,
             vault_revealed_ids: HashSet::new(),
             vault_site_input: String::new(),
             vault_user_input: String::new(),
             vault_pass_input: String::new(),
             vault_active_field: 0,
             vault_form_focus: cx.focus_handle(),
-            vault_status_msg: None,
+            vault_status_msg,
             detected_browsers: Vec::new(),
             import_want_bookmarks: true,
             import_want_history: true,
@@ -3954,6 +3968,16 @@ impl ZynknShell {
                                 next_id += 1;
                                 added += 1;
                             }
+                            if let Some(ref err) = s.vault_corrupt_error {
+                                let msg = format!(
+                                    "Importación bloqueada para no sobrescribir vault.dpapi: {err}"
+                                );
+                                s.import_status_msg = Some((msg.clone(), false));
+                                s.vault_status_msg = Some((msg, false));
+                                s.import_busy = false;
+                                cx.notify();
+                                return;
+                            }
                             match zynkn_engine::vault::save_vault(
                                 &resolve_profile_dir(),
                                 &s.vault_entries,
@@ -4259,6 +4283,14 @@ impl ZynknShell {
     }
 
     pub(crate) fn vault_add_entry(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref err) = self.vault_corrupt_error {
+            self.vault_status_msg = Some((
+                format!("Guardado bloqueado para proteger tu bóveda: {err}"),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
         let site = self.vault_site_input.trim().to_string();
         let user = self.vault_user_input.trim().to_string();
         let pass = self.vault_pass_input.clone();
@@ -4306,6 +4338,14 @@ impl ZynknShell {
     }
 
     pub(crate) fn vault_delete_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(ref err) = self.vault_corrupt_error {
+            self.vault_status_msg = Some((
+                format!("Eliminación bloqueada para proteger tu bóveda: {err}"),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
         self.vault_entries.retain(|e| e.id != id);
         self.vault_revealed_ids.remove(&id);
         match zynkn_engine::vault::save_vault(&resolve_profile_dir(), &self.vault_entries) {
@@ -5180,6 +5220,7 @@ impl ZynknShell {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn clear_favicon_cache(&mut self, cx: &mut Context<Self>) {
         self.favicon_cache.clear();
         let dir = resolve_profile_dir().join("favicons");
@@ -5721,12 +5762,16 @@ impl ZynknShell {
                 EngineEvent::OnboardingAction { tab_id, json } => {
                     pending_onb.push((tab_id, json));
                 }
-                EngineEvent::ExtensionAction { ext_id: _, json } => {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
-                        if val.get("type").and_then(|v| v.as_str()) == Some("exec") {
-                            if let Some(js) = val.get("js").and_then(|v| v.as_str()) {
-                                if let Some(active) = self.state.active_tab {
-                                    self.engine.execute_js(active, js);
+                EngineEvent::ExtensionAction { ext_id, json } => {
+                    let valid_ext = !self.disabled_extensions.contains(&ext_id)
+                        && self.extensions.iter().any(|e| e.manifest.id.eq_ignore_ascii_case(&ext_id));
+                    if valid_ext {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) {
+                            if val.get("type").and_then(|v| v.as_str()) == Some("exec") {
+                                if let Some(js) = val.get("js").and_then(|v| v.as_str()) {
+                                    if let Some(active) = self.state.active_tab {
+                                        self.engine.execute_js(active, js);
+                                    }
                                 }
                             }
                         }
@@ -5843,6 +5888,48 @@ impl ZynknShell {
                 EngineEvent::PermissionSeen { domain, kind } => {
                     if !self.seen_permissions.iter().any(|(d, k)| d == &domain && k == &kind) {
                         self.seen_permissions.push((domain, kind));
+                    }
+                }
+                EngineEvent::SecurityWarning {
+                    tab_id: _,
+                    kind,
+                    domain,
+                    detail,
+                } => {
+                    let should_show = if matches!(kind.as_str(), "idn" | "tls") {
+                        self.gpu_warned_keys.insert(format!("sec:{kind}:{domain}"))
+                    } else {
+                        true
+                    };
+                    if should_show {
+                        let (sev, title, ttl) = match kind.as_str() {
+                            "tls" => (
+                                ToastSeverity::Critical,
+                                "Conexión insegura bloqueada",
+                                Some(Duration::from_secs(14)),
+                            ),
+                            "download_blocked" => (
+                                ToastSeverity::Critical,
+                                "Descarga peligrosa bloqueada",
+                                Some(Duration::from_secs(14)),
+                            ),
+                            "download_exe" => (
+                                ToastSeverity::Warning,
+                                "Archivo ejecutable descargado",
+                                Some(Duration::from_secs(10)),
+                            ),
+                            "idn" => (
+                                ToastSeverity::Warning,
+                                "Posible dominio engañoso (IDN)",
+                                Some(Duration::from_secs(10)),
+                            ),
+                            _ => (
+                                ToastSeverity::Warning,
+                                "Aviso de seguridad",
+                                Some(Duration::from_secs(10)),
+                            ),
+                        };
+                        self.push_toast(sev, title, detail, None, ttl, cx);
                     }
                 }
                 EngineEvent::GpuHealthWarning {

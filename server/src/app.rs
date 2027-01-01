@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Mutex;
 use tower_http::{
-    cors::{Any, CorsLayer},
+    cors::CorsLayer,
     limit::RequestBodyLimitLayer,
     set_header::SetResponseHeaderLayer,
     trace::TraceLayer,
@@ -26,6 +26,7 @@ const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 const SESSION_TTL_DAYS: i64 = 30;
 const AUTH_RATE_WINDOW_SECS: u64 = 60;
 const AUTH_RATE_MAX: u32 = 15;
+const MAX_RATE_ENTRIES: usize = 4096;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -56,6 +57,14 @@ impl AppState {
     async fn check_rate_limit(&self, ip: &str) -> bool {
         let mut map = self.limiter.lock().await;
         let now = Instant::now();
+        if map.len() > 1024 {
+            map.retain(|_, (started, _)| {
+                now.duration_since(*started).as_secs() < AUTH_RATE_WINDOW_SECS
+            });
+        }
+        if map.len() >= MAX_RATE_ENTRIES && !map.contains_key(ip) {
+            return false;
+        }
         let entry = map.entry(ip.to_string()).or_insert((now, 0));
         if now.duration_since(entry.0).as_secs() >= AUTH_RATE_WINDOW_SECS {
             *entry = (now, 1);
@@ -75,7 +84,8 @@ pub fn build_router(state: AppState, allowed_origin: Option<&str>) -> Router {
                     .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
                     .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
             } else {
-                CorsLayer::new().allow_origin(Any)
+                tracing::warn!(origin = %origin, "Invalid ALLOWED_ORIGIN; failing closed with empty CORS policy");
+                CorsLayer::new()
             }
         }
         None => CorsLayer::new(),
@@ -649,6 +659,16 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn invalid_cors_origin_fails_closed() {
+        let store = Arc::new(MemoryStore::default());
+        let tmp = std::env::temp_dir().join(format!("zynkn-cors-test-{}", generate_token()));
+        let app = build_router(AppState::new(store, tmp.clone()), Some("bad\norigin"));
+        let (st, _) = send_req(&app, Request::get("/health").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

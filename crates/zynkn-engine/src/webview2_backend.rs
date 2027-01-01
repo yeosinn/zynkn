@@ -5,18 +5,23 @@
 
 #![cfg(target_os = "windows")]
 
-use crate::extensions::{LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions};
+use crate::extensions::{
+    LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions,
+    url_matches_pattern,
+};
 use crate::shared::{
-    CLEAR_FIND_JS, COSMETIC_SHIELD_CSS, EXTRACT_PAGE_TEXT_JS, GPU_HEALTH_PROBE_JS, PIP_JS,
-    PermissionDecision, SitePermissionsConfig, WV2_INIT_WATCHER_JS, build_find_js, build_theme_js,
-    build_translate_start_js, default_downloads_dir, extract_domain_raw, is_oauth_popup_url,
-    is_tracker_url, sanitize_domain, should_upgrade_https, unique_download_path,
+    CLEAR_FIND_JS, COSMETIC_SHIELD_CSS, DownloadRisk, EXTRACT_PAGE_TEXT_JS, GPU_HEALTH_PROBE_JS,
+    PIP_JS, PermissionDecision, SitePermissionsConfig, WV2_INIT_WATCHER_JS, build_find_js,
+    build_theme_js, build_translate_start_js, classify_download_filename, default_downloads_dir,
+    detect_suspicious_idn, extract_domain_raw, extract_trusted_ext_id, is_oauth_popup_url,
+    is_tracker_url, is_trusted_welcome_source, sanitize_domain, sanitize_download_name,
+    should_upgrade_https, unique_download_path,
 };
 use crate::{ContextMenuInfo, DownloadInfo, EngineEvent, NativeParentHandle, SurfaceBounds};
 use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,12 +38,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15,
-    ICoreWebView2_19, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
-    ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
-    ICoreWebView2Profile2,
+    ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_14,
+    ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2Controller, ICoreWebView2Controller2,
+    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2DownloadOperation, ICoreWebView2Profile2, ICoreWebView2Settings4,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
@@ -49,9 +54,9 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, PrintToPdfCompletedHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
+    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::Foundation::{HGLOBAL, HWND, POINT, RECT};
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
@@ -1410,6 +1415,10 @@ fn create_tab_controller(
                 let _ = settings.SetAreDefaultContextMenusEnabled(true);
                 let _ = settings.SetAreDevToolsEnabled(true);
                 let _ = settings.SetIsBuiltInErrorPageEnabled(true);
+                if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
+                    let _ = settings4.SetIsPasswordAutosaveEnabled(false);
+                    let _ = settings4.SetIsGeneralAutofillEnabled(false);
+                }
             }
             if let Ok(ctrl2) = controller.cast::<ICoreWebView2Controller2>() {
                 let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
@@ -1568,6 +1577,14 @@ fn wire_webview_events(
                 }
                 return Ok(());
             }
+            if let Some(idn_detail) = detect_suspicious_idn(&url) {
+                let _ = tx.send(EngineEvent::SecurityWarning {
+                    tab_id,
+                    kind: "idn".to_string(),
+                    domain: extract_domain_raw(&url),
+                    detail: idn_detail,
+                });
+            }
             let mut can_back_b = BOOL::default();
             let mut can_fwd_b = BOOL::default();
             let can_back = unsafe { wv.CanGoBack(&mut can_back_b) }.is_ok() && can_back_b.as_bool();
@@ -1676,158 +1693,297 @@ fn wire_webview_events(
         unsafe { let _ = webview.add_NewWindowRequested(&h, &mut token); }
     }
 
-    // WebMessageReceived -> Glance, Media, Translation batch IPC
+    // WebMessageReceived -> Origin-gated IPC (blocks UXSS from untrusted web origins!)
     {
+        static ACTIVE_TR_THREADS: AtomicUsize = AtomicUsize::new(0);
+        const MAX_TR_THREADS: usize = 4;
+        const MAX_TR_ITEMS: usize = 256;
+
+        struct TrGuard;
+        impl Drop for TrGuard {
+            fn drop(&mut self) {
+                ACTIVE_TR_THREADS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+
         let tx = event_tx.clone();
+        let sh = shared.clone();
         let h = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
+            let mut src_pw = PWSTR::null();
+            let source_url = if unsafe { args.Source(&mut src_pw) }.is_ok() {
+                take_pwstr(src_pw)
+            } else {
+                String::new()
+            };
             let mut raw = PWSTR::null();
             if unsafe { args.TryGetWebMessageAsString(&mut raw) }.is_err() {
                 return Ok(());
             }
             let text = take_pwstr(raw);
+            if text.len() > 256 * 1024 {
+                return Ok(());
+            }
+
             if let Some(url) = text.strip_prefix("__ZYNKN_GLANCE__:") {
                 let clean = url.trim().to_string();
-                if clean.starts_with("http://") || clean.starts_with("https://") {
+                if clean.len() <= 2048
+                    && (clean.starts_with("https://") || clean.starts_with("http://"))
+                {
                     let _ = tx.send(EngineEvent::GlanceRequested { url: clean });
                 }
             } else if let Some(payload) = text.strip_prefix("__ZYNKN_MEDIA__:") {
-                let parts: Vec<&str> = payload.split('|').collect();
-                if parts.len() == 6 {
-                    let has_media = parts[0] == "1";
-                    let playing = parts[1] == "1";
-                    let paused = parts[2] == "1";
-                    let is_live = parts[3] == "1";
-                    let current_secs = parts[4].parse::<f64>().unwrap_or(0.0);
-                    let duration_secs = parts[5].parse::<f64>().unwrap_or(0.0);
-                    let _ = tx.send(EngineEvent::MediaStateChanged {
-                        tab_id,
-                        has_media,
-                        playing,
-                        paused,
-                        is_live,
-                        current_secs,
-                        duration_secs,
-                    });
-                    let _ = tx.send(EngineEvent::AudioPlayingChanged { tab_id, playing });
+                if payload.len() <= 128 {
+                    let parts: Vec<&str> = payload.split('|').collect();
+                    if parts.len() == 6 {
+                        let has_media = parts[0] == "1";
+                        let playing = parts[1] == "1";
+                        let paused = parts[2] == "1";
+                        let is_live = parts[3] == "1";
+                        let current_secs = parts[4].parse::<f64>().unwrap_or(0.0);
+                        let duration_secs = parts[5].parse::<f64>().unwrap_or(0.0);
+                        let _ = tx.send(EngineEvent::MediaStateChanged {
+                            tab_id,
+                            has_media,
+                            playing,
+                            paused,
+                            is_live,
+                            current_secs,
+                            duration_secs,
+                        });
+                        let _ = tx.send(EngineEvent::AudioPlayingChanged { tab_id, playing });
+                    }
                 }
             } else if let Some(json_str) = text.strip_prefix("__ZYNKN_ONB__:") {
-                let _ = tx.send(EngineEvent::OnboardingAction {
-                    tab_id,
-                    json: json_str.to_string(),
-                });
-            } else if let Some(ext_msg) = text.strip_prefix("__ZYNKN_EXT__:") {
-                if let Some((ext_id, payload)) = ext_msg.split_once(':') {
-                    let _ = tx.send(EngineEvent::ExtensionAction {
-                        ext_id: ext_id.to_string(),
-                        json: payload.to_string(),
+                // Privileged: ONLY accepted from the exact local `<profile_dir>/welcome.html`.
+                let allowed = sh
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.extensions_dir.parent().map(|p| p.to_path_buf()))
+                    .is_some_and(|prof| is_trusted_welcome_source(&source_url, &prof));
+                if allowed && json_str.len() <= 8192 {
+                    let _ = tx.send(EngineEvent::OnboardingAction {
+                        tab_id,
+                        json: json_str.to_string(),
                     });
+                } else {
+                    tracing::warn!(
+                        "Blocked untrusted __ZYNKN_ONB__ message from source: {}",
+                        extract_domain_raw(&source_url)
+                    );
+                }
+            } else if let Some(ext_msg) = text.strip_prefix("__ZYNKN_EXT__:") {
+                // Privileged: ONLY accepted from `<profile_dir>/extensions/<ext_id>/*` matching an
+                // installed & enabled extension whose folder ID equals `ext_id`.
+                if let Some((ext_id, payload)) = ext_msg.split_once(':') {
+                    let trusted = sh.lock().ok().and_then(|s| {
+                        let src_ext = extract_trusted_ext_id(&source_url, &s.extensions_dir)?;
+                        if src_ext != ext_id.to_ascii_lowercase() {
+                            return None;
+                        }
+                        if s.disabled_extensions.contains(ext_id) {
+                            return None;
+                        }
+                        let exists = s
+                            .extensions
+                            .iter()
+                            .any(|e| e.manifest.id.eq_ignore_ascii_case(ext_id));
+                        exists.then_some(())
+                    });
+                    if trusted.is_some() && payload.len() <= 32 * 1024 {
+                        let _ = tx.send(EngineEvent::ExtensionAction {
+                            ext_id: ext_id.to_string(),
+                            json: payload.to_string(),
+                        });
+                    } else {
+                        tracing::warn!(
+                            "Blocked untrusted __ZYNKN_EXT__ message (ext={ext_id}) from source: {source_url}"
+                        );
+                    }
                 }
             } else if let Some(xhr_json) = text.strip_prefix("__ZYNKN_EXT_XHR__:") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(xhr_json) {
-                    let ext_id = val.get("ext_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let req_id = val.get("req_id").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let method = val.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_string();
-                    let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let body = val.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    if !ext_id.is_empty() && req_id > 0 && !url.is_empty() {
-                        let _ = tx.send(EngineEvent::UserscriptXhrRequest {
-                            tab_id,
-                            ext_id,
-                            req_id,
-                            method,
-                            url,
-                            body,
-                        });
+                if xhr_json.len() <= 64 * 1024 {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(xhr_json) {
+                        let ext_id = val
+                            .get("ext_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let req_id = val.get("req_id").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let method = val
+                            .get("method")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("GET")
+                            .to_string();
+                        let url = val
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let body = val
+                            .get("body")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        // Enforce that the calling page actually matches the extension's `@match` rules!
+                        let source_allowed = !ext_id.is_empty()
+                            && sh.lock().ok().is_some_and(|s| {
+                                !s.disabled_extensions.contains(&ext_id)
+                                    && s.extensions.iter().any(|e| {
+                                        e.manifest.id == ext_id
+                                            && e.manifest
+                                                .matches
+                                                .iter()
+                                                .any(|m| url_matches_pattern(&source_url, m))
+                                    })
+                            });
+                        if source_allowed && req_id > 0 && !url.is_empty() {
+                            let _ = tx.send(EngineEvent::UserscriptXhrRequest {
+                                tab_id,
+                                ext_id,
+                                req_id,
+                                method,
+                                url,
+                                body,
+                            });
+                        }
                     }
                 }
             } else if let Some(find_msg) = text.strip_prefix("__ZYNKN_FIND__:") {
-                if let Some((a, t)) = find_msg.split_once('|') {
-                    let active = a.parse::<usize>().unwrap_or(0);
-                    let total = t.parse::<usize>().unwrap_or(0);
-                    let _ = tx.send(EngineEvent::FindResult { tab_id, active, total });
+                if find_msg.len() <= 64 {
+                    if let Some((a, t)) = find_msg.split_once('|') {
+                        let active = a.parse::<usize>().unwrap_or(0);
+                        let total = t.parse::<usize>().unwrap_or(0);
+                        let _ = tx.send(EngineEvent::FindResult { tab_id, active, total });
+                    }
                 }
             } else if let Some(heap_msg) = text.strip_prefix("__ZYNKN_HEAP__:") {
-                let parts: Vec<&str> = heap_msg.split('|').collect();
-                if parts.len() >= 2 {
-                    let mut js_heap_mb = parts[0].parse::<f64>().unwrap_or(0.0);
-                    let nodes = parts[1].parse::<u64>().unwrap_or(0);
-                    let has_vid = parts.get(2).is_some_and(|v| *v == "1");
-                    if has_vid {
-                        // Account for realistic video decode / MSE buffer memory on top of JS heap.
-                        js_heap_mb += 110.0;
+                if heap_msg.len() <= 64 {
+                    let parts: Vec<&str> = heap_msg.split('|').collect();
+                    if parts.len() >= 2 {
+                        let mut js_heap_mb = parts[0].parse::<f64>().unwrap_or(0.0);
+                        let nodes = parts[1].parse::<u64>().unwrap_or(0);
+                        let has_vid = parts.get(2).is_some_and(|v| *v == "1");
+                        if has_vid {
+                            // Account for realistic video decode / MSE buffer memory on top of JS heap.
+                            js_heap_mb += 110.0;
+                        }
+                        let _ = tx.send(EngineEvent::TabHeapMetrics {
+                            tab_id,
+                            js_heap_mb,
+                            nodes,
+                        });
                     }
-                    let _ = tx.send(EngineEvent::TabHeapMetrics {
-                        tab_id,
-                        js_heap_mb,
-                        nodes,
-                    });
                 }
             } else if let Some(pt_json) = text.strip_prefix("__ZYNKN_PAGE_TEXT__:") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(pt_json) {
-                    let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let body = val.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let _ = tx.send(EngineEvent::PageTextExtracted {
-                        tab_id,
-                        title,
-                        url,
-                        text: body,
-                    });
+                if pt_json.len() <= 96 * 1024 {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(pt_json) {
+                        let title = val
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(300)
+                            .collect::<String>();
+                        let url = val
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(2048)
+                            .collect::<String>();
+                        let body = val
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(64 * 1024)
+                            .collect::<String>();
+                        let _ = tx.send(EngineEvent::PageTextExtracted {
+                            tab_id,
+                            title,
+                            url,
+                            text: body,
+                        });
+                    }
                 }
             } else if let Some(warn_msg) = text.strip_prefix("__ZYNKN_GPU_WARN__:") {
-                let mut parts = warn_msg.splitn(3, '|');
-                let kind = parts.next().unwrap_or("").trim().to_string();
-                let domain = parts.next().unwrap_or("").trim().to_string();
-                let detail = parts.next().unwrap_or("").trim().to_string();
-                if !kind.is_empty() && !detail.is_empty() {
-                    let _ = tx.send(EngineEvent::GpuHealthWarning {
-                        tab_id,
-                        kind,
-                        domain,
-                        detail,
-                    });
+                let gpu_off = sh
+                    .lock()
+                    .map(|s| !s.boot_hardware_accel)
+                    .unwrap_or(false);
+                if gpu_off && warn_msg.len() <= 512 {
+                    let mut parts = warn_msg.splitn(3, '|');
+                    let kind = parts.next().unwrap_or("").trim().to_string();
+                    let domain = parts.next().unwrap_or("").trim().to_string();
+                    let detail = parts.next().unwrap_or("").trim().to_string();
+                    if !kind.is_empty() && !detail.is_empty() {
+                        let _ = tx.send(EngineEvent::GpuHealthWarning {
+                            tab_id,
+                            kind,
+                            domain,
+                            detail,
+                        });
+                    }
                 }
             } else if let Some(json_str) = text.strip_prefix("__ZYNKN_TR_REQ__:") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
-                    let lang = val.get("lang").and_then(|v| v.as_str()).unwrap_or("es").to_string();
-                    let offset = val.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                    let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                    let items: Vec<String> = val
-                        .get("items")
-                        .and_then(|v| v.as_array())
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                        .unwrap_or_default();
-                    let tx_bg = tx.clone();
-                    if total == 0 || items.is_empty() {
-                        let _ = tx_bg.send(EngineEvent::TranslationProgress {
-                            tab_id,
-                            lang,
-                            done: 0,
-                            total: 0,
-                            error: Some("Sin texto traducible".to_string()),
-                        });
-                    } else {
-                        std::thread::spawn(move || match crate::translate::translate_batch(&items, &lang) {
-                            Ok(translated) => {
-                                let _ = tx_bg.send(EngineEvent::TranslationBatchReady {
-                                    tab_id,
-                                    lang,
-                                    offset,
-                                    total,
-                                    translated,
-                                });
-                            }
-                            Err(err) => {
-                                let _ = tx_bg.send(EngineEvent::TranslationProgress {
-                                    tab_id,
-                                    lang,
-                                    done: 0,
-                                    total,
-                                    error: Some(err.to_string()),
-                                });
-                            }
-                        });
+                if json_str.len() <= 128 * 1024 {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                        let lang = val
+                            .get("lang")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("es")
+                            .chars()
+                            .take(16)
+                            .collect::<String>();
+                        let offset = val.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let items: Vec<String> = val
+                            .get("items")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .take(MAX_TR_ITEMS)
+                                    .filter_map(|x| x.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let tx_bg = tx.clone();
+                        if total == 0 || items.is_empty() {
+                            let _ = tx_bg.send(EngineEvent::TranslationProgress {
+                                tab_id,
+                                lang,
+                                done: 0,
+                                total: 0,
+                                error: Some("Sin texto traducible".to_string()),
+                            });
+                        } else if ACTIVE_TR_THREADS.fetch_add(1, Ordering::AcqRel) < MAX_TR_THREADS {
+                            std::thread::spawn(move || {
+                                let _guard = TrGuard;
+                                match crate::translate::translate_batch(&items, &lang) {
+                                    Ok(translated) => {
+                                        let _ = tx_bg.send(EngineEvent::TranslationBatchReady {
+                                            tab_id,
+                                            lang,
+                                            offset,
+                                            total,
+                                            translated,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        let _ = tx_bg.send(EngineEvent::TranslationProgress {
+                                            tab_id,
+                                            lang,
+                                            done: 0,
+                                            total,
+                                            error: Some(err.to_string()),
+                                        });
+                                    }
+                                }
+                            });
+                        } else {
+                            ACTIVE_TR_THREADS.fetch_sub(1, Ordering::AcqRel);
+                        }
                     }
                 }
             }
@@ -1983,11 +2139,46 @@ fn wire_webview_events(
             } else {
                 String::new()
             };
-            let name = Path::new(&orig_path)
+            let raw_name = Path::new(&orig_path)
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "descarga".to_string());
+            let name = sanitize_download_name(&raw_name);
+            let mut dl_uri_pw = PWSTR::null();
+            let dl_domain = if unsafe { op.Uri(&mut dl_uri_pw) }.is_ok() {
+                extract_domain_raw(&take_pwstr(dl_uri_pw))
+            } else {
+                String::new()
+            };
+            match classify_download_filename(&name) {
+                DownloadRisk::DoubleExtension(ext) => {
+                    unsafe {
+                        let _ = args.SetCancel(true);
+                        let _ = args.SetHandled(true);
+                    }
+                    let _ = tx.send(EngineEvent::SecurityWarning {
+                        tab_id,
+                        kind: "download_blocked".to_string(),
+                        domain: dl_domain,
+                        detail: format!(
+                            "Bloqueada descarga engañosa «{name}» (doble extensión terminada en .{ext})."
+                        ),
+                    });
+                    return Ok(());
+                }
+                DownloadRisk::Executable(ext) => {
+                    let _ = tx.send(EngineEvent::SecurityWarning {
+                        tab_id,
+                        kind: "download_exe".to_string(),
+                        domain: dl_domain,
+                        detail: format!(
+                            "Descarga ejecutable «{name}» (.{ext}). Ábrela solo si confías en el origen."
+                        ),
+                    });
+                }
+                DownloadRisk::Safe => {}
+            }
             let dir = sh
                 .lock()
                 .map(|s| s.downloads_dir.clone())
@@ -2200,9 +2391,45 @@ fn wire_webview_events(
         unsafe { let _ = wv15.add_FaviconChanged(&h, &mut token); }
     }
 
-    // Shield tracker blocking via WebResourceRequested
+    // ServerCertificateErrorDetected -> keep invalid TLS strictly blocked and notify UI
+    if let Ok(wv14) = webview.cast::<ICoreWebView2_14>() {
+        let tx = event_tx.clone();
+        let h = ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut uri = PWSTR::null();
+            let url = if unsafe { args.RequestUri(&mut uri) }.is_ok() {
+                take_pwstr(uri)
+            } else {
+                String::new()
+            };
+            let mut status = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            let _ = unsafe { args.ErrorStatus(&mut status) };
+            unsafe {
+                let _ = args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+            }
+            let dom = extract_domain_raw(&url);
+            let _ = tx.send(EngineEvent::SecurityWarning {
+                tab_id,
+                kind: "tls".to_string(),
+                domain: dom.clone(),
+                detail: format!("Certificado TLS no válido o caducado en {dom} (código {:?}). Conexión bloqueada.", status.0),
+            });
+            Ok(())
+        }));
+        unsafe { let _ = wv14.add_ServerCertificateErrorDetected(&h, &mut token); }
+    }
+
+    // Shield tracker blocking, 3P cookie stripping & Global Privacy Control (lock-free fast path!)
     {
-        let sh = shared.clone();
+        let (shield_flag, block_3pc_flag, blocked_counter, env_opt) = match shared.lock() {
+            Ok(s) => (
+                s.shield_enabled.clone(),
+                s.block_third_party_cookies.clone(),
+                s.blocked_requests.clone(),
+                s.env.clone(),
+            ),
+            Err(_) => return,
+        };
         let tx = event_tx.clone();
         unsafe {
             let _ = webview.AddWebResourceRequestedFilter(
@@ -2212,18 +2439,8 @@ fn wire_webview_events(
         }
         let h = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            let (shield_on, block_3pc, blocked_counter, env_opt) = match sh.lock() {
-                Ok(s) => (
-                    s.shield_enabled.load(Ordering::Relaxed),
-                    s.block_third_party_cookies.load(Ordering::Relaxed),
-                    s.blocked_requests.clone(),
-                    s.env.clone(),
-                ),
-                Err(_) => return Ok(()),
-            };
-            if !shield_on && !block_3pc {
-                return Ok(());
-            }
+            let shield_on = shield_flag.load(Ordering::Relaxed);
+            let block_3pc = block_3pc_flag.load(Ordering::Relaxed);
             let Ok(req) = (unsafe { args.Request() }) else {
                 return Ok(());
             };
@@ -2233,8 +2450,9 @@ fn wire_webview_events(
             } else {
                 String::new()
             };
-            if shield_on && is_tracker_url(&url) {
-                if let Some(env) = env_opt {
+            let is_http = url.starts_with("http://") || url.starts_with("https://");
+            if is_http && shield_on && is_tracker_url(&url) {
+                if let Some(ref env) = env_opt {
                     if let Ok(resp) = unsafe {
                         env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!("Content-Type: text/plain"))
                     } {
@@ -2245,16 +2463,24 @@ fn wire_webview_events(
                     }
                 }
             }
-            if block_3pc && (url.starts_with("http://") || url.starts_with("https://")) {
+            if is_http {
                 if let Ok(headers) = unsafe { req.Headers() } {
-                    let mut ref_pw = PWSTR::null();
-                    if unsafe { headers.GetHeader(w!("Referer"), &mut ref_pw) }.is_ok() {
-                        let referer = take_pwstr(ref_pw);
-                        let req_dom = extract_domain_raw(&url);
-                        let ref_dom = extract_domain_raw(&referer);
-                        if !req_dom.is_empty() && !ref_dom.is_empty() && !same_site_domain(&req_dom, &ref_dom) {
-                            unsafe {
-                                let _ = headers.RemoveHeader(w!("Cookie"));
+                    unsafe {
+                        let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
+                    }
+                    if block_3pc {
+                        let mut ref_pw = PWSTR::null();
+                        if unsafe { headers.GetHeader(w!("Referer"), &mut ref_pw) }.is_ok() {
+                            let referer = take_pwstr(ref_pw);
+                            let req_dom = extract_domain_raw(&url);
+                            let ref_dom = extract_domain_raw(&referer);
+                            if !req_dom.is_empty()
+                                && !ref_dom.is_empty()
+                                && !same_site_domain(&req_dom, &ref_dom)
+                            {
+                                unsafe {
+                                    let _ = headers.RemoveHeader(w!("Cookie"));
+                                }
                             }
                         }
                     }

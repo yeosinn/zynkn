@@ -413,12 +413,213 @@ pub fn default_downloads_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// Risk classification for downloaded filenames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadRisk {
+    Safe,
+    Executable(&'static str),
+    DoubleExtension(&'static str),
+}
+
+const DANGEROUS_EXTS: &[&str] = &[
+    "exe", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+    "hta", "scr", "lnk", "pif", "reg", "cpl", "dll", "jar", "iso", "img", "com",
+];
+
+const DECOY_EXTS: &[&str] = &[
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "jpg", "jpeg", "png", "gif",
+    "webp", "mp3", "mp4", "zip", "rar", "7z", "csv",
+];
+
+/// Sanitizes a suggested download filename against path traversal, reserved Windows device names,
+/// illegal filesystem characters, and trailing dots/spaces.
+pub fn sanitize_download_name(suggested_name: &str) -> String {
+    let base = suggested_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned = cleaned.trim_end_matches(['.', ' ']).trim().to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return "descarga".to_string();
+    }
+    let stem_upper = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        cleaned.insert(0, '_');
+    }
+    cleaned
+}
+
+/// Detects executable downloads and deceptive double extensions like `factura.pdf.exe`.
+pub fn classify_download_filename(name: &str) -> DownloadRisk {
+    let clean = sanitize_download_name(name).to_ascii_lowercase();
+    let parts: Vec<&str> = clean.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.len() < 2 {
+        return DownloadRisk::Safe;
+    }
+    let last = *parts.last().unwrap();
+    if let Some(&danger) = DANGEROUS_EXTS.iter().find(|&&e| e == last) {
+        if parts.len() >= 3 {
+            let prev = parts[parts.len() - 2];
+            if DECOY_EXTS.contains(&prev) {
+                return DownloadRisk::DoubleExtension(danger);
+            }
+        }
+        return DownloadRisk::Executable(danger);
+    }
+    DownloadRisk::Safe
+}
+
+/// Flags Punycode (`xn--`) and mixed-script IDN hostnames that may spoof trusted sites.
+pub fn detect_suspicious_idn(url: &str) -> Option<String> {
+    let host = extract_domain_raw(url);
+    if host.is_empty() {
+        return None;
+    }
+    if host.split('.').any(|label| label.starts_with("xn--")) {
+        return Some(format!("Dominio internacional codificado (Punycode): {host}"));
+    }
+    let has_latin = host.chars().any(|c| c.is_ascii_alphabetic());
+    let has_cyrillic_or_greek = host.chars().any(|c| {
+        let u = c as u32;
+        (0x0370..=0x03FF).contains(&u) || (0x0400..=0x04FF).contains(&u)
+    });
+    if has_latin && has_cyrillic_or_greek {
+        return Some(format!("Posible dominio homógrafo (alfabetos mezclados): {host}"));
+    }
+    None
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Converts a `file://` URL (stripping `?query` and `#hash`) into a normalized local `PathBuf`.
+pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let no_frag = url.split('#').next().unwrap_or(url);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    let rest = if let Some(r) = no_query.strip_prefix("file:///") {
+        r
+    } else if let Some(r) = no_query.strip_prefix("FILE:///") {
+        r
+    } else if let Some(r) = no_query.strip_prefix("file://localhost/") {
+        r
+    } else {
+        return None;
+    };
+    let decoded = percent_decode_utf8(rest);
+    if decoded.contains('\0') {
+        return None;
+    }
+    let normalized = decoded.replace('/', "\\");
+    let p = PathBuf::from(&normalized);
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(p)
+}
+
+fn normalize_cmp_path(p: &Path) -> String {
+    let raw = p
+        .canonicalize()
+        .unwrap_or_else(|_| p.to_path_buf())
+        .to_string_lossy()
+        .replace('/', "\\");
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Returns true ONLY when `source_url` points strictly to `<profile_dir>/welcome.html`.
+pub fn is_trusted_welcome_source(source_url: &str, profile_dir: &Path) -> bool {
+    let Some(src_path) = file_url_to_path(source_url) else {
+        return false;
+    };
+    let expected = profile_dir.join("welcome.html");
+    normalize_cmp_path(&src_path) == normalize_cmp_path(&expected)
+}
+
+/// If `source_url` points strictly inside `<extensions_dir>/<ext_id>/`, returns `<ext_id>`.
+pub fn extract_trusted_ext_id(source_url: &str, extensions_dir: &Path) -> Option<String> {
+    let src_path = file_url_to_path(source_url)?;
+    let src_cmp = normalize_cmp_path(&src_path);
+    let base_cmp = normalize_cmp_path(extensions_dir);
+    let prefix = format!("{base_cmp}\\");
+    let rel = src_cmp.strip_prefix(&prefix)?;
+    let (ext_id, rest) = rel.split_once('\\')?;
+    if ext_id.is_empty() || ext_id == "_shared" || rest.is_empty() {
+        return None;
+    }
+    if ext_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        Some(ext_id.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn unique_download_path(dir: &Path, suggested_name: &str) -> PathBuf {
-    let safe_name = Path::new(suggested_name)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "descarga".to_string());
+    let safe_name = sanitize_download_name(suggested_name);
     let candidate = dir.join(&safe_name);
     if !candidate.exists() {
         return candidate;
@@ -527,6 +728,11 @@ pub const WV2_INIT_WATCHER_JS: &str = r#"
 (function() {
   if (window.__zynknWv2Init) return;
   window.__zynknWv2Init = true;
+  try {
+    if (!navigator.globalPrivacyControl) {
+      Object.defineProperty(navigator, 'globalPrivacyControl', { value: true, configurable: false });
+    }
+  } catch (_) {}
   const emit = (msg) => {
     try {
       if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
@@ -621,3 +827,66 @@ pub const WV2_INIT_WATCHER_JS: &str = r#"
   }
 })();
 "#;
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_download_names_and_detects_risks() {
+        assert_eq!(sanitize_download_name("../../evil.exe"), "evil.exe");
+        assert_eq!(sanitize_download_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_download_name("file.exe. . "), "file.exe");
+        assert_eq!(sanitize_download_name("???"), "___");
+        assert_eq!(sanitize_download_name("..."), "descarga");
+        assert_eq!(classify_download_filename("reporte.pdf"), DownloadRisk::Safe);
+        assert_eq!(
+            classify_download_filename("setup.exe"),
+            DownloadRisk::Executable("exe")
+        );
+        assert_eq!(
+            classify_download_filename("factura.pdf.exe"),
+            DownloadRisk::DoubleExtension("exe")
+        );
+    }
+
+    #[test]
+    fn detects_punycode_and_mixed_script_idn() {
+        assert!(detect_suspicious_idn("https://github.com/yeosinn/zynkn").is_none());
+        assert!(detect_suspicious_idn("https://xn--pypal-4ve.com/login").is_some());
+        assert!(detect_suspicious_idn("https://p\u{0430}ypal.com/").is_some());
+    }
+
+    #[test]
+    fn validates_trusted_ipc_sources_strictly() {
+        let prof = Path::new(r"C:\Users\Test\ZynkN\.zynkn-profile");
+        let exts = prof.join("extensions");
+        assert!(is_trusted_welcome_source(
+            "file:///C:/Users/Test/ZynkN/.zynkn-profile/welcome.html?step=2",
+            prof
+        ));
+        assert!(!is_trusted_welcome_source("https://evil.example/welcome.html", prof));
+        assert!(!is_trusted_welcome_source(
+            "file:///C:/Users/Test/Downloads/welcome.html",
+            prof
+        ));
+        assert_eq!(
+            extract_trusted_ext_id(
+                "file:///C:/Users/Test/ZynkN/.zynkn-profile/extensions/youtube-zen/popup.html?theme=midnight",
+                &exts
+            )
+            .as_deref(),
+            Some("youtube-zen")
+        );
+        assert!(extract_trusted_ext_id(
+            "file:///C:/Users/Test/ZynkN/.zynkn-profile/extensions/../evil/popup.html",
+            &exts
+        )
+        .is_none());
+        assert!(extract_trusted_ext_id(
+            "https://evil.example/extensions/youtube-zen/popup.html",
+            &exts
+        )
+        .is_none());
+    }
+}
