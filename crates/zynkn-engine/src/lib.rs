@@ -8,6 +8,7 @@ pub mod error_pages;
 pub mod extensions;
 pub mod importer;
 pub mod metrics;
+pub mod phishing;
 pub mod shared;
 pub mod translate;
 pub mod vault;
@@ -655,6 +656,10 @@ fn default_restore_last_tab() -> bool {
     true
 }
 
+fn default_phishing_shield() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NetworkPrivacyConfig {
     #[serde(default)]
@@ -669,6 +674,8 @@ pub struct NetworkPrivacyConfig {
     pub show_close_tab_toast: bool,
     #[serde(default = "default_restore_last_tab")]
     pub restore_last_tab: bool,
+    #[serde(default = "default_phishing_shield")]
+    pub phishing_shield_enabled: bool,
 }
 
 impl Default for NetworkPrivacyConfig {
@@ -680,6 +687,7 @@ impl Default for NetworkPrivacyConfig {
             hardware_acceleration: true,
             show_close_tab_toast: false,
             restore_last_tab: true,
+            phishing_shield_enabled: true,
         }
     }
 }

@@ -819,6 +819,16 @@ impl CefEngine {
         }
     }
 
+    pub fn set_phishing_shield_enabled(&self, _enabled: bool) {}
+
+    pub fn phishing_db_count(&self) -> usize {
+        0
+    }
+
+    pub fn reload_phishing_db(&self, _profile_dir: &Path) -> usize {
+        0
+    }
+
     pub fn set_https_only_enabled(&self, enabled: bool) {
         if let Ok(shared) = self.shared.lock() {
             shared.https_only_enabled.store(enabled, Ordering::Relaxed);

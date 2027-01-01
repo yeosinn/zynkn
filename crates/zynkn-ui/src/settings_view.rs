@@ -892,8 +892,8 @@ fn render_privacy(
                 )
                 .child(toggle_item(
                     "sp-shield",
-                    "Escudo: anuncios, rastreadores, phishing y criptomineros",
-                    "Bloquea redes de ads, tracking, mineros y dominios phishing antes de conectar. Windows Defender protege archivos locales.",
+                    "Bloqueador de anuncios, rastreadores y criptomineros",
+                    "Bloquea redes de publicidad, tracking y mineros de criptomonedas.",
                     shell.shield_enabled,
                     accent,
                     cx,
@@ -903,6 +903,80 @@ fn render_privacy(
                         cx.notify();
                     },
                 ))
+                .child(toggle_item(
+                    "sp-phishing-shield",
+                    "Escudo Anti-Phishing (independiente del AdBlock)",
+                    "Analiza en local suplantación de marcas, homógrafos, trucos «@» y la lista MIT Phishing.Database antes de cargar la página.",
+                    shell.network_cfg.phishing_shield_enabled,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        let next = !s.network_cfg.phishing_shield_enabled;
+                        s.network_cfg.phishing_shield_enabled = next;
+                        s.network_cfg.save(&crate::resolve_profile_dir());
+                        s.engine.set_phishing_shield_enabled(next);
+                        cx.notify();
+                    },
+                ))
+                .child({
+                    let db_count = shell.engine.phishing_db_count();
+                    let busy = shell.phishing_updating;
+                    let status_opt = shell.phishing_status_msg.clone();
+                    div()
+                        .pl(px(2.0))
+                        .pb(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!(
+                                            "Base local: {} dominios phishing (sin telemetría)",
+                                            db_count
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("sp-phishing-update")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.update_phishing_database(cx);
+                                        }))
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgba((accent << 8) | 0x26))
+                                        .border_1()
+                                        .border_color(rgb(accent))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .child(if busy {
+                                            "Actualizando…"
+                                        } else {
+                                            "Actualizar lista MIT"
+                                        }),
+                                ),
+                        )
+                        .when_some(status_opt, |el, (msg, ok)| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if ok { 0x34D399 } else { 0xFB7185 }))
+                                    .child(msg),
+                            )
+                        })
+                })
                 .child(toggle_item(
                     "sp-https",
                     "Forzar HTTPS automático",
@@ -4030,7 +4104,26 @@ pub(crate) fn default_downloads_dir_str() -> String {
 pub(crate) fn open_path_in_shell(path: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
+        let trimmed = path.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || lower.contains("://")
+            || lower.starts_with("javascript:")
+            || lower.starts_with("vbscript:")
+        {
+            return;
+        }
+        let p = std::path::Path::new(trimmed);
+        if !p.exists() {
+            return;
+        }
+        if p.is_file() {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{trimmed}"))
+                .spawn();
+        } else {
+            let _ = std::process::Command::new("explorer").arg(trimmed).spawn();
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {

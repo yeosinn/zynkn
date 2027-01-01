@@ -6,6 +6,7 @@
 #![cfg(target_os = "windows")]
 
 use crate::error_pages::{ErrorPageKind, build_error_page_html, build_http_error_overlay_js};
+use crate::phishing::PhishingDb;
 use crate::extensions::{
     LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions,
     url_matches_pattern,
@@ -126,6 +127,8 @@ struct SharedState {
     extensions: Vec<LoadedExtension>,
     disabled_extensions: HashSet<String>,
     shield_enabled: Arc<AtomicBool>,
+    phishing_shield_enabled: Arc<AtomicBool>,
+    phishing_db: Arc<Mutex<PhishingDb>>,
     https_only_enabled: Arc<AtomicBool>,
     block_third_party_cookies: Arc<AtomicBool>,
     blocked_requests: Arc<AtomicU64>,
@@ -168,6 +171,7 @@ impl WebView2Engine {
         );
 
         let net_cfg = crate::NetworkPrivacyConfig::load(cache_dir);
+        let phishing_db = PhishingDb::load(cache_dir);
         let site_perms = SitePermissionsConfig::load(cache_dir);
         let env = create_shared_environment(&user_data_dir, &net_cfg)?;
         let (event_tx, event_rx) = mpsc::channel();
@@ -198,6 +202,8 @@ impl WebView2Engine {
                 extensions,
                 disabled_extensions: HashSet::new(),
                 shield_enabled: Arc::new(AtomicBool::new(true)),
+                phishing_shield_enabled: Arc::new(AtomicBool::new(net_cfg.phishing_shield_enabled)),
+                phishing_db: Arc::new(Mutex::new(phishing_db)),
                 https_only_enabled: Arc::new(AtomicBool::new(false)),
                 block_third_party_cookies: Arc::new(AtomicBool::new(
                     net_cfg.block_third_party_cookies,
@@ -475,6 +481,8 @@ impl WebView2Engine {
                 extensions: s.extensions.clone(),
                 disabled_extensions: s.disabled_extensions.clone(),
                 shield_enabled: s.shield_enabled.clone(),
+                phishing_shield_enabled: s.phishing_shield_enabled.clone(),
+                phishing_db: s.phishing_db.clone(),
                 https_only_enabled: s.https_only_enabled.clone(),
                 block_third_party_cookies: s.block_third_party_cookies.clone(),
                 blocked_requests: s.blocked_requests.clone(),
@@ -1085,6 +1093,31 @@ impl WebView2Engine {
         }
     }
 
+    pub fn set_phishing_shield_enabled(&self, enabled: bool) {
+        if let Ok(s) = self.shared.lock() {
+            s.phishing_shield_enabled.store(enabled, Ordering::Relaxed);
+        }
+    }
+
+    pub fn phishing_db_count(&self) -> usize {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.phishing_db.lock().ok().map(|d| d.len()))
+            .unwrap_or(0)
+    }
+
+    pub fn reload_phishing_db(&self, profile_dir: &Path) -> usize {
+        let fresh = PhishingDb::load(profile_dir);
+        let count = fresh.len();
+        if let Ok(s) = self.shared.lock() {
+            if let Ok(mut db) = s.phishing_db.lock() {
+                *db = fresh;
+            }
+        }
+        count
+    }
+
     pub fn set_https_only_enabled(&self, enabled: bool) {
         if let Ok(s) = self.shared.lock() {
             s.https_only_enabled.store(enabled, Ordering::Relaxed);
@@ -1309,7 +1342,6 @@ fn create_shared_environment(
     let mut args = vec![
         "--lang=es".to_string(),
         "--disable-background-networking".to_string(),
-        "--disable-component-update".to_string(),
         format!("--enable-features={}", features.join(",")),
     ];
     if !net_cfg.hardware_acceleration {
@@ -1320,9 +1352,10 @@ fn create_shared_environment(
         args.push("--dns-over-https-mode=secure".to_string());
         args.push(format!("--dns-over-https-templates={tpl}"));
     }
-    let proxy = net_cfg.proxy_url.trim();
-    if !proxy.is_empty() {
-        args.push(format!("--proxy-server={proxy}"));
+    if let Some(valid_proxy) = zynkn_core::validate_proxy_url(&net_cfg.proxy_url) {
+        args.push(format!("--proxy-server={valid_proxy}"));
+    } else if !net_cfg.proxy_url.trim().is_empty() {
+        tracing::warn!("Ignoring invalid proxy_url to prevent Chromium CLI flag injection");
     }
     unsafe {
         options.set_additional_browser_arguments(args.join(" "));
@@ -1600,6 +1633,43 @@ fn wire_webview_events(
                 unsafe {
                     let _ = args.SetCancel(true);
                     let _ = wv.Navigate(&HSTRING::from(upgraded.as_str()));
+                }
+                return Ok(());
+            }
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let phishing_on = sh
+                    .lock()
+                    .map(|s| s.phishing_shield_enabled.load(Ordering::Relaxed))
+                    .unwrap_or(true);
+                if phishing_on {
+                    let verdict = sh
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.phishing_db.lock().ok().map(|db| db.check_url(&url)));
+                    if let Some(v) = verdict.filter(|v| v.is_blocked()) {
+                        let reason = v.reason().unwrap_or_default();
+                        let html = build_error_page_html(
+                            ErrorPageKind::PhishingBlocked,
+                            &url,
+                            &reason,
+                        );
+                        unsafe {
+                            let _ = args.SetCancel(true);
+                            let _ = wv.NavigateToString(&HSTRING::from(html.as_str()));
+                        }
+                        let _ = tx.send(EngineEvent::SecurityWarning {
+                            tab_id,
+                            kind: "phishing".to_string(),
+                            domain: extract_domain_raw(&url),
+                            detail: reason,
+                        });
+                        return Ok(());
+                    }
+                }
+            }
+            if !zynkn_core::is_safe_navigation_url(&url) {
+                unsafe {
+                    let _ = args.SetCancel(true);
                 }
                 return Ok(());
             }

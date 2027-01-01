@@ -62,17 +62,25 @@ pub enum DohProvider {
     #[default]
     Auto,
     Cloudflare,
+    CloudflareSecurity,
     Quad9,
     AdGuard,
 }
 
 impl DohProvider {
-    pub const ALL: &[Self] = &[Self::Auto, Self::Cloudflare, Self::Quad9, Self::AdGuard];
+    pub const ALL: &[Self] = &[
+        Self::Auto,
+        Self::Cloudflare,
+        Self::CloudflareSecurity,
+        Self::Quad9,
+        Self::AdGuard,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Automático (Sistema)",
             Self::Cloudflare => "Cloudflare (1.1.1.1)",
+            Self::CloudflareSecurity => "Cloudflare Seguridad (1.1.1.2)",
             Self::Quad9 => "Quad9 (Seguridad)",
             Self::AdGuard => "AdGuard DNS (Anti-ads)",
         }
@@ -82,6 +90,7 @@ impl DohProvider {
         match self {
             Self::Auto => None,
             Self::Cloudflare => Some("https://cloudflare-dns.com/dns-query"),
+            Self::CloudflareSecurity => Some("https://security.cloudflare-dns.com/dns-query"),
             Self::Quad9 => Some("https://dns.quad9.net/dns-query"),
             Self::AdGuard => Some("https://dns.adguard-dns.com/dns-query"),
         }
@@ -413,10 +422,93 @@ pub fn normalize_omnibox_input(raw: &str) -> String {
     normalize_omnibox_input_with_engine(raw, SearchEngine::DuckDuckGo)
 }
 
+/// Rejects dangerous executable/script URI schemes (`javascript:`, `vbscript:`, `blob:`).
+pub fn is_safe_navigation_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    !(lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("blob:"))
+}
+
+/// Validates a Chromium `--proxy-server` value strictly to prevent CLI argument injection.
+pub fn validate_proxy_url(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 256 {
+        return None;
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | ';' | '`'))
+        || s.starts_with('-')
+    {
+        return None;
+    }
+    let (scheme, rest) = s.split_once("://")?;
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "socks4" | "socks5") {
+        return None;
+    }
+    if rest.is_empty() || rest.contains('/') || rest.contains('@') {
+        return None;
+    }
+    let host_ok = rest.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']')
+    });
+    host_ok.then(|| s.to_string())
+}
+
+/// Requires `https://` for remote sync/AI endpoints; allows `http://` only for loopback hosts.
+pub fn validate_https_or_local_url(raw: &str) -> Result<String, String> {
+    let s = raw.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return Err("La URL no puede estar vacía.".to_string());
+    }
+    if s.starts_with("https://") {
+        return Ok(s.to_string());
+    }
+    if let Some(rest) = s.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or("");
+        let h = if host.starts_with('[') {
+            host.split(']').next().unwrap_or("").trim_start_matches('[')
+        } else {
+            host.split(':').next().unwrap_or(host)
+        }
+        .to_ascii_lowercase();
+        if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+            return Ok(s.to_string());
+        }
+        return Err("Por seguridad, los servidores remotos deben usar https:// (http:// solo en localhost).".to_string());
+    }
+    Err("La URL debe comenzar por https:// (o http://localhost).".to_string())
+}
+
+/// Validates a strict `MAJOR.MINOR.PATCH` version string to prevent updater path traversal.
+pub fn is_valid_semver(version: &str) -> bool {
+    let v = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Validates that an update download URL belongs strictly to ZynkN's official HTTPS hosts.
+pub fn is_allowed_update_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://github.com/yeosinn/zynkn/releases/")
+        || lower.starts_with("https://n.zynkapp.es/")
+}
+
+/// Validates a 64-character hexadecimal SHA-256 digest.
+pub fn is_valid_sha256_hex(hex: &str) -> bool {
+    let h = hex.trim();
+    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Normalizes user input from the omnibox using the selected `SearchEngine`.
 pub fn normalize_omnibox_input_with_engine(raw: &str, engine: SearchEngine) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
+        return engine.home_url().to_string();
+    }
+    if !is_safe_navigation_url(trimmed) {
         return engine.home_url().to_string();
     }
     if trimmed.starts_with("http://")
@@ -828,5 +920,21 @@ mod tests {
         assert!(!ThemePreset::ObsidianOled.palette().is_light);
         assert!(DohProvider::Auto.template().is_none());
         assert!(DohProvider::Cloudflare.template().unwrap().starts_with("https://"));
+        assert!(DohProvider::CloudflareSecurity.template().unwrap().contains("security.cloudflare-dns.com"));
+        assert!(!is_safe_navigation_url("javascript:alert(1)"));
+        assert!(!is_safe_navigation_url("vbscript:msgbox(1)"));
+        assert!(is_safe_navigation_url("https://github.com/yeosinn/zynkn"));
+        assert!(validate_proxy_url("socks5://127.0.0.1:9050").is_some());
+        assert!(validate_proxy_url("http://127.0.0.1:8080 --no-sandbox").is_none());
+        assert!(validate_proxy_url("--disable-web-security").is_none());
+        assert!(validate_https_or_local_url("https://n.zynkapp.es").is_ok());
+        assert!(validate_https_or_local_url("http://127.0.0.1:11434").is_ok());
+        assert!(validate_https_or_local_url("http://evil.example").is_err());
+        assert!(is_valid_semver("0.6.4"));
+        assert!(!is_valid_semver("..\\evil"));
+        assert!(is_allowed_update_url("https://github.com/yeosinn/zynkn/releases/latest/download/ZynkN-Setup-v0.6.4-win64.exe"));
+        assert!(!is_allowed_update_url("https://evil.example/setup.exe"));
+        assert!(is_valid_sha256_hex("d13ac90fd96b77e7d0cda4fc72a2b9b1dcb53831afc3641dc73e691682cbb727"));
+        assert!(!is_valid_sha256_hex("deadbeef"));
     }
 }

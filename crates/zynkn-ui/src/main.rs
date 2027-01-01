@@ -17,6 +17,7 @@ mod popups;
 mod power_features;
 mod settings_view;
 mod system_view;
+mod win_dialogs;
 
 use command_palette::{
     CMD_PALETTE_HEIGHT, CMD_PALETTE_WIDTH, CommandPalettePopup, FIND_POPUP_HEIGHT,
@@ -526,6 +527,8 @@ pub(crate) struct ZynknShell {
     pub(crate) shield_enabled: bool,
     pub(crate) https_only_enabled: bool,
     pub(crate) blocked_requests: u64,
+    pub(crate) phishing_status_msg: Option<(String, bool)>,
+    pub(crate) phishing_updating: bool,
     pub(crate) settings_page: Option<SettingsSection>,
     pub(crate) sync_server_url: String,
     pub(crate) sync_email: String,
@@ -1064,6 +1067,8 @@ impl ZynknShell {
             shield_enabled,
             https_only_enabled,
             blocked_requests: 0,
+            phishing_status_msg: None,
+            phishing_updating: false,
             settings_page: None,
             sync_server_url,
             sync_email,
@@ -2454,6 +2459,13 @@ impl ZynknShell {
     fn spawn_ai_request(&mut self, sys_prompt: &'static str, user_prompt: String, cx: &mut Context<Self>) {
         let prov = self.ai_provider.clone();
         let ep = self.ai_endpoint.clone();
+        if prov != "gemini" && prov != "anthropic" && !ep.trim().is_empty() {
+            if let Err(msg) = zynkn_core::validate_https_or_local_url(&ep) {
+                self.ai_status = Some((msg, false));
+                cx.notify();
+                return;
+            }
+        }
         let model = self.ai_model.clone();
         let api_key = self.ai_keys_saved.get(&prov).cloned().unwrap_or_default();
         self.ai_busy = true;
@@ -2574,12 +2586,7 @@ impl ZynknShell {
                 let path = cx
                     .background_executor()
                     .spawn(async move {
-                        let ps = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'JSON (*.json)|*.json'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
-                        std::process::Command::new("powershell")
-                            .args(["-NoProfile", "-Command", ps])
-                            .output()
-                            .ok()
-                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        win_dialogs::pick_file_native("Importar tema JSON", "JSON", "*.json")
                             .unwrap_or_default()
                     })
                     .await;
@@ -2904,16 +2911,11 @@ impl ZynknShell {
                 let picked = cx
                     .background_executor()
                     .spawn(async move {
-                        let script = format!(
-                            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.SelectedPath = '{}'; if ($d.ShowDialog() -eq 'OK') {{ $d.SelectedPath }}",
-                            cur.replace('\'', "''")
-                        );
-                        std::process::Command::new("powershell")
-                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
-                            .output()
-                            .ok()
-                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                            .filter(|s| !s.is_empty())
+                        win_dialogs::pick_folder_native(
+                            "Seleccionar carpeta de descargas",
+                            Some(&cur),
+                        )
+                        .ok()
                     })
                     .await;
                 if let Some(dir) = picked {
@@ -3273,13 +3275,12 @@ impl ZynknShell {
                 let picked = cx
                     .background_executor()
                     .spawn(async move {
-                        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Userscripts y estilos (*.user.js;*.js;*.user.css;*.css)|*.user.js;*.js;*.user.css;*.css'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
-                        std::process::Command::new("powershell")
-                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script])
-                            .output()
-                            .ok()
-                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                            .filter(|s| !s.is_empty())
+                        win_dialogs::pick_file_native(
+                            "Importar userscript o estilo",
+                            "Userscripts y estilos",
+                            "*.user.js;*.js;*.user.css;*.css",
+                        )
+                        .ok()
                     })
                     .await;
                 let Some(file_path) = picked else {
@@ -4092,13 +4093,39 @@ impl ZynknShell {
         let Some(upd) = self.available_update.clone() else {
             return;
         };
-        let Some(url) = upd.url.clone().filter(|u| u.starts_with("https://")) else {
-            self.update_status_msg = Some(("El manifiesto no incluye URL HTTPS válida.".to_string(), false));
+        let Some(url) = upd
+            .url
+            .clone()
+            .filter(|u| zynkn_core::is_allowed_update_url(u))
+        else {
+            self.update_status_msg = Some((
+                "URL de actualización rechazada (solo HTTPS oficial de ZynkN).".to_string(),
+                false,
+            ));
             cx.notify();
             return;
         };
-        let sha = upd.sha256.clone();
+        let Some(sha) = upd
+            .sha256
+            .clone()
+            .filter(|s| zynkn_core::is_valid_sha256_hex(s))
+        else {
+            self.update_status_msg = Some((
+                "Manifiesto sin SHA-256 válido (64 hex). Actualización rechazada.".to_string(),
+                false,
+            ));
+            cx.notify();
+            return;
+        };
         let ver = upd.version.clone();
+        if !zynkn_core::is_valid_semver(&ver) {
+            self.update_status_msg = Some((
+                "Versión inválida en manifiesto de actualización.".to_string(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
         let dest = std::env::temp_dir().join(format!("ZynkN-Setup-v{ver}-win64.exe"));
         self.update_downloading = true;
         self.update_status_msg = Some((
@@ -4111,7 +4138,7 @@ impl ZynknShell {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    zynkn_engine::cloud::download_update_installer(&url, &dest_clone, sha.as_deref())
+                    zynkn_engine::cloud::download_update_installer(&url, &dest_clone, Some(&sha))
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -4372,8 +4399,68 @@ impl ZynknShell {
         cx.notify();
     }
 
+    pub(crate) fn update_phishing_database(&mut self, cx: &mut Context<Self>) {
+        if self.phishing_updating {
+            return;
+        }
+        self.phishing_updating = true;
+        self.phishing_status_msg = Some((
+            "Descargando lista MIT (Phishing.Database)…".to_string(),
+            true,
+        ));
+        cx.notify();
+        let prof = resolve_profile_dir();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let raw = zynkn_engine::cloud::fetch_phishing_feed_text(
+                        zynkn_engine::phishing::PHISHING_DATABASE_URL,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    zynkn_engine::phishing::PhishingDb::compile_from_domain_text(&prof, &raw)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.phishing_updating = false;
+                match res {
+                    Ok(count) => {
+                        let loaded = s.engine.reload_phishing_db(&resolve_profile_dir());
+                        s.phishing_status_msg = Some((
+                            format!(
+                                "Lista actualizada: {loaded} dominios phishing indexados (100 % local, sin telemetría)."
+                            ),
+                            true,
+                        ));
+                        s.push_toast(
+                            ToastSeverity::Info,
+                            "Base anti-phishing actualizada",
+                            format!("{count} dominios verificados localmente."),
+                            None,
+                            Some(Duration::from_secs(6)),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        s.phishing_status_msg =
+                            Some((format!("No se pudo actualizar: {err}"), false));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn register_sync_account(&mut self, cx: &mut Context<Self>) {
-        let base = self.sync_server_url.clone();
+        let base = match zynkn_core::validate_https_or_local_url(&self.sync_server_url) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.sync_status_msg = Some((msg, false));
+                cx.notify();
+                return;
+            }
+        };
         let email = self.sync_email.trim().to_string();
         let pass = self.sync_password_input.clone();
         if !email.contains('@') || pass.len() < 8 {
@@ -4419,7 +4506,14 @@ impl ZynknShell {
     }
 
     pub(crate) fn login_sync_account(&mut self, cx: &mut Context<Self>) {
-        let base = self.sync_server_url.clone();
+        let base = match zynkn_core::validate_https_or_local_url(&self.sync_server_url) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.sync_status_msg = Some((msg, false));
+                cx.notify();
+                return;
+            }
+        };
         let email = self.sync_email.trim().to_string();
         let pass = self.sync_password_input.clone();
         if !email.contains('@') || pass.is_empty() {
@@ -5100,6 +5194,7 @@ impl ZynknShell {
             "doh" => {
                 let prov = match val.get("value").and_then(|v| v.as_str()).unwrap_or("") {
                     "cloudflare" => zynkn_core::DohProvider::Cloudflare,
+                    "cloudflare_security" => zynkn_core::DohProvider::CloudflareSecurity,
                     "quad9" => zynkn_core::DohProvider::Quad9,
                     "adguard" => zynkn_core::DohProvider::AdGuard,
                     _ => zynkn_core::DohProvider::Auto,
@@ -5903,6 +5998,11 @@ impl ZynknShell {
                     };
                     if should_show {
                         let (sev, title, ttl) = match kind.as_str() {
+                            "phishing" => (
+                                ToastSeverity::Critical,
+                                "Sitio de phishing bloqueado",
+                                Some(Duration::from_secs(14)),
+                            ),
                             "tls" => (
                                 ToastSeverity::Critical,
                                 "Conexión insegura bloqueada",
@@ -6996,7 +7096,12 @@ impl ZynknShell {
             self.open_settings_section(SettingsSection::Bookmarks, cx);
             return;
         }
-        let resolved = if lower == "zynkn://inicio" || lower == "zynkn://home" {
+        let resolved = if lower == "zynkn://juego" || lower == "zynkn://arcade" || lower == "zynkn://game" {
+            let p = resolve_profile_dir().join("game.html");
+            let _ = std::fs::write(&p, zynkn_engine::error_pages::build_game_page_html());
+            let norm = p.to_string_lossy().replace('\\', "/");
+            format!("file:///{norm}")
+        } else if lower == "zynkn://inicio" || lower == "zynkn://home" {
             format_welcome_url(
                 &self.welcome_url,
                 self.search_engine,
@@ -9333,6 +9438,9 @@ pub(crate) fn extract_domain(url: &str) -> String {
         if base.ends_with("/welcome.html") || base == "file:///welcome.html" {
             return "zynkn://inicio".to_string();
         }
+        if base.ends_with("/game.html") || base == "file:///game.html" {
+            return "zynkn://juego".to_string();
+        }
         return "Archivo local".to_string();
     }
     let without_scheme = url
@@ -9866,6 +9974,7 @@ fn format_onboarding_url(
     };
     let doh_name = match doh {
         zynkn_core::DohProvider::Cloudflare => "cloudflare",
+        zynkn_core::DohProvider::CloudflareSecurity => "cloudflare_security",
         zynkn_core::DohProvider::Quad9 => "quad9",
         zynkn_core::DohProvider::AdGuard => "adguard",
         zynkn_core::DohProvider::Auto => "auto",
@@ -9899,24 +10008,10 @@ fn ensure_welcome_page(profile_dir: &PathBuf) -> (String, String) {
 
 #[cfg(target_os = "windows")]
 fn open_file_dialog_win(title: &str, filter: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let t = title.replace('\'', "''");
-    let f = filter.replace('\'', "''");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{t}'; $d.Filter = '{f}'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}"
-    );
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("No se pudo abrir el selector: {e}"))?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() {
-        Err("CANCELLED".to_string())
-    } else {
-        Ok(path)
-    }
+    let mut parts = filter.split('|');
+    let label = parts.next().unwrap_or("Archivos");
+    let spec = parts.next().unwrap_or("*.*");
+    win_dialogs::pick_file_native(title, label, spec)
 }
 
 pub(crate) fn error_log_path() -> PathBuf {

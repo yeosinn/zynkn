@@ -21,7 +21,6 @@ zynkn-core.workspace = true
 zynkn-engine.workspace = true
 zynkn-storage.workspace = true
 zynkn-ai.workspace = true
-zynkn-agent.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true

@@ -145,6 +145,16 @@ fn is_private_or_reserved_host(host: &str) -> bool {
     false
 }
 
+/// Downloads a large HTTPS phishing domain feed (capped at 25 MB) for local hash compilation.
+pub fn fetch_phishing_feed_text(url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        bail!("El feed anti-phishing solo se descarga por HTTPS.");
+    }
+    let bytes = http_request_extra_opts(trimmed, "GET", &[], None, true, 25 * 1024 * 1024)?;
+    String::from_utf8(bytes).context("El feed anti-phishing no es UTF-8 válido")
+}
+
 /// Checks if a URL host is allowed by a userscript's `@connect` allowlist.
 /// Unconditionally blocks cloud metadata endpoints and blocks all private/loopback/reserved
 /// hosts under `*` (including IPv4-mapped IPv6, link-local, CGNAT, and `localhost.`).
@@ -581,15 +591,20 @@ pub fn download_update_installer(
             let _ = std::fs::remove_file(&tmp_path);
             bail!("Archivo de actualización incompleto ({total_bytes} bytes).");
         }
-        if let Some(exp) = expected_sha256.filter(|s| !s.trim().is_empty()) {
-            let Some(got) = computed_hex else {
-                let _ = std::fs::remove_file(&tmp_path);
-                bail!("No se pudo verificar el hash SHA-256 de la descarga.");
-            };
-            if !got.eq_ignore_ascii_case(exp.trim()) {
-                let _ = std::fs::remove_file(&tmp_path);
-                bail!("SHA-256 no coincide (descarga rechazada por seguridad).");
-            }
+        let exp = expected_sha256
+            .map(str::trim)
+            .filter(|s| zynkn_core::is_valid_sha256_hex(s));
+        let Some(exp_hex) = exp else {
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("Falta un SHA-256 válido (64 hex) en el manifiesto de actualización.");
+        };
+        let Some(got) = computed_hex else {
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("No se pudo verificar el hash SHA-256 de la descarga.");
+        };
+        if !got.eq_ignore_ascii_case(exp_hex) {
+            let _ = std::fs::remove_file(&tmp_path);
+            bail!("SHA-256 no coincide (descarga rechazada por seguridad).");
         }
     }
 

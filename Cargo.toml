@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -39,6 +39,8 @@ windows = { version = "0.62", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -46,7 +48,6 @@ zynkn-core = { path = "crates/zynkn-core" }
 zynkn-engine = { path = "crates/zynkn-engine" }
 zynkn-storage = { path = "crates/zynkn-storage" }
 zynkn-ai = { path = "crates/zynkn-ai" }
-zynkn-agent = { path = "crates/zynkn-agent" }
 
 [profile.release]
 opt-level = 3
