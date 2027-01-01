@@ -2,146 +2,161 @@
   <img src="docs/assets/zynkn-hero.jpg" alt="ZynkN Banner" width="100%" />
 
   <br />
+  <br />
 
   <img src="docs/assets/zynkn-256.png" alt="ZynkN Icon" width="76" />
 
   <h1>ZynkN</h1>
 
-  <p><strong>Navegador de escritorio nativo en Rust a 120 FPS con Edge WebView2 (Windows), soporte H.264/AAC/Widevine DRM, bajo consumo de RAM, bóveda DPAPI y ZynkN Cloud.</strong></p>
-
   <p>
-    <a href="https://n.zynkapp.es/"><img src="https://img.shields.io/badge/web-n.zynkapp.es-8B7CFF?style=flat-square" alt="Web" /></a>
-    <a href="https://github.com/yeosinn/zynkn/releases/latest"><img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform" /></a>
-    <img src="https://img.shields.io/badge/Rust-2024-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
-    <img src="https://img.shields.io/badge/UI-GPUI%200.3%20(D3D11)-8B7CFF?style=flat-square" alt="GPUI" />
-    <img src="https://img.shields.io/badge/Engine-WebView2%20%7C%20CEF%20158-22D3EE?style=flat-square" alt="WebView2 | CEF 158" />
-    <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-lightgrey?style=flat-square" alt="License" />
+    <strong>Navegador de escritorio nativo en Rust a 120 FPS.</strong><br />
+    UI en GPU con <code>GPUI</code> (Direct3D 11), motor Edge WebView2 en Windows (H.264 / AAC / Widevine DRM),<br />
+    defensas de seguridad reales, bajo consumo de memoria y cero telemetría.
   </p>
 
   <p>
-    <a href="https://n.zynkapp.es/">Página oficial</a> •
-    <a href="https://github.com/yeosinn/zynkn/releases/latest">Descargar</a> •
-    <a href="#características">Características</a> •
-    <a href="#seguridad-y-contraseñas">Seguridad y contraseñas</a> •
-    <a href="#rendimiento-verificado">Rendimiento</a> •
+    <a href="https://github.com/yeosinn/zynkn/releases/latest"><img src="https://img.shields.io/github/v/release/yeosinn/zynkn?label=release&color=8B7CFF&style=flat-square" alt="Latest Release" /></a>
+    <a href="https://github.com/yeosinn/zynkn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yeosinn/zynkn/ci.yml?branch=main&label=CI&style=flat-square" alt="CI Status" /></a>
+    <a href="https://n.zynkapp.es/"><img src="https://img.shields.io/badge/web-n.zynkapp.es-22D3EE?style=flat-square" alt="Web" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Rust-2024-F97316?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
+    <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-64748B?style=flat-square" alt="License" />
+  </p>
+
+  <p>
+    <a href="https://github.com/yeosinn/zynkn/releases/latest"><strong>Descargar v0.6.3</strong></a> •
+    <a href="https://n.zynkapp.es/">Web oficial</a> •
+    <a href="#capturas">Capturas</a> •
+    <a href="#por-qué-zynkn">Funciones</a> •
+    <a href="#seguridad-y-privacidad">Seguridad</a> •
     <a href="#compilar-desde-código">Compilar</a>
   </p>
 </div>
 
 ---
 
-## ¿Qué es ZynkN?
+## Capturas
 
-**ZynkN** combina una interfaz GPU nativa construida con **`GPUI` (Direct3D 11 a 120 FPS)** con **Microsoft Edge WebView2** por defecto en Windows (**H.264 / AAC para Twitch, X e Instagram, Widevine DRM para Netflix/Spotify, parches automáticos e instalador ligero**), conservando **`cef-backend` (`CEF 158`)** detrás de una feature de Cargo para **Linux** y respaldo.
+<table>
+  <tr>
+    <td width="50%"><img src="website/assets/shot-vista.jpg" alt="Vista dividida 50/50, Dock lateral y Glance" /><br /><sub><strong>Multitarea flotante:</strong> Split 50/50, Dock lateral y Glance (<code>Alt+Clic</code>)</sub></td>
+    <td width="50%"><img src="website/assets/shot-daylight.jpg" alt="Estudio de 6 temas en vivo incluyendo Daylight Claro" /><br /><sub><strong>6 temas en vivo:</strong> Midnight, OLED, Nord, Catppuccin, Cyber y Daylight</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="website/assets/shot-groups.jpg" alt="Grupos cápsula y auto-sleep" /><br /><sub><strong>Grupos cápsula &amp; RAM:</strong> colapsa pestañas para suspender/dormir procesos</sub></td>
+    <td width="50%"><img src="website/assets/shot-shield.jpg" alt="Escudo web, Cookies 3P y DoH" /><br /><sub><strong>Escudo y Red:</strong> bloqueador de rastreadores, cookies 3P, DoH y WARP</sub></td>
+  </tr>
+</table>
 
-## Características
+---
 
-| Módulo | Qué incluye |
+## ¿Por qué ZynkN?
+
+La mayoría de navegadores ligeros sacrifican compatibilidad o meten otro Chromium entero (Electron) solo para dibujar su interfaz. **ZynkN** dibuja toda la interfaz directamente en GPU con **Rust + GPUI (Direct3D 11, 120 FPS)** y delega únicamente el renderizado web a **Microsoft Edge WebView2** en Windows — manteniendo compatibilidad total con **Twitch, YouTube, Netflix y Spotify**, parches automáticos del motor y un instalador de **~13 MB**.
+
+En Linux y entornos alternativos se mantiene **`cef-backend` (`CEF 158`)** detrás de una feature de Cargo.
+
+### Lo más destacado
+
+- **Rendimiento y ahorro de RAM real**
+  - **Auto-sleep + `Eco Mode` + `RAM Budget` (`512–2048 MB`)** con liberación mediante `TrySuspend`.
+  - **Auto Game Mode** (`600 ms` polling) y **Audio Ducking** automático (`20 %`) entre pestañas.
+  - Desglose de memoria real (`UI` + `WebView2` + heap JS / vídeo activo por pestaña) y diagnóstico en `zynkn://sistema`.
+- **Productividad y multitarea**
+  - **Command Palette (`Ctrl+K`)**, búsqueda en página **`Ctrl+F`** no destructiva, **pestañas fijadas** y **arrastre/tear-off** a ventanas completas (`Ctrl+N`).
+  - **Pantalla dividida 50/50** (3 proporciones), **Dock lateral flotante**, **Glance (`Alt+Clic`)** y **Smart Tab Router**.
+  - **Páginas de error y offline propias** con **Comet Dodge** (mini-juego offline), auto-reintento al volver la red, DNS/Timeout/TLS y overlay no destructivo en HTTP `404` / `403` / `5xx`.
+- **Personalización, medios y utilidades**
+  - **6 temas en vivo** + editor JSON propio + **Modo Compacto (`Ctrl+Shift+C`)** + **Onboarding v2** con tráiler 1080p offline.
+  - **Tienda de 20 extensiones** (`5` preinstaladas + `15` en 1 clic) + importador de **Userscripts (`.user.js` / `.user.css`)**.
+  - **Traductor *in-place*** sin bloqueos CSP/CORS, tema web **Auto / Oscuro / Claro**, captura PNG (`Ctrl+Shift+S`), exportación PDF (`Ctrl+P`) y **AI Sidecar opcional** (`Ollama` o BYOK).
+- **Importación y ecosistema**
+  - Importa marcadores (con carpetas), historial y contraseñas CSV desde **Chrome, Comet, Edge, Brave, Opera/GX y Firefox**.
+  - **ZynkN Cloud (*Account Hub*)** opcional en `n.zynkapp.es` para sincronizar marcadores, espacios y pestañas.
+
+---
+
+## Seguridad y privacidad
+
+ZynkN es **100 % usable sin cuenta** y **no incluye telemetría, anuncios ni venta de datos**.
+
+| Capa | Protección implementada |
 | :--- | :--- |
-| **Motor WebView2 + Respaldo CEF** | Reproducción nativa de Twitch en directo (sin `Error #4000`), Widevine DRM, aceleración GPU por hardware y `cef-backend` disponible para Linux |
-| **Onboarding v2 con tráiler** | Asistente cósmico de 5 pasos en el primer inicio con tráiler oficial offline, color de acento, buscador, privacidad y Account Hub en vivo |
-| **Ventanas completas (`Ctrl+N` / Tear-off)** | Arrastra cualquier pestaña fuera o pulsa `Ctrl+N` para abrir una **ventana ZynkN completa** compartiendo cookies y logins |
-| **Setup oscuro personalizado (Inno 6.7)** | Banners *Midnight Cosmic* HiDPI, registro en *Apps predeterminadas* (`HKCU`, `.html`/`.pdf`), inicio opcional y descarga silenciosa de WebView2 si falta |
-| **RAM Budget + Auto Game Mode** | Tope duro en MB (`512–2048 MB`) que suspende/duerme pestañas pesadas y modo juego automático ante apps a pantalla completa (`600 ms` polling) |
-| **Audio Ducking + Smart Tab Router** | Atenúa música al `20 %` cuando entra otra pestaña con audio y enruta dominios (`twitch.tv`, `github.com`, bancos) a su Espacio, Glance o Incógnito |
-| **Rayos X (A–F) + Ultra-Lite Mode** | Nota de privacidad/coste en vivo en `zynkn://sistema` y recorte de animaciones/autoplay por dominio |
-| **Command Palette (`Ctrl+K`) & `Ctrl+F`** | Lanzador flotante universal (pestañas, marcadores, historial, temas y `>comandos`) y búsqueda en página no destructiva con contador `active/total` y `Aa` |
-| **Pestañas fijadas + Toast unificado** | Iconos fijos protegidos contra cierre accidental y auto-sleep; notificaciones nativas `ToastPopup` para descargas, capturas, PDF, extensiones y deshacer cierre |
-| **Incógnito real (`Ctrl+Shift+N`)** | Espacios **InPrivate** nativos en WebView2 excluidos de sesión, historial y AI Sidecar |
-| **`zynkn://sistema` + `Eco Mode` + Snapshots** | Diagnóstico en vivo (*Viva / Suspendida / Dormida / GPU / ProcessFailed*), ahorro agresivo (`TrySuspend` a `15 s`) y sesiones guardadas en 1 clic |
-| **Limpieza de datos + Permisos por sitio** | `Ctrl+Shift+Del` (`1 h / 24 h / Todo`) y reglas persistentes por dominio para cámara, micrófono, notificaciones, ubicación y portapapeles |
-| **AI Sidecar opcional (`0 MB` en reposo)** | Conecta **Ollama local** o **BYOK** (*Gemini, OpenAI, Anthropic*) con API keys cifradas en `ai_keys.dpapi` (bloqueado en Incógnito) |
-| **Captura PNG (`Ctrl+Shift+S`) & PDF (`Ctrl+P`)** | Capturas `CapturePreview` y exportación `PrintToPdf` nativas en WebView2 |
-| **Temas Custom JSON + `@connect` XHR** | Editor de paleta en vivo con importar/exportar `.json`, sincronización remota de catálogo `/v1/extensions` y `GM_xmlhttpRequest` limitado por `@connect` |
-| **Tienda de Extensiones + `.user.js`** | **20 extensiones en 5 categorías** (`5` preinstaladas + `15` en 1 clic desde `zynkn://tienda`), popups renovados adaptados a los 6 temas, botón **Puzzle** con iconos únicos, limpieza de inútiles y soporte **Userscripts (`.user.js` / `.user.css`)** |
-| **6 Paquetes de tema + Zoom + Dock** | *Midnight Cosmic*, *Obsidian OLED*, *Nord Aurora*, *Catppuccin Mocha*, *Daylight (Claro)* y *Cyber Violet*, lupa de zoom (`Ctrl++`/`-`/`0`), dock lateral con gestor propio y cierre real para ahorrar RAM |
-| **Privacidad y Red** | Escudo anti-rastreadores, **bloqueo de cookies de terceros**, **Forzar HTTPS**, **DNS sobre HTTPS (DoH)**, **Proxy SOCKS5/HTTP** y detector de **Cloudflare WARP** |
-| **Organizador de pestañas** | Agrupar por dominio automáticamente, cerrar duplicadas, dormir inactivas y soltar pestañas sobre carpetas vacías o colapsadas |
-| **Nueva `zynkn://inicio` v2** | Reloj en vivo, búsqueda con `@yt`/`@tw`/`@gh`/`@g`/`@p`, accesos directos editables, fondos *Estrellas / Aurora / Minimal* y métricas reales |
-| **Importador de navegadores** | Importa marcadores (con carpetas) e historial desde **Chrome, Comet, Edge, Brave, Opera y Firefox**, más `bookmarks.html` y CSV de contraseñas cifrado en `vault.dpapi` |
-| **Grupos cápsula & Auto-sleep** | Grupos colapsables con color por espacio, liberación real de pestañas inactivas e indicador de RAM |
-| **Pestañas adaptativas & Tear-off** | Arrastra pestañas para reordenar o sácalas fuera de la barra para abrir una ventana ZynkN independiente |
-| **Account Hub & Sync** | Inicia sesión o regístrate con tu cuenta de **ZynkN Cloud** (`n.zynkapp.es`) para sincronizar pestañas, espacios y marcadores |
-| **Gestor de contraseñas cifrado** | Bóveda local protegida con **Windows DPAPI**, generador CSPRNG de 20 caracteres y auditoría de claves débiles o reutilizadas |
-| **Pantalla dividida real** | Dos instancias Chromium 50/50 fusionadas en una sola cápsula con intercambio instantáneo |
-| **Buscador elegible** | Elige entre **DuckDuckGo**, **Google**, **Brave**, **Bing**, **Startpage** o **Perplexity** desde Ajustes |
-| **Traductor *in-place*** | Traducción directa vía WinHTTP sin bloqueos CSP/CORS, progreso en vivo y auto-traducción por dominio |
-| **Tema web Auto / Oscuro / Claro** | Inyección inteligente por pestaña con protección contra doble inversión en imágenes y vídeo |
-| **Escudo de privacidad y cosmético** | Bloqueo de rastreadores conocidos (contadores lock-free), reglas cosméticas nativas anti-anuncios/cookies y modo **Forzar HTTPS** |
-| **Dock lateral auto-ocultable** | Acceso rápido flotante a Instagram, WhatsApp, Twitch y tus sitios fijados como panel superpuesto |
-| **Actualización desde la app** | Descarga verificada por **SHA-256** directamente desde **Ajustes → Actualizaciones** |
+| **Navegación & Red** | Escudo anti-rastreadores y cosmético, **Forzar HTTPS**, bloqueo de **cookies de terceros**, cabecera **`Sec-GPC: 1`**, **DNS sobre HTTPS** (Cloudflare, Quad9, AdGuard), Proxy y detector **Cloudflare WARP** |
+| **Defensas activas (`v0.6.2+`)** | **IPC Origin Gate** (`args.Source()` en `WebMessageReceived`), bloqueo automático de **dobles extensiones** (`factura.pdf.exe`), aviso en ejecutables, alerta **TLS/IDN homógrafos**, protección **SSRF** sin redirecciones en `@connect`, CSP estricta en popups y autoguardado duplicado de WebView2 desactivado |
+| **Bóveda local (`vault.dpapi`)** | Cifrado **Windows DPAPI (`CryptProtectData`)** ligado a tu usuario, respaldo `.bak`, protección contra sobrescritura si hay error de descifrado, limpieza de memoria (`zeroize`), generador CSPRNG y auditoría de claves débiles/reutilizadas |
+| **ZynkN Cloud (opcional)** | Contraseñas con **Argon2id**, tokens aleatorios de 256 bits guardados como hash **SHA-256** (caducidad 30 días), HTTPS obligatorio, rate-limiting con purga de memoria y CORS fail-closed |
+| **Incógnito real (`Ctrl+Shift+N`)** | Espacios **InPrivate** nativos en WebView2 excluidos de sesión, historial, deshacer y AI Sidecar |
+| **Actualizaciones** | Descarga HTTPS verificada con **SHA-256** antes de ejecutar el instalador |
 
-## Seguridad y contraseñas
+Consulta [PRIVACY.md](PRIVACY.md) y [SECURITY.md](SECURITY.md) (reporte privado de vulnerabilidades vía GitHub Security Advisories).
 
-ZynkN protege tus datos en tres capas separadas:
-
-1. **Bóveda local de contraseñas (`vault.dpapi`)**: cifrada en disco con **Windows DPAPI (`CryptProtectData`)** vinculada a tu cuenta de Windows. Nunca se guardan contraseñas web en texto plano. Las claves generadas usan el CSPRNG del sistema operativo (`BCryptGenRandom`).
-2. **Cuentas de ZynkN Cloud (`n.zynkapp.es`)**: las contraseñas de cuenta nunca se almacenan en texto plano; se protegen con **Argon2id** en el backend, los tokens de sesión (256 bits) se guardan únicamente como hash SHA-256 con caducidad de 30 días y todas las comunicaciones van por **HTTPS**.
-3. **Actualizaciones verificadas**: el actualizador integrado descarga únicamente por HTTPS y comprueba el hash **SHA-256** del instalador frente al manifiesto antes de ejecutarlo.
-
-Consulta [SECURITY.md](SECURITY.md) para reportar vulnerabilidades de forma responsable.
-
-## Rendimiento verificado
-
-Mediciones reales registradas en local (**Windows 11 x64 · RTX 4060 · build `dev` sin optimizar**):
-
-| Métrica | CEF (`v0.1.4`) | WebView2 (`v0.2.0`) |
-| :--- | :--- | :--- |
-| Arranque hasta primera pestaña | `510 ms` | **`870 ms`** (con Onboarding v2 + tráiler 1080p) |
-| RAM privada del proceso UI (`GPUI`) | `42.3 MB` | **`22.5 MB`** |
-| Árbol completo inicial (reposo) | `77.1 MB` | **`69.9 MB`** (`~213 MB` decodificando tráiler 1080p) |
-| Cierre limpio (`WM_CLOSE`) | `356 ms` (`0` residuales) | **`118 ms`** (`0` residuales) |
-| Tamaño del instalador | `171.7 MB` | **`11.9 MB`** (con tráiler 1080p offline) |
-| Streaming Twitch / Widevine DRM | No (`Error #4000`) | **Sí (H.264 / AAC / Widevine)** |
+---
 
 ## Instalación
 
-Descarga la última versión para Windows 10/11 x64 desde **[GitHub Releases](https://github.com/yeosinn/zynkn/releases/latest)** o desde **[n.zynkapp.es](https://n.zynkapp.es/)**:
-- **Instalador (`ZynkN-Setup-v*-win64.exe`)**: instalación por usuario sin permisos de administrador y sin ventana de consola.
-- **Portable (`.zip`)**: descomprime y ejecuta `zynkn.exe`.
-- Verifica la integridad con `SHA256SUMS.txt`.
+Descarga la última versión para **Windows 10/11 x64** desde **[GitHub Releases](https://github.com/yeosinn/zynkn/releases/latest)** o desde **[n.zynkapp.es](https://n.zynkapp.es/)**:
 
-> **Code Signing:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Solicitud enviada; pendiente de activación para los artefactos de CI).*
+- **`ZynkN-Setup-v*-win64.exe`** — instalador oscuro personalizado (**Inno Setup 6.7**), por usuario sin permisos de administrador, registro opcional en *Apps predeterminadas* (`HKCU`) y descarga silenciosa de WebView2 si falta.
+- **`ZynkN-v*-win64-portable.zip`** — descomprime y ejecuta `zynkn.exe`.
+- **`SHA256SUMS.txt`** — comprueba la integridad antes de ejecutar.
+
+> **Code Signing:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Solicitud enviada; mientras se activa en CI, Windows SmartScreen mostrará aviso — pulsa **Más información → Ejecutar de todas formas**.)*
+
+---
+
+## Atajos principales
+
+| Atajo | Acción |
+| :--- | :--- |
+| `Ctrl+K` | Command Palette universal |
+| `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T` | Nueva pestaña / cerrar / reabrir última cerrada |
+| `Ctrl+N` / `Ctrl+Shift+N` | Nueva ventana completa / Espacio Incógnito InPrivate |
+| `Ctrl+F` | Buscar en la página |
+| `Ctrl+Shift+C` | Modo Compacto |
+| `Alt+Clic` | Previsualizar enlace en **Glance** |
+| `Ctrl+Shift+S` / `Ctrl+P` | Captura PNG / Exportar a PDF |
+| `Ctrl+Shift+A` / `Ctrl+Shift+Del` | AI Sidecar / Limpiar datos de navegación |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom por dominio |
+
+---
+
+## Rendimiento medido
+
+Mediciones locales reales (**Windows 11 x64 · RTX 4060**):
+
+| Métrica | CEF (`v0.1.4`) | WebView2 (`v0.6.x`) |
+| :--- | :--- | :--- |
+| Tamaño del instalador | `171.7 MB` | **`~13.0 MB`** *(con tráiler 1080p offline)* |
+| Cierre limpio (`WM_CLOSE`) | `356 ms` | **`91–96 ms`** (`0` residuales, `0` stderr) |
+| Twitch en directo / Widevine DRM | No (`Error #4000`) | **Sí (H.264 / AAC / Widevine)** |
+| UI en reposo (vs apps Electron) | `42.3 MB` | **`~19–22 MB`** priv *(vs 250–400 MB en Electron)* |
+
+*(En arranque con Onboarding v2 reproduciendo el tráiler 1080p en vídeo, el árbol total incluye la decodificación hardware de WebView2; `WorkingSet` del proceso UI se mantiene en `~68.9 MB` durante esa reproducción.)*
+
+---
 
 ## Compilar desde código
 
-### Requisitos (Windows x64)
-- Rust (`rustup`, edición 2024)
-- Visual Studio Build Tools (MSVC + Windows SDK con `rc.exe`)
-- Microsoft Edge WebView2 Runtime (incluido en Windows 11 y Windows 10 actualizado)
-- *(Opcional, solo para `--features cef-backend` / Linux)* CMake + Ninja + CEF 158 en `F:\dev\cef` (`CEF_PATH`)
+**Requisitos (Windows x64):** Rust (`rustup`, edición 2024), Visual Studio Build Tools (MSVC + Windows SDK) y Microsoft Edge WebView2 Runtime. *(Opcional para Linux / `cef-backend`: CMake + Ninja + CEF 158 en `CEF_PATH`.)*
 
 ```powershell
-# 1. Compilar y ejecutar con WebView2 (por defecto en Windows)
+# Compilar y ejecutar (WebView2, backend por defecto en Windows)
 cargo build --bin zynkn
 .\target\debug\zynkn.exe
 
-# 2. Compilar con respaldo CEF 158 (opcional)
-powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 check -p zynkn-engine --no-default-features --features cef-backend
+# Tests del workspace y del servidor de sincronización
+cargo test -p zynkn-core -p zynkn-engine --lib
+cargo test --manifest-path server/Cargo.toml
 
-# 3. Generar instalador WebView2, portable ZIP, SHA256SUMS y latest.json
+# Comprobar respaldo CEF 158
+powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 check --no-default-features --features cef-backend
+
+# Empaquetar binario release + ZIP portable + instalador Inno Setup + SHA256SUMS + latest.json
 powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend webview2
 ```
 
-## Extensiones y Userscripts
-
-- **20 extensiones verificadas** en 5 categorías (**`5` preinstaladas** + **`15` en 1 clic** desde **Ajustes → Extensiones → Tienda** o `zynkn://tienda`).
-- **Popups adaptados a los 6 temas** (incluido *Daylight*) con sistema de diseño compartido (`_shared/popup.css` + `_shared/popup.js`).
-- **Userscripts (`.user.js` / `.user.css`)**: importa scripts por URL o archivo local con shim `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue` y `GM_xmlhttpRequest` limitado por `@connect`.
-
-```json
-{
-  "id": "mi-extension",
-  "name": "Mi Extensión",
-  "version": "1.0.0",
-  "author": "TuNombre",
-  "description": "Personaliza CSS, JS o un popup interactivo.",
-  "matches": ["*://*.youtube.com/*"],
-  "css": ["style.css"],
-  "js": ["content.js"],
-  "popup": "popup.html"
-}
-```
+---
 
 ## Code Signing Policy
 
@@ -153,16 +168,10 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
   - **Approvers:** [`@yeosinn`](https://github.com/yeosinn) (manual approval required for release signing).
 - **Privacy:** This program will not transfer any other information to other networked systems unless specifically requested by the user or the person installing or operating it. See [PRIVACY.md](PRIVACY.md) for full details.
 
-## Documentación
+---
 
-- [Página oficial](https://n.zynkapp.es/)
-- [Arquitectura técnica](docs/ARCHITECTURE.md)
-- [Sistema de diseño](docs/DESIGN_SYSTEM.md)
-- [Hoja de ruta](docs/ROADMAP.md)
-- [Contribuir](CONTRIBUTING.md)
-- [Privacidad](PRIVACY.md)
-- [Seguridad](SECURITY.md)
+## Documentación y licencia
 
-## Licencia
+- [Página oficial](https://n.zynkapp.es/) • [Arquitectura](docs/ARCHITECTURE.md) • [Sistema de diseño](docs/DESIGN_SYSTEM.md) • [Hoja de ruta](docs/ROADMAP.md) • [Contribuir](CONTRIBUTING.md) • [Privacidad](PRIVACY.md) • [Seguridad](SECURITY.md)
 
 Distribuido bajo doble licencia **[MIT](LICENSE-MIT)** o **Apache-2.0**.

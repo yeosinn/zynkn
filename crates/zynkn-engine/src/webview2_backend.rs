@@ -5,6 +5,7 @@
 
 #![cfg(target_os = "windows")]
 
+use crate::error_pages::{ErrorPageKind, build_error_page_html, build_http_error_overlay_js};
 use crate::extensions::{
     LoadedExtension, build_injection_script, ensure_extensions_dir, load_extensions,
     url_matches_pattern,
@@ -38,12 +39,28 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+    COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE,
+    COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_4,
     ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_14,
     ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2Controller, ICoreWebView2Controller2,
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2DownloadOperation, ICoreWebView2Profile2, ICoreWebView2Settings4,
+    ICoreWebView2DownloadOperation, ICoreWebView2NavigationCompletedEventArgs2,
+    ICoreWebView2Profile2, ICoreWebView2Settings4,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
@@ -1414,7 +1431,7 @@ fn create_tab_controller(
                 let _ = settings.SetIsStatusBarEnabled(false);
                 let _ = settings.SetAreDefaultContextMenusEnabled(true);
                 let _ = settings.SetAreDevToolsEnabled(true);
-                let _ = settings.SetIsBuiltInErrorPageEnabled(true);
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
                 if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
                     let _ = settings4.SetIsPasswordAutosaveEnabled(false);
                     let _ = settings4.SetIsGeneralAutofillEnabled(false);
@@ -1551,10 +1568,14 @@ fn wire_webview_events(
         unsafe { let _ = webview.add_DocumentTitleChanged(&h, &mut token); }
     }
 
-    // NavigationStarting -> Loading + HTTPS upgrade
+    // Track the most recent top-level navigation URL so error pages show the true failed URL.
+    let last_nav_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+
+    // NavigationStarting -> Loading + HTTPS upgrade + IDN warning
     {
         let tx = event_tx.clone();
         let sh = shared.clone();
+        let nav_url_slot = last_nav_url.clone();
         let h = NavigationStartingEventHandler::create(Box::new(move |wv, args| {
             let (Some(wv), Some(args)) = (wv, args) else {
                 return Ok(());
@@ -1565,6 +1586,11 @@ fn wire_webview_events(
             } else {
                 String::new()
             };
+            if url.starts_with("http://") || url.starts_with("https://") {
+                if let Ok(mut slot) = nav_url_slot.lock() {
+                    *slot = url.clone();
+                }
+            }
             let https_on = sh
                 .lock()
                 .map(|s| s.https_only_enabled.load(Ordering::Relaxed))
@@ -1600,11 +1626,12 @@ fn wire_webview_events(
         unsafe { let _ = webview.add_NavigationStarting(&h, &mut token); }
     }
 
-    // NavigationCompleted -> Loading false + theme + extensions
+    // NavigationCompleted -> Loading false + cosmic error pages (offline/DNS/TLS/404/5xx) + theme + extensions
     {
         let tx = event_tx.clone();
         let sh = shared.clone();
-        let h = NavigationCompletedEventHandler::create(Box::new(move |wv, _| {
+        let nav_url_slot = last_nav_url.clone();
+        let h = NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
             let Some(wv) = wv else { return Ok(()) };
             let mut can_back_b = BOOL::default();
             let mut can_fwd_b = BOOL::default();
@@ -1622,6 +1649,74 @@ fn wire_webview_events(
             } else {
                 String::new()
             };
+
+            // 1. Network / DNS / Offline / Timeout / TLS failures -> custom self-contained ZynkN page
+            if let Some(args) = args.as_ref() {
+                let mut ok_b = BOOL::from(true);
+                let _ = unsafe { args.IsSuccess(&mut ok_b) };
+                if !ok_b.as_bool() {
+                    let mut err_status = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    let _ = unsafe { args.WebErrorStatus(&mut err_status) };
+                    if err_status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                        let failed_url = nav_url_slot
+                            .lock()
+                            .ok()
+                            .map(|s| s.clone())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| page_url.clone());
+                        if failed_url.starts_with("http://") || failed_url.starts_with("https://") {
+                            let (kind, code_lbl) = if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+                                || err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                            {
+                                (ErrorPageKind::Offline, "ERR_INTERNET_DISCONNECTED")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED {
+                                (ErrorPageKind::DnsNotFound, "ERR_NAME_NOT_RESOLVED")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT {
+                                (ErrorPageKind::Timeout, "ERR_CONNECTION_TIMED_OUT")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED {
+                                (ErrorPageKind::RedirectLoop, "ERR_TOO_MANY_REDIRECTS")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT {
+                                (ErrorPageKind::CannotConnect, "ERR_CONNECTION_REFUSED")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET {
+                                (ErrorPageKind::CannotConnect, "ERR_CONNECTION_RESET")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE {
+                                (ErrorPageKind::CannotConnect, "ERR_ADDRESS_UNREACHABLE")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE {
+                                (ErrorPageKind::CannotConnect, "ERR_INVALID_HTTP_RESPONSE")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT {
+                                (ErrorPageKind::TlsBlocked, "ERR_CERT_COMMON_NAME_INVALID")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED {
+                                (ErrorPageKind::TlsBlocked, "ERR_CERT_DATE_INVALID")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED {
+                                (ErrorPageKind::TlsBlocked, "ERR_CERT_REVOKED")
+                            } else if err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+                                || err_status == COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS
+                            {
+                                (ErrorPageKind::TlsBlocked, "ERR_CERT_INVALID")
+                            } else {
+                                (ErrorPageKind::Generic(err_status.0), "ERR_NETWORK_ERROR")
+                            };
+                            let html = build_error_page_html(kind, &failed_url, code_lbl);
+                            unsafe {
+                                let _ = wv.NavigateToString(&HSTRING::from(html.as_str()));
+                            }
+                            return Ok(());
+                        }
+                    }
+                } else if page_url.starts_with("http://") || page_url.starts_with("https://") {
+                    // 2. HTTP 404 / 403 / 401 / 429 / 5xx -> sleek Shadow DOM overlay (bare-only on 4xx, with "Ver original")
+                    if let Ok(args2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                        let mut status_code: i32 = 200;
+                        if unsafe { args2.HttpStatusCode(&mut status_code) }.is_ok()
+                            && matches!(status_code, 400 | 401 | 403 | 404 | 429 | 500..=599)
+                        {
+                            let js = build_http_error_overlay_js(status_code as u16, &page_url);
+                            exec_js(&wv, &js);
+                        }
+                    }
+                }
+            }
+
             if let Ok(s) = sh.lock() {
                 let vol = s.tab_volumes.get(&tab_id).copied().unwrap_or(1.0);
                 let theme = s.tab_themes.get(&tab_id).copied().unwrap_or(PageThemeMode::Auto);

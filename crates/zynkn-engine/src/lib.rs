@@ -4,6 +4,7 @@ use raw_window_handle::RawWindowHandle;
 use zynkn_core::TabId;
 
 pub mod cloud;
+pub mod error_pages;
 pub mod extensions;
 pub mod importer;
 pub mod metrics;
