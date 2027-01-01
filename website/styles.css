@@ -376,6 +376,9 @@ h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; letter-spacing: -0.035em;
   box-shadow: var(--shadow);
 }
 .cta-box h2 { font-size: clamp(24px, 3vw, 34px); margin-bottom: 6px; }
+.signpath-note { margin-top: 10px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.signpath-note a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.signpath-note a:hover { color: var(--accent); }
 
 /* FAQ */
 .faq-list { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }

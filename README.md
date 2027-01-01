@@ -101,6 +101,8 @@ Descarga la última versión para Windows 10/11 x64 desde **[GitHub Releases](ht
 - **Portable (`.zip`)**: descomprime y ejecuta `zynkn.exe`.
 - Verifica la integridad con `SHA256SUMS.txt`.
 
+> **Code Signing:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Solicitud enviada; pendiente de activación para los artefactos de CI).*
+
 ## Compilar desde código
 
 ### Requisitos (Windows x64)
@@ -141,6 +143,16 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend 
 }
 ```
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Artifacts signed:** Official Windows release builds of `zynkn.exe` and `ZynkN-Setup-v*-win64.exe` built from this repository via GitHub Actions (`.github/workflows/release.yml`). *(SignPath Foundation enrollment submitted and pending approval.)*
+- **Team roles:**
+  - **Committers and Reviewers:** [`@yeosinn`](https://github.com/yeosinn) (sole maintainer).
+  - **Approvers:** [`@yeosinn`](https://github.com/yeosinn) (manual approval required for release signing).
+- **Privacy:** This program will not transfer any other information to other networked systems unless specifically requested by the user or the person installing or operating it. See [PRIVACY.md](PRIVACY.md) for full details.
+
 ## Documentación
 
 - [Página oficial](https://n.zynkapp.es/)
@@ -148,6 +160,7 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend 
 - [Sistema de diseño](docs/DESIGN_SYSTEM.md)
 - [Hoja de ruta](docs/ROADMAP.md)
 - [Contribuir](CONTRIBUTING.md)
+- [Privacidad](PRIVACY.md)
 - [Seguridad](SECURITY.md)
 
 ## Licencia
