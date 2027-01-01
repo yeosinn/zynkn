@@ -62,6 +62,7 @@ pub fn build_palette_entries(shell: &ZynknShell, raw_query: &str) -> Vec<Palette
         ("Sistema y rendimiento", "Abrir zynkn://sistema · Eco Mode y Snapshots", "open_system", icons::GAUGE),
         ("Limpiar datos de navegación", "Cookies, caché e historial (Ctrl+Shift+Del)", "clear_data", icons::TRASH),
         ("Tienda de extensiones", "Explorar las 20 extensiones y .user.js", "open_store", icons::PUZZLE),
+        ("Comet Dodge v2", "Jugar arcade offline (zynkn://juego)", "open_game", icons::SPARKLES),
         ("Dormir pestañas inactivas", "Liberar memoria cerrando procesos ocultos", "sleep_inactive", icons::MOON),
         ("Fijar / Desfijar pestaña", "Proteger la pestaña activa contra cierre/sleep", "toggle_pin", icons::STAR),
         ("Silenciar / Activar sonido", "Alternar audio de la pestaña activa", "toggle_mute", icons::VOLUME_OFF),

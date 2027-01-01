@@ -396,6 +396,20 @@ const ERROR_PAGE_CSS: &str = r#"
   html { min-height:100%; background:radial-gradient(circle at 20% 10%, color-mix(in srgb,var(--accent) 16%, transparent), transparent 46%), radial-gradient(circle at 80% 85%, rgba(139,124,255,0.10), transparent 44%), var(--bg); }
   body { min-height:100vh; background:transparent; color:var(--text); font-family:Inter,'Segoe UI',system-ui,sans-serif; display:grid; place-items:center; overflow:hidden; }
   #zk-stars { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
+  .zk-art { position:fixed; inset:0; pointer-events:none; z-index:0; overflow:hidden; }
+  .zk-floor { position:absolute; left:0; right:0; bottom:18px; height:2px; background:rgba(148,163,184,0.22); }
+  .zk-doodle-bl { position:absolute; left:24px; bottom:18px; width:260px; height:190px; }
+  .zk-doodle-tr { position:absolute; right:26px; top:-6px; width:156px; height:170px; transform-origin:68% 0%; animation:zk-sway 4.8s ease-in-out infinite; }
+  .zk-bob { animation:zk-bob 2.6s ease-in-out infinite; transform-origin:center; }
+  .zk-blink { animation:zk-blink 4.2s ease-in-out infinite; }
+  .zk-spark { animation:zk-spark 1.2s ease-in-out infinite alternate; }
+  @keyframes zk-sway { 0%,100% { transform:rotate(-3.5deg); } 50% { transform:rotate(3.5deg); } }
+  @keyframes zk-bob { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-6px); } }
+  @keyframes zk-blink { 0%,46%,52%,100% { opacity:1; } 49% { opacity:0.15; } }
+  @keyframes zk-spark { 0% { opacity:0.3; transform:scale(0.85); } 100% { opacity:1; transform:scale(1.15); } }
+  @media (prefers-reduced-motion: reduce) { .zk-doodle-tr, .zk-bob, .zk-blink, .zk-spark { animation:none; } }
+  @media (max-width: 900px) { .zk-art { opacity:0.35; } .zk-doodle-bl { transform:scale(0.75); transform-origin:left bottom; left:8px; } .zk-doodle-tr { transform:scale(0.75); transform-origin:right top; right:8px; } }
+  @media (max-width: 680px) { .zk-art { display:none; } }
   .card { position:relative; z-index:1; width:min(600px,calc(100vw - 36px)); background:color-mix(in srgb,var(--card) 92%, transparent); border:1px solid var(--border); border-radius:20px; padding:30px; box-shadow:0 28px 80px rgba(0,0,0,0.55); backdrop-filter:blur(16px); }
   .top { display:flex; align-items:center; gap:14px; margin-bottom:18px; }
   .ico { width:56px; height:56px; border-radius:15px; display:grid; place-items:center; background:color-mix(in srgb,var(--accent) 14%, transparent); border:1px solid color-mix(in srgb,var(--accent) 34%, transparent); flex-shrink:0; }
@@ -419,6 +433,75 @@ const ERROR_PAGE_CSS: &str = r#"
   kbd { background:rgba(255,255,255,0.08); border:1px solid var(--border); border-radius:4px; padding:1px 5px; font-size:10.5px; color:var(--text); }
 "#;
 
+fn corner_doodles_svg(kind: ErrorPageKind, accent: &str) -> String {
+    let is_security = matches!(kind, ErrorPageKind::TlsBlocked | ErrorPageKind::PhishingBlocked);
+    let is_lost = matches!(kind, ErrorPageKind::DnsNotFound | ErrorPageKind::HttpStatus(404));
+    let top_right_prop = if is_security {
+        format!(
+            r##"<path d="M54 96 l14 -7 14 7 v14 c0 10 -6 17 -14 21 -8 -4 -14 -11 -14 -21 z" fill="#1e1b2e" stroke="{accent}" stroke-width="2.5"/><path d="M68 100 v11 M68 117 v2" stroke="{accent}" stroke-width="2.6" stroke-linecap="round"/>"##
+        )
+    } else if is_lost {
+        format!(
+            r##"<circle cx="66" cy="112" r="14" fill="#141826" stroke="{accent}" stroke-width="3"/><line x1="56" y1="122" x2="46" y2="132" stroke="{accent}" stroke-width="4" stroke-linecap="round"/><circle cx="62" cy="108" r="3" fill="#fff" opacity="0.45"/>"##
+        )
+    } else {
+        format!(
+            r##"<path d="M66 94 C50 112, 34 108, 12 106" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round"/><rect x="61" y="88" width="16" height="14" rx="3" fill="#334155" stroke="#0b0c12" stroke-width="2"/><line x1="77" y1="92" x2="84" y2="92" stroke="#cbd5e1" stroke-width="2.6" stroke-linecap="round"/><line x1="77" y1="98" x2="84" y2="98" stroke="#cbd5e1" stroke-width="2.6" stroke-linecap="round"/><circle class="zk-spark" cx="89" cy="95" r="3.5" fill="{accent}"/>"##
+        )
+    };
+    let cat_eye = if is_security { "#fb7185" } else { accent };
+    let spark_html = if is_security || is_lost {
+        ""
+    } else {
+        r##"<g class="zk-spark"><line x1="168" y1="126" x2="176" y2="118" stroke="#22d3ee" stroke-width="2" stroke-linecap="round"/><line x1="176" y1="130" x2="182" y2="128" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/><circle cx="204" cy="120" r="2.2" fill="#22d3ee"/></g>"##
+    };
+    let question_glyph = if is_security { "!" } else { "?" };
+    format!(
+        r##"<div class="zk-art" aria-hidden="true">
+  <div class="zk-floor"></div>
+  <svg class="zk-doodle-bl" viewBox="0 0 260 190" fill="none">
+    <!-- Floating ? / ! badge -->
+    <text class="zk-bob" x="48" y="64" font-family="Space Grotesk,Segoe UI,sans-serif" font-size="38" font-weight="800" fill="#fbbf24" stroke="#0b0c12" stroke-width="2.5">{question_glyph}</text>
+    <!-- Cute original ZynkN cosmic buddy at desk -->
+    <path d="M40 100 C36 88, 28 84, 24 80 M58 98 C60 86, 66 82, 70 78" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="24" cy="79" r="3.2" fill="#fbbf24"/><circle cx="70" cy="77" r="3.2" fill="#fbbf24"/>
+    <path d="M18 188 C16 142, 24 102, 48 100 C70 98, 76 128, 74 146 C72 162, 62 170, 62 188 Z" fill="#f97316" stroke="#0b0c12" stroke-width="3" stroke-linejoin="round"/>
+    <rect x="44" y="110" width="24" height="14" rx="7" fill="#0f172a" stroke="#0b0c12" stroke-width="2"/>
+    <circle class="zk-blink" cx="52" cy="117" r="2.4" fill="#38bdf8"/><circle class="zk-blink" cx="61" cy="117" r="2.4" fill="#38bdf8"/>
+    <!-- Tiny sleek desk & monitor -->
+    <rect x="64" y="142" width="44" height="6" rx="2" fill="#cbd5e1" stroke="#0b0c12" stroke-width="2.4"/>
+    <rect x="68" y="148" width="6" height="40" fill="#94a3b8" stroke="#0b0c12" stroke-width="2"/>
+    <rect x="98" y="148" width="6" height="40" fill="#94a3b8" stroke="#0b0c12" stroke-width="2"/>
+    <rect x="86" y="102" width="9" height="36" rx="2" fill="#334155" stroke="#0b0c12" stroke-width="2.5"/>
+    <rect x="83" y="138" width="16" height="4" rx="1" fill="#475569"/>
+    <rect x="88" y="106" width="2" height="28" rx="1" fill="{accent}"/>
+    <!-- Cable running from desk to mischievous void-cat -->
+    <path d="M98 186 C122 186, 134 186, 148 164 C154 152, 160 138, 166 130" stroke="#0b0c12" stroke-width="4" stroke-linecap="round"/>
+    <path d="M98 186 C122 186, 134 186, 148 164 C154 152, 160 138, 166 130" stroke="#475569" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M210 134 C222 146, 224 184, 260 186" stroke="#0b0c12" stroke-width="4" stroke-linecap="round"/>
+    <path d="M210 134 C222 146, 224 184, 260 186" stroke="#475569" stroke-width="1.8" stroke-linecap="round"/>
+    <!-- Mischievous original void-cat holding the unplugged ends -->
+    <path d="M170 116 L176 130 L185 124 L196 124 L204 130 L210 116 L208 144 C208 156, 200 162, 198 168 L199 186 L191 186 L190 172 L184 172 L183 186 L175 186 L176 168 C174 162, 168 156, 168 144 Z" fill="#090a0f" stroke="#262a38" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M178 142 L186 146 L179 149 Z" fill="{cat_eye}"/>
+    <path d="M202 142 L194 146 L201 149 Z" fill="{cat_eye}"/>
+    {spark_html}
+  </svg>
+  <svg class="zk-doodle-tr" viewBox="0 0 156 170" fill="none">
+    <!-- Hanging star-astronaut peeking upside-down -->
+    <path d="M108 0 C112 24, 118 46, 102 68 C90 84, 70 86, 62 72 C56 60, 62 42, 74 30 C84 20, 88 8, 92 0 Z" fill="#facc15" stroke="#0b0c12" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M98 6 C96 28, 92 48, 86 64" stroke="#eab308" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M74 36 C60 44, 52 54, 48 70" stroke="#0b0c12" stroke-width="3" stroke-linecap="round"/>
+    <rect x="68" y="42" width="32" height="17" rx="8.5" transform="rotate(-24 84 50)" fill="#bae6fd" stroke="#0b0c12" stroke-width="2.6"/>
+    <ellipse cx="78" cy="46" rx="5" ry="2.2" transform="rotate(-24 78 46)" fill="#ffffff" opacity="0.8"/>
+    <path d="M112 44 C124 58, 128 74, 120 88" stroke="#facc15" stroke-width="8" stroke-linecap="round"/>
+    <path d="M112 44 C124 58, 128 74, 120 88" stroke="#0b0c12" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="102" cy="86" r="2.2" fill="#facc15"/>
+    {top_right_prop}
+  </svg>
+</div>"##
+    )
+}
+
 /// Builds a complete self-contained HTML page for offline/network/TLS/DNS/Phishing errors.
 pub fn build_error_page_html(kind: ErrorPageKind, failed_url: &str, code_label: &str) -> String {
     let domain = extract_domain_raw(failed_url);
@@ -426,6 +509,7 @@ pub fn build_error_page_html(kind: ErrorPageKind, failed_url: &str, code_label: 
     let (badge, accent, title, body, code_str, show_game, show_search) =
         describe_error(kind, &domain, code_label);
     let svg = icon_svg(kind, accent);
+    let doodles = corner_doodles_svg(kind, accent);
     let esc_title = escape_html(&title);
     let esc_body = escape_html(&body);
     let esc_url = escape_html(failed_url);
@@ -485,6 +569,7 @@ pub fn build_error_page_html(kind: ErrorPageKind, failed_url: &str, code_label: 
 </head>
 <body>
 <canvas id="zk-stars"></canvas>
+{doodles}
 <main class="card">
   <div class="top">
     <div class="ico">{svg}</div>
@@ -663,6 +748,8 @@ mod tests {
         assert!(html.contains("addEventListener('online'"));
         assert!(html.contains("zkRetry"));
         assert!(html.contains("zk-mute"));
+        assert!(html.contains("zk-doodle-bl"));
+        assert!(html.contains("zk-doodle-tr"));
     }
 
     #[test]

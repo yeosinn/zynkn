@@ -56,12 +56,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED,
     COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_14,
-    ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2Controller, ICoreWebView2Controller2,
-    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2DownloadOperation, ICoreWebView2NavigationCompletedEventArgs2,
-    ICoreWebView2Profile2, ICoreWebView2Settings4,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3,
+    ICoreWebView2_4, ICoreWebView2_7, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13,
+    ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2Controller,
+    ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2Environment10,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Profile2, ICoreWebView2Settings4,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
@@ -69,12 +69,14 @@ use webview2_com::{
     ContextMenuRequestedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     DownloadStartingEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, PrintToPdfCompletedHandler, ProcessFailedEventHandler,
-    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr, wait_with_pump,
+    GetCookiesCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, PrintToPdfCompletedHandler,
+    ProcessFailedEventHandler, ServerCertificateErrorDetectedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WebResourceResponseReceivedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
+    wait_with_pump,
 };
 use windows::Win32::Foundation::{HGLOBAL, HWND, POINT, RECT};
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
@@ -132,6 +134,8 @@ struct SharedState {
     https_only_enabled: Arc<AtomicBool>,
     block_third_party_cookies: Arc<AtomicBool>,
     blocked_requests: Arc<AtomicU64>,
+    blocked_by_domain: Arc<Mutex<HashMap<String, u64>>>,
+    pruned_3pc_by_domain: Arc<Mutex<HashMap<String, u64>>>,
     process_failed_count: Arc<AtomicU64>,
     site_permissions: Arc<Mutex<SitePermissionsConfig>>,
     boot_hardware_accel: bool,
@@ -209,6 +213,8 @@ impl WebView2Engine {
                     net_cfg.block_third_party_cookies,
                 )),
                 blocked_requests: Arc::new(AtomicU64::new(0)),
+                blocked_by_domain: Arc::new(Mutex::new(HashMap::new())),
+                pruned_3pc_by_domain: Arc::new(Mutex::new(HashMap::new())),
                 process_failed_count: Arc::new(AtomicU64::new(0)),
                 site_permissions: Arc::new(Mutex::new(site_perms)),
                 boot_hardware_accel: net_cfg.hardware_acceleration,
@@ -486,6 +492,8 @@ impl WebView2Engine {
                 https_only_enabled: s.https_only_enabled.clone(),
                 block_third_party_cookies: s.block_third_party_cookies.clone(),
                 blocked_requests: s.blocked_requests.clone(),
+                blocked_by_domain: s.blocked_by_domain.clone(),
+                pruned_3pc_by_domain: s.pruned_3pc_by_domain.clone(),
                 process_failed_count: s.process_failed_count.clone(),
                 site_permissions: s.site_permissions.clone(),
                 boot_hardware_accel: s.boot_hardware_accel,
@@ -1116,6 +1124,99 @@ impl WebView2Engine {
             }
         }
         count
+    }
+
+    pub fn get_site_security_stats(&self, domain: &str) -> (u64, u64) {
+        let dom = domain.trim().to_ascii_lowercase();
+        let Ok(s) = self.shared.lock() else {
+            return (0, 0);
+        };
+        let blocked = s
+            .blocked_by_domain
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&dom).copied())
+            .unwrap_or(0);
+        let pruned = s
+            .pruned_3pc_by_domain
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&dom).copied())
+            .unwrap_or(0);
+        (blocked, pruned)
+    }
+
+    pub fn allow_phishing_domain(&self, domain: &str, profile_dir: &Path) {
+        if let Ok(s) = self.shared.lock() {
+            if let Ok(mut db) = s.phishing_db.lock() {
+                db.allow_domain(domain, profile_dir);
+            }
+        }
+    }
+
+    /// Forgetful Browsing: deletes cookies on exit for every domain not matching `allowlist`.
+    pub fn clear_forgetful_cookies_except(&self, allowlist: &[String]) {
+        let wv = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|s| s.tabs.values().next().map(|e| e.webview.clone()));
+        let Some(wv) = wv else {
+            return;
+        };
+        let Ok(wv2) = wv.cast::<ICoreWebView2_2>() else {
+            return;
+        };
+        let Ok(cm) = (unsafe { wv2.CookieManager() }) else {
+            return;
+        };
+        let allow: Vec<String> = allowlist
+            .iter()
+            .map(|d| d.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let done_tx_timeout = done_tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = done_tx_timeout.send(());
+        });
+        let cm_cb = cm.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |hr, list| {
+            if hr.is_ok() {
+                if let Some(list) = list {
+                    let mut count = 0u32;
+                    let _ = unsafe { list.Count(&mut count) };
+                    for i in 0..count {
+                        if let Ok(cookie) = unsafe { list.GetValueAtIndex(i) } {
+                            let mut dom_pw = PWSTR::null();
+                            let dom = if unsafe { cookie.Domain(&mut dom_pw) }.is_ok() {
+                                take_pwstr(dom_pw)
+                                    .trim()
+                                    .trim_start_matches('.')
+                                    .to_ascii_lowercase()
+                            } else {
+                                String::new()
+                            };
+                            let keep = allow
+                                .iter()
+                                .any(|a| dom == *a || dom.ends_with(&format!(".{a}")));
+                            if !keep {
+                                unsafe {
+                                    let _ = cm_cb.DeleteCookie(&cookie);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = done_tx.send(());
+            Ok(())
+        }));
+        unsafe {
+            let _ = cm.GetCookies(w!(""), &handler);
+        }
+        let _ = wait_with_pump(done_rx);
     }
 
     pub fn set_https_only_enabled(&self, enabled: bool) {
@@ -2586,16 +2687,21 @@ fn wire_webview_events(
 
     // Shield tracker blocking, 3P cookie stripping & Global Privacy Control (lock-free fast path!)
     {
-        let (shield_flag, block_3pc_flag, blocked_counter, env_opt) = match shared.lock() {
-            Ok(s) => (
-                s.shield_enabled.clone(),
-                s.block_third_party_cookies.clone(),
-                s.blocked_requests.clone(),
-                s.env.clone(),
-            ),
-            Err(_) => return,
-        };
+        let (shield_flag, block_3pc_flag, blocked_counter, blocked_map, pruned_map, env_opt) =
+            match shared.lock() {
+                Ok(s) => (
+                    s.shield_enabled.clone(),
+                    s.block_third_party_cookies.clone(),
+                    s.blocked_requests.clone(),
+                    s.blocked_by_domain.clone(),
+                    s.pruned_3pc_by_domain.clone(),
+                    s.env.clone(),
+                ),
+                Err(_) => return,
+            };
         let tx = event_tx.clone();
+        let nav_for_req = last_nav_url.clone();
+        let block_3pc_resp = block_3pc_flag.clone();
         unsafe {
             let _ = webview.AddWebResourceRequestedFilter(
                 w!("*"),
@@ -2623,6 +2729,17 @@ fn wire_webview_events(
                     } {
                         unsafe { let _ = args.SetResponse(&resp); }
                         let total = blocked_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let page_dom = nav_for_req
+                            .lock()
+                            .ok()
+                            .map(|u| extract_domain_raw(&u))
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or_else(|| extract_domain_raw(&url));
+                        if !page_dom.is_empty() {
+                            if let Ok(mut m) = blocked_map.lock() {
+                                *m.entry(page_dom).or_insert(0) += 1;
+                            }
+                        }
                         let _ = tx.send(EngineEvent::BlockedTracker { total_blocked: total });
                         return Ok(());
                     }
@@ -2654,6 +2771,72 @@ fn wire_webview_events(
             Ok(())
         }));
         unsafe { let _ = webview.add_WebResourceRequested(&h, &mut token); }
+
+        // WebResourceResponseReceived -> audit & prune cross-site `Set-Cookie` responses!
+        if let Ok(wv2) = webview.cast::<ICoreWebView2_2>() {
+            let nav_for_resp = last_nav_url.clone();
+            let pruned_for_resp = pruned_map.clone();
+            let h_resp = WebResourceResponseReceivedEventHandler::create(Box::new(move |wv_sender, args| {
+                if !block_3pc_resp.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let Some(args) = args else { return Ok(()) };
+                let Ok(req) = (unsafe { args.Request() }) else { return Ok(()) };
+                let mut uri_pw = PWSTR::null();
+                let resp_url = if unsafe { req.Uri(&mut uri_pw) }.is_ok() {
+                    take_pwstr(uri_pw)
+                } else {
+                    String::new()
+                };
+                if !(resp_url.starts_with("http://") || resp_url.starts_with("https://")) {
+                    return Ok(());
+                }
+                let page_dom = nav_for_resp
+                    .lock()
+                    .ok()
+                    .map(|u| extract_domain_raw(&u))
+                    .unwrap_or_default();
+                let resp_dom = extract_domain_raw(&resp_url);
+                if page_dom.is_empty() || resp_dom.is_empty() || same_site_domain(&page_dom, &resp_dom) {
+                    return Ok(());
+                }
+                let Ok(resp) = (unsafe { args.Response() }) else { return Ok(()) };
+                let Ok(hdrs) = (unsafe { resp.Headers() }) else { return Ok(()) };
+                let mut sc_pw = PWSTR::null();
+                if unsafe { hdrs.GetHeader(w!("Set-Cookie"), &mut sc_pw) }.is_ok() {
+                    let _ = take_pwstr(sc_pw);
+                    if let Ok(mut m) = pruned_for_resp.lock() {
+                        *m.entry(page_dom).or_insert(0) += 1;
+                    }
+                    if let Some(wv_s) = wv_sender {
+                        if let Ok(wv2_s) = wv_s.cast::<ICoreWebView2_2>() {
+                            if let Ok(cm) = unsafe { wv2_s.CookieManager() } {
+                                let cm_del = cm.clone();
+                                let del_h = GetCookiesCompletedHandler::create(Box::new(move |hr, list| {
+                                    if hr.is_ok() {
+                                        if let Some(list) = list {
+                                            let mut cnt = 0u32;
+                                            let _ = unsafe { list.Count(&mut cnt) };
+                                            for i in 0..cnt {
+                                                if let Ok(ck) = unsafe { list.GetValueAtIndex(i) } {
+                                                    unsafe { let _ = cm_del.DeleteCookie(&ck); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(())
+                                }));
+                                unsafe {
+                                    let _ = cm.GetCookies(&HSTRING::from(resp_url.as_str()), &del_h);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            unsafe { let _ = wv2.add_WebResourceResponseReceived(&h_resp, &mut token); }
+        }
     }
 }
 

@@ -9,6 +9,158 @@ use std::path::{Path, PathBuf};
 
 const VAULT_FILE: &str = "vault.dpapi";
 const AI_KEYS_FILE: &str = "ai_keys.dpapi";
+const VAULT_LOCK_FILE: &str = "vault_lock.json";
+const DEFAULT_PBKDF2_ITERS: u64 = 120_000;
+
+/// Optional session Master Password gate stored beside `vault.dpapi` (PBKDF2-HMAC-SHA256).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultLockConfig {
+    pub salt_hex: String,
+    pub iterations: u64,
+    pub hash_hex: String,
+    #[serde(default = "default_auto_lock_mins")]
+    pub auto_lock_mins: u64,
+}
+
+fn default_auto_lock_mins() -> u64 {
+    15
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    let h = hex.trim();
+    if h.len() % 2 != 0 {
+        return None;
+    }
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(target_os = "windows")]
+fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u64) -> Result<[u8; 32]> {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_ALG_HANDLE, BCRYPT_ALG_HANDLE_HMAC_FLAG, BCRYPT_SHA256_ALGORITHM,
+        BCryptCloseAlgorithmProvider, BCryptDeriveKeyPBKDF2, BCryptOpenAlgorithmProvider,
+    };
+    let mut alg = BCRYPT_ALG_HANDLE::default();
+    let status = unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_SHA256_ALGORITHM,
+            None,
+            BCRYPT_ALG_HANDLE_HMAC_FLAG,
+        )
+    };
+    if status.is_err() {
+        bail!("BCryptOpenAlgorithmProvider failed: {status:?}");
+    }
+    let mut out = [0u8; 32];
+    let res = unsafe {
+        BCryptDeriveKeyPBKDF2(alg, Some(password), Some(salt), iterations, &mut out, 0)
+    };
+    let _ = unsafe { BCryptCloseAlgorithmProvider(alg, 0) };
+    if res.is_err() {
+        bail!("BCryptDeriveKeyPBKDF2 failed: {res:?}");
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pbkdf2_hmac_sha256(_password: &[u8], _salt: &[u8], _iterations: u64) -> Result<[u8; 32]> {
+    bail!("PBKDF2 master lock is currently supported on Windows")
+}
+
+pub fn load_lock_config(profile_dir: &Path) -> Option<VaultLockConfig> {
+    std::fs::read_to_string(profile_dir.join(VAULT_LOCK_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+pub fn is_master_lock_enabled(profile_dir: &Path) -> bool {
+    load_lock_config(profile_dir).is_some()
+}
+
+pub fn enable_master_password(profile_dir: &Path, password: &str, auto_lock_mins: u64) -> Result<VaultLockConfig> {
+    if password.chars().count() < 6 {
+        bail!("La contraseña maestra debe tener al menos 6 caracteres.");
+    }
+    let mut salt = [0u8; 16];
+    fill_csprng(&mut salt);
+    let mut pw_bytes = password.as_bytes().to_vec();
+    let dk = pbkdf2_hmac_sha256(&pw_bytes, &salt, DEFAULT_PBKDF2_ITERS);
+    zeroize_bytes(&mut pw_bytes);
+    let mut derived = dk?;
+    let cfg = VaultLockConfig {
+        salt_hex: hex_encode(&salt),
+        iterations: DEFAULT_PBKDF2_ITERS,
+        hash_hex: hex_encode(&derived),
+        auto_lock_mins: auto_lock_mins.clamp(1, 120),
+    };
+    zeroize_bytes(&mut derived);
+    std::fs::create_dir_all(profile_dir)?;
+    let raw = serde_json::to_string_pretty(&cfg)?;
+    let p = profile_dir.join(VAULT_LOCK_FILE);
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, raw)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(cfg)
+}
+
+pub fn verify_master_password(profile_dir: &Path, password: &str) -> bool {
+    let Some(cfg) = load_lock_config(profile_dir) else {
+        return true;
+    };
+    let (Some(salt), Some(expected)) = (hex_decode(&cfg.salt_hex), hex_decode(&cfg.hash_hex)) else {
+        return false;
+    };
+    let mut pw_bytes = password.as_bytes().to_vec();
+    let dk = pbkdf2_hmac_sha256(&pw_bytes, &salt, cfg.iterations.max(10_000));
+    zeroize_bytes(&mut pw_bytes);
+    match dk {
+        Ok(mut got) => {
+            let ok = ct_eq(&got, &expected);
+            zeroize_bytes(&mut got);
+            ok
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn update_auto_lock_mins(profile_dir: &Path, mins: u64) -> Result<()> {
+    if let Some(mut cfg) = load_lock_config(profile_dir) {
+        cfg.auto_lock_mins = mins.clamp(1, 120);
+        let raw = serde_json::to_string_pretty(&cfg)?;
+        std::fs::write(profile_dir.join(VAULT_LOCK_FILE), raw)?;
+    }
+    Ok(())
+}
+
+pub fn disable_master_password(profile_dir: &Path, current_password: &str) -> Result<()> {
+    if !verify_master_password(profile_dir, current_password) {
+        bail!("Contraseña maestra incorrecta.");
+    }
+    let p = profile_dir.join(VAULT_LOCK_FILE);
+    if p.exists() {
+        std::fs::remove_file(&p)?;
+    }
+    Ok(())
+}
 
 /// Result of reading the encrypted password vault, distinguishing missing vs corrupt files so
 /// callers never silently wipe an undecryptable vault on subsequent saves.
@@ -384,6 +536,22 @@ mod tests {
         assert!(matches!(load_vault_checked(&dir), VaultLoadResult::Missing));
         std::fs::write(dir.join(VAULT_FILE), b"not-valid-dpapi-ciphertext").unwrap();
         assert!(matches!(load_vault_checked(&dir), VaultLoadResult::Corrupt(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn master_password_lock_verifies_and_rejects_wrong() {
+        let dir = std::env::temp_dir().join(format!("zynkn-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!is_master_lock_enabled(&dir));
+        enable_master_password(&dir, "mi-clave-super-segura", 15).unwrap();
+        assert!(is_master_lock_enabled(&dir));
+        assert!(verify_master_password(&dir, "mi-clave-super-segura"));
+        assert!(!verify_master_password(&dir, "otra-clave-erronea"));
+        assert!(disable_master_password(&dir, "mal").is_err());
+        disable_master_password(&dir, "mi-clave-super-segura").unwrap();
+        assert!(!is_master_lock_enabled(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

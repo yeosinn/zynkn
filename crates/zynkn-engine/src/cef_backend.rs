@@ -829,6 +829,14 @@ impl CefEngine {
         0
     }
 
+    pub fn get_site_security_stats(&self, _domain: &str) -> (u64, u64) {
+        (0, 0)
+    }
+
+    pub fn allow_phishing_domain(&self, _domain: &str, _profile_dir: &Path) {}
+
+    pub fn clear_forgetful_cookies_except(&self, _allowlist: &[String]) {}
+
     pub fn set_https_only_enabled(&self, enabled: bool) {
         if let Ok(shared) = self.shared.lock() {
             shared.https_only_enabled.store(enabled, Ordering::Relaxed);

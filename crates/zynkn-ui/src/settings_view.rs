@@ -997,7 +997,7 @@ fn render_privacy(
                 .child(toggle_item(
                     "sp-block-3pc",
                     "Bloquear cookies de terceros",
-                    "Bloquea cookies cross-site al instante en peticiones de terceros y activa particionado al reiniciar.",
+                    "Bloquea cookies cross-site, activa particionado y poda respuestas Set-Cookie de terceros.",
                     shell.network_cfg.block_third_party_cookies,
                     accent,
                     cx,
@@ -1009,6 +1009,31 @@ fn render_privacy(
                         cx.notify();
                     },
                 ))
+                .child(toggle_item(
+                    "sp-forgetful",
+                    "Forgetful Browsing (borrar cookies al cerrar)",
+                    "Al salir de ZynkN elimina cookies de cualquier dominio fuera de tu lista blanca.",
+                    shell.network_cfg.forgetful_browsing,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        let next = !s.network_cfg.forgetful_browsing;
+                        s.network_cfg.forgetful_browsing = next;
+                        s.network_cfg.save(&crate::resolve_profile_dir());
+                        cx.notify();
+                    },
+                ))
+                .child(
+                    div()
+                        .pl(px(2.0))
+                        .pb(px(4.0))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child(format!(
+                            "Lista blanca al cerrar: {}",
+                            shell.network_cfg.forgetful_allowlist.join(", ")
+                        )),
+                )
                 .child(
                     div()
                         .pt(px(8.0))
@@ -1856,6 +1881,96 @@ fn render_extensions(
                     )
                 }),
         )
+        // Pending userscript permission review modal/banner
+        .when_some(shell.pending_userscript.clone(), |el, (hint, _, meta, is_css)| {
+            let matches_str = if meta.matches.is_empty() {
+                "*://*/* (todas las webs)".to_string()
+            } else {
+                meta.matches.join(", ")
+            };
+            let connect_str = if meta.connect.is_empty() {
+                "Ninguno (sin acceso de red)".to_string()
+            } else {
+                meta.connect.join(", ")
+            };
+            let title_str = if meta.name.is_empty() { hint } else { meta.name };
+            el.child(
+                div()
+                    .w_full()
+                    .p(px(14.0))
+                    .rounded(px(12.0))
+                    .bg(rgba(0xF59E0B18))
+                    .border_1()
+                    .border_color(rgb(0xF59E0B))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xFBBF24))
+                            .child(format!(
+                                "Confirmar permisos: «{title_str}» ({})",
+                                if is_css { "Estilo CSS" } else { "Userscript JS" }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!("@match (dónde se ejecuta): {matches_str}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(format!("@connect (salidas de red): {connect_str}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("ext-confirm-us")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.confirm_pending_userscript(cx);
+                                    }))
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(0xF59E0B))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0x0B0C12))
+                                    .cursor_pointer()
+                                    .child("Confirmar e instalar"),
+                            )
+                            .child(
+                                div()
+                                    .id("ext-cancel-us")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.pending_userscript = None;
+                                        s.ext_status_msg = Some(("Instalación cancelada.".to_string(), true));
+                                        cx.notify();
+                                    }))
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(BG_PILL))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .cursor_pointer()
+                                    .child("Cancelar"),
+                            ),
+                    ),
+            )
+        })
         // Optional toast banner
         .when_some(shell.ext_status_msg.clone(), |el, (msg, ok)| {
             let col = if ok { 0x34D399 } else { 0xF87171 };
@@ -2579,6 +2694,11 @@ fn render_passwords(
     let pass_val = shell.vault_pass_input.clone();
     let pass_masked: String = "•".repeat(pass_val.chars().count());
     let focus_handle = shell.vault_form_focus.clone();
+    let lock_focus = shell.vault_lock_focus.clone();
+    let master_enabled = shell.vault_master_enabled;
+    let unlocked = shell.vault_unlocked;
+    let master_masked: String = "•".repeat(shell.vault_master_input.chars().count());
+    let auto_lock_mins = shell.vault_auto_lock_mins;
     let status = shell.vault_status_msg.clone();
 
     let vfield = |id: &'static str,
@@ -2860,8 +2980,196 @@ fn render_passwords(
                     )
                 }),
         )
+        // Bóveda v2 — Master Password lock card (PBKDF2-HMAC-SHA256 + auto-lock + 20s clipboard wipe)
+        .child(
+            card().gap(px(8.0)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(if master_enabled {
+                                if unlocked {
+                                    "Contraseña maestra: ACTIVA (desbloqueada)"
+                                } else {
+                                    "Contraseña maestra: BÓVEDA BLOQUEADA"
+                                }
+                            } else {
+                                "Contraseña maestra opcional (capa extra sobre DPAPI)"
+                            }),
+                    )
+                    .when(master_enabled && unlocked, |el| {
+                        el.child(
+                            div()
+                                .id("vault-lock-now")
+                                .on_click(cx.listener(|s, _, _, cx| s.vault_lock_now(cx)))
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(rgb(BG_PILL))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child("Bloquear ahora"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("vault-master-input")
+                            .track_focus(&lock_focus)
+                            .on_key_down(cx.listener(|s, e, w, cx| {
+                                s.handle_vault_lock_key(e, w, cx);
+                            }))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener({
+                                    let lf = lock_focus.clone();
+                                    move |s, _, window, cx| {
+                                        if let Some(active) = s.state.active_tab {
+                                            s.engine.set_browser_focus(active, false);
+                                        }
+                                        window.focus(&lf, cx);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .flex_1()
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(0x101218))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(if master_masked.is_empty() {
+                                TEXT_DIM
+                            } else {
+                                TEXT_PRIMARY
+                            }))
+                            .child(if master_masked.is_empty() {
+                                if master_enabled && !unlocked {
+                                    "Escribe tu contraseña maestra y pulsa Enter…".to_string()
+                                } else {
+                                    "Nueva/actual contraseña maestra (mín. 6 caracteres)…".to_string()
+                                }
+                            } else {
+                                master_masked
+                            }),
+                    )
+                    .child(if !master_enabled {
+                        div()
+                            .id("vault-enable-master")
+                            .on_click(cx.listener(|s, _, _, cx| s.vault_enable_master_lock(cx)))
+                            .h(px(32.0))
+                            .px(px(12.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(accent))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x0B0C12))
+                            .cursor_pointer()
+                            .child("Activar")
+                    } else if !unlocked {
+                        div()
+                            .id("vault-unlock-master")
+                            .on_click(cx.listener(|s, _, _, cx| s.vault_unlock_with_master(cx)))
+                            .h(px(32.0))
+                            .px(px(12.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(accent))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x0B0C12))
+                            .cursor_pointer()
+                            .child("Desbloquear")
+                    } else {
+                        div()
+                            .id("vault-disable-master")
+                            .on_click(cx.listener(|s, _, _, cx| s.vault_disable_master_lock(cx)))
+                            .h(px(32.0))
+                            .px(px(12.0))
+                            .rounded(px(8.0))
+                            .bg(rgba(0xF8717126))
+                            .border_1()
+                            .border_color(rgb(0xF87171))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(0xF87171))
+                            .cursor_pointer()
+                            .child("Quitar bloqueo")
+                    }),
+            )
+            .when(master_enabled && unlocked, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().text_xs().text_color(rgb(TEXT_DIM)).child("Auto-bloqueo:"))
+                        .children([5u64, 15, 30].into_iter().map(|m| {
+                            let active = auto_lock_mins == m;
+                            div()
+                                .id(SharedString::from(format!("vlock-{m}")))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.vault_auto_lock_mins = m;
+                                    let _ = zynkn_engine::vault::update_auto_lock_mins(
+                                        &crate::resolve_profile_dir(),
+                                        m,
+                                    );
+                                    cx.notify();
+                                }))
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(if active { rgba((accent << 8) | 0x30) } else { rgb(BG_PILL) })
+                                .border_1()
+                                .border_color(if active { rgb(accent) } else { rgb(BORDER_SUBTLE) })
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .child(format!("{m} min"))
+                        })),
+                )
+            }),
+        )
         // Saved credentials list
-        .when(entries.is_empty(), |el| {
+        .when(master_enabled && !unlocked, |el| {
+            el.child(
+                card().child(
+                    div()
+                        .py(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.0))
+                        .text_xs()
+                        .text_color(rgb(0xFBBF24))
+                        .child(icons::icon(icons::LOCK, 14.0, 0xFBBF24))
+                        .child("Bóveda bloqueada. Introduce tu contraseña maestra arriba para ver o copiar claves."),
+                ),
+            )
+        })
+        .when(unlocked && entries.is_empty(), |el| {
             el.child(
                 card().child(
                     div()
@@ -2877,7 +3185,7 @@ fn render_passwords(
                 ),
             )
         })
-        .children(entries.iter().take(18).map(|entry| {
+        .children(if unlocked { entries.iter().take(18).collect::<Vec<_>>() } else { Vec::new() }.into_iter().map(|entry| {
             let id = entry.id;
             let revealed = shell.vault_revealed_ids.contains(&id);
             let (score, strength_lbl) = password_strength(&entry.password);

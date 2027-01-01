@@ -16,8 +16,11 @@ mod icons;
 mod popups;
 mod power_features;
 mod settings_view;
+mod site_info_popup;
 mod system_view;
 mod win_dialogs;
+
+use site_info_popup::{SITE_INFO_POPUP_HEIGHT, SITE_INFO_POPUP_WIDTH, SiteInfoPopup};
 
 use command_palette::{
     CMD_PALETTE_HEIGHT, CMD_PALETTE_WIDTH, CommandPalettePopup, FIND_POPUP_HEIGHT,
@@ -180,6 +183,7 @@ struct AllPopupPlans {
     toast: PopupPlan,
     cmd: PopupPlan,
     find: PopupPlan,
+    site_info: PopupPlan,
 }
 
 #[derive(Clone, Copy)]
@@ -202,6 +206,7 @@ enum PopupKind {
     Toast,
     Cmd,
     Find,
+    SiteInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -547,6 +552,15 @@ pub(crate) struct ZynknShell {
     pub(crate) vault_active_field: usize,
     pub(crate) vault_form_focus: FocusHandle,
     pub(crate) vault_status_msg: Option<(String, bool)>,
+    pub(crate) vault_master_enabled: bool,
+    pub(crate) vault_unlocked: bool,
+    pub(crate) vault_master_input: String,
+    pub(crate) vault_auto_lock_mins: u64,
+    pub(crate) vault_last_activity: Instant,
+    pub(crate) vault_lock_focus: FocusHandle,
+    pub(crate) pending_userscript: Option<(String, String, zynkn_engine::extensions::UserscriptMeta, bool)>,
+    pub(crate) forgetful_allowlist_input: String,
+    pub(crate) forgetful_allowlist_focus: FocusHandle,
     pub(crate) detected_browsers: Vec<zynkn_engine::importer::DetectedProfile>,
     pub(crate) import_want_bookmarks: bool,
     pub(crate) import_want_history: bool,
@@ -604,6 +618,8 @@ pub(crate) struct ZynknShell {
     toast_popup: PopupSlot,
     cmd_popup: PopupSlot,
     find_popup: PopupSlot,
+    site_info_popup: PopupSlot,
+    pub(crate) site_info_popup_open: bool,
     popup_plans: AllPopupPlans,
     boot_hardware_accel: bool,
     pending_restart: bool,
@@ -733,6 +749,12 @@ impl ZynknShell {
         let prof_for_v05 = resolve_profile_dir();
         let site_permissions = zynkn_engine::shared::SitePermissionsConfig::load(&prof_for_v05);
         engine.set_site_permissions(site_permissions.clone());
+        let vault_lock_cfg = zynkn_engine::vault::load_lock_config(&prof_for_v05);
+        let vault_master_enabled = vault_lock_cfg.is_some();
+        let vault_auto_lock_mins = vault_lock_cfg
+            .as_ref()
+            .map(|c| c.auto_lock_mins)
+            .unwrap_or(15);
         let ai_keys_saved = zynkn_engine::vault::load_ai_keys(&prof_for_v05);
         let (vault_entries, vault_corrupt_error, vault_status_msg) =
             match zynkn_engine::vault::load_vault_checked(&prof_for_v05) {
@@ -892,6 +914,7 @@ impl ZynknShell {
         };
 
         let network_cfg = NetworkPrivacyConfig::load(&resolve_profile_dir());
+        let forgetful_allowlist_input = network_cfg.forgetful_allowlist.join(", ");
         let mut split_tab = split_tab;
         if secondary_initial.is_none() && had_saved_session && !network_cfg.restore_last_tab {
             let ws = state.active_workspace;
@@ -1087,6 +1110,15 @@ impl ZynknShell {
             vault_active_field: 0,
             vault_form_focus: cx.focus_handle(),
             vault_status_msg,
+            vault_master_enabled,
+            vault_unlocked: !vault_master_enabled,
+            vault_master_input: String::new(),
+            vault_auto_lock_mins,
+            vault_last_activity: Instant::now(),
+            vault_lock_focus: cx.focus_handle(),
+            pending_userscript: None,
+            forgetful_allowlist_input,
+            forgetful_allowlist_focus: cx.focus_handle(),
             detected_browsers: Vec::new(),
             import_want_bookmarks: true,
             import_want_history: true,
@@ -1145,6 +1177,8 @@ impl ZynknShell {
             toast_popup: PopupSlot::new(),
             cmd_popup: PopupSlot::new(),
             find_popup: PopupSlot::new(),
+            site_info_popup: PopupSlot::new(),
+            site_info_popup_open: false,
             popup_plans: AllPopupPlans::default(),
             boot_hardware_accel,
             pending_restart: false,
@@ -1270,6 +1304,7 @@ impl ZynknShell {
                             shell.toast_popup.hwnd,
                             shell.cmd_popup.hwnd,
                             shell.find_popup.hwnd,
+                            shell.site_info_popup.hwnd,
                         ]
                         .into_iter()
                         .flatten()
@@ -1335,6 +1370,7 @@ impl ZynknShell {
                                     || shell.translate_popup_open
                                     || shell.downloads_popup_open
                                     || shell.extensions_popup_open
+                                    || shell.site_info_popup_open
                                     || shell.dragging_tab.is_some();
                                 let want = if keep_open {
                                     true
@@ -1381,6 +1417,7 @@ impl ZynknShell {
                         || shell.translate_popup_open
                         || shell.downloads_popup_open
                         || shell.extensions_popup_open
+                        || shell.site_info_popup_open
                         || shell.omnibox_editing;
                     if any_menu_open && !shell.any_popup_was_open {
                         shell.last_popup_opened_at = Some(Instant::now());
@@ -1425,6 +1462,8 @@ impl ZynknShell {
                                 shell.dl_popup.hwnd
                             } else if shell.extensions_popup_open {
                                 shell.ext_popup.hwnd
+                            } else if shell.site_info_popup_open {
+                                shell.site_info_popup.hwnd
                             } else if shell.omnibox_editing {
                                 shell.sug_popup.hwnd
                             } else {
@@ -1446,6 +1485,7 @@ impl ZynknShell {
                                     && !shell.translate_popup_open
                                     && !shell.downloads_popup_open
                                     && !shell.extensions_popup_open
+                                    && !shell.site_info_popup_open
                                 {
                                     is_cursor_outside_window(parent)
                                         || cursor_client_pos(parent).is_some_and(|(_, cy)| {
@@ -1662,7 +1702,16 @@ impl ZynknShell {
                         | ((shell.hovered_tab.is_some() as u32) << 11)
                         | ((!shell.toasts.is_empty() as u32) << 13)
                         | ((shell.cmd_palette_open as u32) << 14)
-                        | ((shell.find_open as u32) << 15);
+                        | ((shell.find_open as u32) << 15)
+                        | ((shell.site_info_popup_open as u32) << 16);
+                    if shell.vault_master_enabled
+                        && shell.vault_unlocked
+                        && shell.vault_last_activity.elapsed()
+                            >= Duration::from_secs(shell.vault_auto_lock_mins.max(1) * 60)
+                    {
+                        shell.vault_unlocked = false;
+                        shell.vault_revealed_ids.clear();
+                    }
                     let popup_changed = popup_mask != last_popup_mask;
                     last_popup_mask = popup_mask;
                     let media_tick = shell.media_popup_open
@@ -2073,6 +2122,10 @@ impl ZynknShell {
         self.ext_popup.hwnd = Some(hwnd);
         self.ext_popup.opening = false;
     }
+    pub(crate) fn register_site_info_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
+        self.site_info_popup.hwnd = Some(hwnd);
+        self.site_info_popup.opening = false;
+    }
     pub(crate) fn register_dock_popup_hwnd(&mut self, hwnd: NativeParentHandle) {
         self.dock_popup.hwnd = Some(hwnd);
         self.dock_popup.opening = false;
@@ -2153,6 +2206,7 @@ impl ZynknShell {
             PaletteAction::Command(cmd) => match cmd {
                 "open_system" => self.open_settings_section(SettingsSection::System, cx),
                 "open_store" => self.open_extensions_store(cx),
+                "open_game" => self.open_url_in_new_tab("zynkn://juego", cx),
                 "open_appearance" => self.open_settings_section(SettingsSection::Appearance, cx),
                 "sleep_inactive" => self.sleep_all_inactive_tabs(cx),
                 "toggle_pin" => {
@@ -3270,7 +3324,6 @@ impl ZynknShell {
     pub(crate) fn import_userscript_file_dialog(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "windows")]
         {
-            let dir = self.engine.extensions_dir();
             cx.spawn(async move |this, cx| {
                 let picked = cx
                     .background_executor()
@@ -3286,28 +3339,29 @@ impl ZynknShell {
                 let Some(file_path) = picked else {
                     return;
                 };
-                let res = cx
+                let loaded = cx
                     .background_executor()
                     .spawn(async move {
                         let body = std::fs::read_to_string(&file_path).map_err(|e| e.to_string())?;
                         let hint = std::path::Path::new(&file_path)
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .unwrap_or("script.user.js");
-                        if file_path.to_ascii_lowercase().ends_with(".css") {
-                            zynkn_engine::extensions::install_usercss(&dir, hint, &body)
-                        } else {
-                            zynkn_engine::extensions::install_userscript(&dir, hint, &body)
-                        }
+                            .unwrap_or("script.user.js")
+                            .to_string();
+                        let is_css = file_path.to_ascii_lowercase().ends_with(".css");
+                        let meta = zynkn_engine::extensions::parse_userscript_header(&body);
+                        Ok::<_, String>((hint, body, meta, is_css))
                     })
                     .await;
                 let _ = this.update(cx, |s, cx| {
-                    match res {
-                        Ok(m) => {
-                            s.extensions = s.engine.reload_extensions();
-                            s.ext_status_msg = Some((format!("Importado: {}", m.name), true));
+                    match loaded {
+                        Ok(tuple) => {
+                            s.pending_userscript = Some(tuple);
                             s.ext_tab = 0;
-                            s.session_dirty = true;
+                            s.ext_status_msg = Some((
+                                "Revisa los permisos solicitados antes de instalar.".to_string(),
+                                true,
+                            ));
                         }
                         Err(e) => s.ext_status_msg = Some((e, false)),
                     }
@@ -4310,6 +4364,12 @@ impl ZynknShell {
     }
 
     pub(crate) fn vault_add_entry(&mut self, cx: &mut Context<Self>) {
+        if self.vault_master_enabled && !self.vault_unlocked {
+            self.vault_status_msg = Some(("Desbloquea la bóveda primero.".to_string(), false));
+            cx.notify();
+            return;
+        }
+        self.vault_last_activity = Instant::now();
         if let Some(ref err) = self.vault_corrupt_error {
             self.vault_status_msg = Some((
                 format!("Guardado bloqueado para proteger tu bóveda: {err}"),
@@ -4365,6 +4425,12 @@ impl ZynknShell {
     }
 
     pub(crate) fn vault_delete_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.vault_master_enabled && !self.vault_unlocked {
+            self.vault_status_msg = Some(("Desbloquea la bóveda primero.".to_string(), false));
+            cx.notify();
+            return;
+        }
+        self.vault_last_activity = Instant::now();
         if let Some(ref err) = self.vault_corrupt_error {
             self.vault_status_msg = Some((
                 format!("Eliminación bloqueada para proteger tu bóveda: {err}"),
@@ -4387,15 +4453,160 @@ impl ZynknShell {
     }
 
     pub(crate) fn vault_toggle_reveal(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.vault_master_enabled && !self.vault_unlocked {
+            self.vault_status_msg = Some(("Desbloquea la bóveda primero.".to_string(), false));
+            cx.notify();
+            return;
+        }
+        self.vault_last_activity = Instant::now();
         if !self.vault_revealed_ids.remove(&id) {
             self.vault_revealed_ids.insert(id);
         }
         cx.notify();
     }
 
+    pub(crate) fn confirm_pending_userscript(&mut self, cx: &mut Context<Self>) {
+        let Some((hint, body, _meta, is_css)) = self.pending_userscript.take() else {
+            return;
+        };
+        let dir = self.engine.extensions_dir();
+        let res = if is_css {
+            zynkn_engine::extensions::install_usercss(&dir, &hint, &body)
+        } else {
+            zynkn_engine::extensions::install_userscript(&dir, &hint, &body)
+        };
+        match res {
+            Ok(m) => {
+                self.extensions = self.engine.reload_extensions();
+                self.ext_status_msg = Some((format!("Instalado: {}", m.name), true));
+                self.session_dirty = true;
+            }
+            Err(e) => self.ext_status_msg = Some((e, false)),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_enable_master_lock(&mut self, cx: &mut Context<Self>) {
+        let pw = self.vault_master_input.clone();
+        match zynkn_engine::vault::enable_master_password(
+            &resolve_profile_dir(),
+            &pw,
+            self.vault_auto_lock_mins,
+        ) {
+            Ok(cfg) => {
+                self.vault_master_enabled = true;
+                self.vault_unlocked = true;
+                self.vault_auto_lock_mins = cfg.auto_lock_mins;
+                self.vault_last_activity = Instant::now();
+                self.vault_master_input.clear();
+                self.vault_status_msg = Some((
+                    "Contraseña maestra activada (PBKDF2-HMAC-SHA256 + DPAPI).".to_string(),
+                    true,
+                ));
+            }
+            Err(e) => self.vault_status_msg = Some((format!("{e}"), false)),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_unlock_with_master(&mut self, cx: &mut Context<Self>) {
+        let pw = self.vault_master_input.clone();
+        if zynkn_engine::vault::verify_master_password(&resolve_profile_dir(), &pw) {
+            self.vault_unlocked = true;
+            self.vault_last_activity = Instant::now();
+            self.vault_master_input.clear();
+            self.vault_status_msg = Some(("Bóveda desbloqueada.".to_string(), true));
+        } else {
+            self.vault_status_msg = Some(("Contraseña maestra incorrecta.".to_string(), false));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_disable_master_lock(&mut self, cx: &mut Context<Self>) {
+        let pw = self.vault_master_input.clone();
+        match zynkn_engine::vault::disable_master_password(&resolve_profile_dir(), &pw) {
+            Ok(()) => {
+                self.vault_master_enabled = false;
+                self.vault_unlocked = true;
+                self.vault_master_input.clear();
+                self.vault_status_msg = Some(("Contraseña maestra desactivada.".to_string(), true));
+            }
+            Err(e) => self.vault_status_msg = Some((format!("{e}"), false)),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn vault_lock_now(&mut self, cx: &mut Context<Self>) {
+        if self.vault_master_enabled {
+            self.vault_unlocked = false;
+            self.vault_revealed_ids.clear();
+            self.vault_status_msg = Some(("Bóveda bloqueada.".to_string(), true));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_vault_lock_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        if key == "enter" {
+            if self.vault_master_enabled && !self.vault_unlocked {
+                self.vault_unlock_with_master(cx);
+            } else if !self.vault_master_enabled {
+                self.vault_enable_master_lock(cx);
+            }
+            return;
+        }
+        if key == "backspace" {
+            self.vault_master_input.pop();
+            cx.notify();
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("a") {
+            self.vault_master_input.clear();
+            cx.notify();
+            return;
+        }
+        if let Some(ch) = &event.keystroke.key_char {
+            if !ch.chars().any(|c| c.is_control()) {
+                self.vault_master_input.push_str(ch);
+                cx.notify();
+            }
+        }
+    }
+
     pub(crate) fn vault_copy_text(&mut self, text: &str, msg: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        self.vault_status_msg = Some((msg.to_string(), true));
+        if self.vault_master_enabled && !self.vault_unlocked {
+            self.vault_status_msg = Some(("Desbloquea la bóveda primero.".to_string(), false));
+            cx.notify();
+            return;
+        }
+        self.vault_last_activity = Instant::now();
+        let copied = text.to_string();
+        let is_secret = msg.to_ascii_lowercase().contains("contrase");
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+        if is_secret {
+            self.vault_status_msg = Some((format!("{msg} (se borrará del portapapeles en 20 s)."), true));
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(20))
+                    .await;
+                let _ = cx.update(|cx| {
+                    if let Some(cur) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        if cur == copied {
+                            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+                        }
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.vault_status_msg = Some((msg.to_string(), true));
+        }
         cx.notify();
     }
 
@@ -4717,6 +4928,9 @@ impl ZynknShell {
         }
         if !is(PopupKind::Cmd) {
             self.cmd_palette_open = false;
+        }
+        if !is(PopupKind::SiteInfo) {
+            self.site_info_popup_open = false;
         }
         if !is(PopupKind::Find) && self.find_open {
             self.find_open = false;
@@ -6769,6 +6983,14 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
+        let site_info = if !minimized && self.site_info_popup_open {
+            let lx = 118.0_f32.min((vp_w - SITE_INFO_POPUP_WIDTH - 12.0).max(12.0));
+            let ly = (chrome_h + 4.0).max(8.0);
+            make_plan(lx, ly, SITE_INFO_POPUP_WIDTH, SITE_INFO_POPUP_HEIGHT)
+        } else {
+            PopupPlan::default()
+        };
+
         self.popup_plans = AllPopupPlans {
             sug,
             med,
@@ -6788,6 +7010,7 @@ impl ZynknShell {
             toast,
             cmd,
             find,
+            site_info,
         };
     }
 
@@ -7718,6 +7941,7 @@ impl ZynknShell {
             &mut self.toast_popup,
             &mut self.cmd_popup,
             &mut self.find_popup,
+            &mut self.site_info_popup,
         ] {
             slot.visible = false;
             slot.last_plan = PopupPlan::default();
@@ -7729,6 +7953,10 @@ impl ZynknShell {
             hide_window(parent);
         }
 
+        if self.network_cfg.forgetful_browsing {
+            self.engine
+                .clear_forgetful_cookies_except(&self.network_cfg.forgetful_allowlist);
+        }
         self.engine.begin_shutdown();
 
         cx.spawn(async move |this, cx| {
@@ -8531,11 +8759,57 @@ impl Render for ZynknShell {
                         )
                         .into_any_element()
                     } else {
-                        favicon_element(
-                            active_favicon,
-                            14.0,
-                            if is_loading { 0x22D3EE } else { accent },
-                        )
+                        let lower_u = active_url.to_ascii_lowercase();
+                        let lock_color = if lower_u.starts_with("https://") {
+                            0x34D399
+                        } else if lower_u.starts_with("http://") {
+                            0xFBBF24
+                        } else {
+                            accent
+                        };
+                        let lock_ico = if lower_u.starts_with("https://") {
+                            icons::LOCK
+                        } else {
+                            icons::SHIELD
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("omnibox-site-info")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let next = !this.site_info_popup_open;
+                                            this.close_all_popups_except(Some(PopupKind::SiteInfo));
+                                            this.site_info_popup_open = next;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded(px(6.0))
+                                    .bg(if self.site_info_popup_open {
+                                        rgba((lock_color << 8) | 0x26)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .hover(|s| s.bg(rgba((lock_color << 8) | 0x20)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icons::icon(lock_ico, 12.5, lock_color)),
+                            )
+                            .child(favicon_element(
+                                active_favicon,
+                                14.0,
+                                if is_loading { 0x22D3EE } else { accent },
+                            ))
+                            .into_any_element()
                     })
                     .child(if self.omnibox_editing {
                         div()
@@ -9260,6 +9534,7 @@ fn collect_popup_ops(
         (PopupKind::Toast, s.toast_popup.hwnd, s.toast_popup.opening, s.toast_popup.visible, s.toast_popup.last_plan),
         (PopupKind::Cmd, s.cmd_popup.hwnd, s.cmd_popup.opening, s.cmd_popup.visible, s.cmd_popup.last_plan),
         (PopupKind::Find, s.find_popup.hwnd, s.find_popup.opening, s.find_popup.visible, s.find_popup.last_plan),
+        (PopupKind::SiteInfo, s.site_info_popup.hwnd, s.site_info_popup.opening, s.site_info_popup.visible, s.site_info_popup.last_plan),
     ];
 
     let mut win32_ops = Vec::new();
@@ -9286,6 +9561,7 @@ fn collect_popup_ops(
             PopupKind::Toast => plans.toast,
             PopupKind::Cmd => plans.cmd,
             PopupKind::Find => plans.find,
+            PopupKind::SiteInfo => plans.site_info,
         };
         if plan.visible {
             if let Some(hwnd) = hwnd {
@@ -9349,6 +9625,7 @@ fn spawn_popup_by_kind(
         PopupKind::Toast => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ToastPopup::new(w))),
         PopupKind::Cmd => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| CommandPalettePopup::new(w))),
         PopupKind::Find => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| FindPopup::new(w))),
+        PopupKind::SiteInfo => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SiteInfoPopup::new(w))),
     }
 }
 
@@ -9372,6 +9649,7 @@ fn slot_mut(s: &mut ZynknShell, kind: PopupKind) -> &mut PopupSlot {
         PopupKind::Toast => &mut s.toast_popup,
         PopupKind::Cmd => &mut s.cmd_popup,
         PopupKind::Find => &mut s.find_popup,
+        PopupKind::SiteInfo => &mut s.site_info_popup,
     }
 }
 

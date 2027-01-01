@@ -660,6 +660,14 @@ fn default_phishing_shield() -> bool {
     true
 }
 
+fn default_forgetful_allowlist() -> Vec<String> {
+    vec![
+        "github.com".to_string(),
+        "youtube.com".to_string(),
+        "twitch.tv".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NetworkPrivacyConfig {
     #[serde(default)]
@@ -676,6 +684,10 @@ pub struct NetworkPrivacyConfig {
     pub restore_last_tab: bool,
     #[serde(default = "default_phishing_shield")]
     pub phishing_shield_enabled: bool,
+    #[serde(default)]
+    pub forgetful_browsing: bool,
+    #[serde(default = "default_forgetful_allowlist")]
+    pub forgetful_allowlist: Vec<String>,
 }
 
 impl Default for NetworkPrivacyConfig {
@@ -688,6 +700,8 @@ impl Default for NetworkPrivacyConfig {
             show_close_tab_toast: false,
             restore_last_tab: true,
             phishing_shield_enabled: true,
+            forgetful_browsing: false,
+            forgetful_allowlist: default_forgetful_allowlist(),
         }
     }
 }
