@@ -36,7 +36,8 @@ use popups::{
     DockEdgePopup, DockPopup, DownloadsPopup, EXT_POPUP_HEIGHT, EXT_POPUP_WIDTH, ExtensionsPopup,
     MEDIA_CARD_HEIGHT, MEDIA_EMPTY_HEIGHT, MEDIA_PADDING, MEDIA_POPUP_WIDTH, MediaPopup,
     PREVIEW_POPUP_HEIGHT_COMPACT, PREVIEW_POPUP_HEIGHT_WITH_THUMB, PREVIEW_POPUP_WIDTH,
-    RAM_POPUP_WIDTH, RamPopup, SETTINGS_POPUP_HEIGHT, SETTINGS_POPUP_WIDTH, SIDE_PANEL_HEADER_H,
+    RAM_POPUP_WIDTH, RamPopup, SETTINGS_POPUP_HEIGHT, SETTINGS_POPUP_WIDTH,
+    SETTINGS_SUBMENU_WIDTH, SIDE_PANEL_HEADER_H,
     SIDE_PANEL_WIDTH, SUG_CHROME_PAD, SUG_ROW_HEIGHT, SettingsPopup, SidePanelHeaderPopup,
     SuggestionsPopup, TOAST_CARD_HEIGHT, TOAST_GAP, TOAST_POPUP_WIDTH, TOOLTIP_HEIGHT,
     TOOLTIP_WIDTH, TRANSLATE_POPUP_HEIGHT, TRANSLATE_POPUP_WIDTH, TabPreviewPopup, ToastPopup,
@@ -477,6 +478,7 @@ pub(crate) struct ZynknShell {
     // Floating popup states
     pub(crate) media_popup_open: bool,
     pub(crate) settings_popup_open: bool,
+    pub(crate) settings_submenu_open: bool,
     pub(crate) ram_popup_open: bool,
     pub(crate) workspaces_popup_open: bool,
     pub(crate) translate_popup_open: bool,
@@ -875,6 +877,12 @@ impl ZynknShell {
 
         let network_cfg = NetworkPrivacyConfig::load(&resolve_profile_dir());
         let mut split_tab = split_tab;
+        if secondary_initial.is_none() && had_saved_session && !network_cfg.restore_last_tab {
+            let ws = state.active_workspace;
+            let tid = state.create_tab(ws, None, "Inicio — ZynkN", &format_welcome_url(&welcome_url, search_engine, 0, 0));
+            state.active_tab = Some(tid);
+            initial_tab_id = Some(tid);
+        }
         if let Some(opt_url) = secondary_initial {
             state.tabs.clear();
             state.groups.clear();
@@ -993,6 +1001,7 @@ impl ZynknShell {
             selected_bookmark_folder: None,
             media_popup_open: false,
             settings_popup_open: false,
+            settings_submenu_open: false,
             ram_popup_open: false,
             workspaces_popup_open: false,
             translate_popup_open: false,
@@ -4543,6 +4552,7 @@ impl ZynknShell {
         }
         if !is(PopupKind::Set) {
             self.settings_popup_open = false;
+            self.settings_submenu_open = false;
         }
         if !is(PopupKind::Bm) {
             self.bookmarks_drawer_open = false;
@@ -6313,10 +6323,15 @@ impl ZynknShell {
         };
 
         let set = if self.settings_popup_open && !minimized {
+            let w = if self.settings_submenu_open {
+                SETTINGS_POPUP_WIDTH + SETTINGS_SUBMENU_WIDTH + 8.0
+            } else {
+                SETTINGS_POPUP_WIDTH
+            };
             make_plan(
-                (vp_w - SETTINGS_POPUP_WIDTH - 10.0).max(8.0),
+                (vp_w - w - 10.0).max(8.0),
                 TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT + 4.0,
-                SETTINGS_POPUP_WIDTH,
+                w,
                 SETTINGS_POPUP_HEIGHT,
             )
         } else {
@@ -6514,11 +6529,38 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
+        // Smart top-right Toast positioning: shifts neatly left when any right-side popup is open
+        // so notifications NEVER cover Ajustes, Marcadores, Descargas, Extensiones, or Ctrl+F!
         let toast = if !minimized && !self.toasts.is_empty() {
             let n = self.toasts.len().min(3) as f32;
             let th = n * TOAST_CARD_HEIGHT + (n - 1.0).max(0.0) * TOAST_GAP;
-            let lx = (vp_w - TOAST_POPUP_WIDTH - 14.0).max(8.0);
-            let ly = (chrome_h + 10.0).min((vp_h - th - 12.0).max(8.0));
+            let right_occupied = if self.settings_popup_open {
+                let sw = if self.settings_submenu_open {
+                    SETTINGS_POPUP_WIDTH + SETTINGS_SUBMENU_WIDTH + 8.0
+                } else {
+                    SETTINGS_POPUP_WIDTH
+                };
+                sw + 22.0
+            } else if self.bookmarks_drawer_open {
+                BOOKMARKS_POPUP_WIDTH + 22.0
+            } else if self.extensions_popup_open {
+                EXT_POPUP_WIDTH + 22.0
+            } else if self.downloads_popup_open {
+                DOWNLOADS_POPUP_WIDTH + 22.0
+            } else if self.media_popup_open {
+                MEDIA_POPUP_WIDTH + 24.0
+            } else if self.translate_popup_open {
+                TRANSLATE_POPUP_WIDTH + 22.0
+            } else {
+                14.0
+            };
+            let lx = (vp_w - TOAST_POPUP_WIDTH - right_occupied).max(12.0);
+            let ly_extra = if self.find_open && right_occupied <= 16.0 {
+                FIND_POPUP_HEIGHT + 12.0
+            } else {
+                0.0
+            };
+            let ly = (chrome_h + 10.0 + ly_extra).min((vp_h - th - 12.0).max(8.0));
             make_plan(lx, ly, TOAST_POPUP_WIDTH, th)
         } else {
             PopupPlan::default()
@@ -6732,6 +6774,7 @@ impl ZynknShell {
 
     fn select_tab(&mut self, tab_id: TabId, _window: &Window, cx: &mut Context<Self>) {
         if self.state.select_tab(tab_id).is_ok() {
+            self.session_dirty = true;
             self.settings_page = None;
             self.omnibox_editing = false;
             self.omnibox_dragging = false;
@@ -6815,6 +6858,7 @@ impl ZynknShell {
 
     fn switch_to_workspace(&mut self, ws_id: WorkspaceId, _window: &Window, cx: &mut Context<Self>) {
         if self.state.switch_workspace(ws_id).is_ok() {
+            self.session_dirty = true;
             self.omnibox_editing = false;
             self.tab_scroll_px = 0.0;
             self.split_tab = None;
@@ -6859,6 +6903,10 @@ impl ZynknShell {
         }
         if lower == "zynkn://ia" || lower == "zynkn://ai" {
             self.open_settings_section(SettingsSection::Ai, cx);
+            return;
+        }
+        if lower == "zynkn://marcadores" || lower == "zynkn://bookmarks" {
+            self.open_settings_section(SettingsSection::Bookmarks, cx);
             return;
         }
         let resolved = if lower == "zynkn://inicio" || lower == "zynkn://home" {
@@ -6997,15 +7045,17 @@ impl ZynknShell {
             self.omnibox_anchor = 0;
             self.omnibox_cursor = 0;
         }
-        if let Some(ct) = closed_title {
-            self.push_toast(
-                ToastSeverity::Info,
-                "Pestaña cerrada",
-                ct,
-                Some(ToastAction::UndoCloseTab),
-                Some(Duration::from_secs(5)),
-                cx,
-            );
+        if self.network_cfg.show_close_tab_toast {
+            if let Some(ct) = closed_title {
+                self.push_toast(
+                    ToastSeverity::Info,
+                    "Pestaña cerrada",
+                    ct,
+                    Some(ToastAction::UndoCloseTab),
+                    Some(Duration::from_secs(5)),
+                    cx,
+                );
+            }
         }
         cx.notify();
     }

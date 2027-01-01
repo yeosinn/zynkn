@@ -644,6 +644,10 @@ fn default_hw_accel() -> bool {
     true
 }
 
+fn default_restore_last_tab() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NetworkPrivacyConfig {
     #[serde(default)]
@@ -654,6 +658,10 @@ pub struct NetworkPrivacyConfig {
     pub proxy_url: String,
     #[serde(default = "default_hw_accel")]
     pub hardware_acceleration: bool,
+    #[serde(default)]
+    pub show_close_tab_toast: bool,
+    #[serde(default = "default_restore_last_tab")]
+    pub restore_last_tab: bool,
 }
 
 impl Default for NetworkPrivacyConfig {
@@ -663,6 +671,8 @@ impl Default for NetworkPrivacyConfig {
             doh_provider: zynkn_core::DohProvider::Auto,
             proxy_url: String::new(),
             hardware_acceleration: true,
+            show_close_tab_toast: false,
+            restore_last_tab: true,
         }
     }
 }

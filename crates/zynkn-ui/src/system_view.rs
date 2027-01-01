@@ -901,6 +901,168 @@ pub(crate) fn render_privacy_tools_card(
         )
 }
 
+/// Full readable & copyable Bookmarks manager (`Ajustes → Marcadores` / `zynkn://marcadores`).
+pub(crate) fn render_bookmarks_manager(
+    shell: &ZynknShell,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+) -> impl IntoElement {
+    let bms = shell.state.bookmarks.clone();
+    let folders = shell.state.bookmark_folders.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            panel_card()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("Todos los marcadores ({})", bms.len())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_DIM))
+                                .child(format!("{} carpeta(s) · clic en copiar para llevar el enlace", folders.len())),
+                        ),
+                )
+                .when(bms.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_DIM))
+                            .child("No hay marcadores guardados todavía. Pulsa la estrella o Ctrl+D para guardar páginas."),
+                    )
+                })
+                .children(bms.into_iter().map(|bm| {
+                    let bid = bm.id;
+                    let url_open = bm.url.clone();
+                    let url_copy = bm.url.clone();
+                    let folder_name = bm
+                        .folder_id
+                        .and_then(|fid| folders.iter().find(|f| f.id == fid))
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|| "Sin carpeta".to_string());
+                    div()
+                        .w_full()
+                        .px(px(11.0))
+                        .py(px(9.0))
+                        .rounded(px(9.0))
+                        .bg(rgb(BG_PILL))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child(bm.label),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(5.0))
+                                                .bg(rgba((accent << 8) | 0x20))
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child(folder_name),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_DIM))
+                                        .child(bm.url),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id(("bmm-copy", bid.0 as usize))
+                                        .px(px(9.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgba((accent << 8) | 0x26))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url_copy.clone()));
+                                            s.push_toast(
+                                                crate::ToastSeverity::Info,
+                                                "Enlace copiado",
+                                                url_copy.clone(),
+                                                None,
+                                                Some(std::time::Duration::from_secs(3)),
+                                                cx,
+                                            );
+                                        }))
+                                        .child("Copiar"),
+                                )
+                                .child(
+                                    div()
+                                        .id(("bmm-open", bid.0 as usize))
+                                        .px(px(9.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgba(0xFFFFFF12))
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.settings_page = None;
+                                            s.open_url_in_new_tab(&url_open, cx);
+                                        }))
+                                        .child("Abrir"),
+                                )
+                                .child(
+                                    div()
+                                        .id(("bmm-del", bid.0 as usize))
+                                        .p(px(5.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .hover(|st| st.bg(rgba(0xF8717126)))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.state.delete_bookmark(bid);
+                                            s.session_dirty = true;
+                                            cx.notify();
+                                        }))
+                                        .child(icons::icon(icons::TRASH, 12.0, 0xF87171)),
+                                ),
+                        )
+                })),
+        )
+}
+
 /// Custom Theme JSON Editor card injected into `Ajustes → Apariencia`.
 pub(crate) fn render_custom_theme_card(
     shell: &ZynknShell,

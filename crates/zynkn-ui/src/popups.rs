@@ -31,8 +31,9 @@ pub const MEDIA_PADDING: f32 = 16.0;
 pub const PREVIEW_POPUP_WIDTH: f32 = 276.0;
 pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 248.0;
 pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 90.0;
-pub const SETTINGS_POPUP_WIDTH: f32 = 324.0;
-pub const SETTINGS_POPUP_HEIGHT: f32 = 702.0;
+pub const SETTINGS_POPUP_WIDTH: f32 = 296.0;
+pub const SETTINGS_SUBMENU_WIDTH: f32 = 256.0;
+pub const SETTINGS_POPUP_HEIGHT: f32 = 536.0;
 pub const BOOKMARKS_POPUP_WIDTH: f32 = 332.0;
 pub const RAM_POPUP_WIDTH: f32 = 358.0;
 pub const WORKSPACES_POPUP_WIDTH: f32 = 282.0;
@@ -49,9 +50,9 @@ pub const EXT_POPUP_WIDTH: f32 = 328.0;
 pub const EXT_POPUP_HEIGHT: f32 = 430.0;
 pub const TOOLTIP_WIDTH: f32 = 280.0;
 pub const TOOLTIP_HEIGHT: f32 = 32.0;
-pub const TOAST_POPUP_WIDTH: f32 = 352.0;
-pub const TOAST_CARD_HEIGHT: f32 = 88.0;
-pub const TOAST_GAP: f32 = 8.0;
+pub const TOAST_POPUP_WIDTH: f32 = 376.0;
+pub const TOAST_CARD_HEIGHT: f32 = 96.0;
+pub const TOAST_GAP: f32 = 10.0;
 
 pub const TRANSLATE_LANG_OPTIONS: &[(&str, &str)] = &[
     ("es", "Español"),
@@ -1342,25 +1343,32 @@ fn popup_bookmark_row(
     favicon: Option<Arc<Image>>,
 ) -> gpui::Stateful<gpui::Div> {
     let sh_open = shell.clone();
+    let sh_copy = shell.clone();
     let sh_del = shell;
-    let domain = extract_domain(&url);
+    let url_open = url.clone();
+    let url_copy = url.clone();
+    let url_disp = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(&url)
+        .to_string();
     div()
         .id(SharedString::from(format!("pbm-{}", bm_id.0)))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             let _ = sh_open.update(cx, |s, cx| {
-                s.pending_suggestion_action = Some(SuggestionAction::Navigate(url.clone()));
+                s.pending_suggestion_action = Some(SuggestionAction::Navigate(url_open.clone()));
                 s.bookmarks_drawer_open = false;
                 cx.notify();
             });
         })
-        .h(px(36.0))
-        .pl(px(if indented { 22.0 } else { 8.0 }))
+        .h(px(40.0))
+        .pl(px(if indented { 20.0 } else { 8.0 }))
         .pr(px(6.0))
         .rounded(px(7.0))
         .hover(|s| s.bg(rgb(BG_PILL)))
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .cursor_pointer()
         .child(favicon_element(favicon, 15.0, dot_color))
         .child(
@@ -1386,8 +1394,35 @@ fn popup_bookmark_row(
                         .whitespace_nowrap()
                         .text_xs()
                         .text_color(rgb(TEXT_DIM))
-                        .child(domain),
+                        .child(url_disp),
                 ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("pbm-copy-{}", bm_id.0)))
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url_copy.clone()));
+                    let _ = sh_copy.update(cx, |s, cx| {
+                        s.push_toast(
+                            crate::ToastSeverity::Info,
+                            "Enlace copiado",
+                            url_copy.clone(),
+                            None,
+                            Some(std::time::Duration::from_secs(3)),
+                            cx,
+                        );
+                    });
+                })
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(px(5.0))
+                .hover(|s| s.bg(rgba(0xFFFFFF1E)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(icons::COPY, 11.0, TEXT_MUTED)),
         )
         .child(
             div()
@@ -1926,7 +1961,8 @@ impl Render for WorkspacesPopup {
     }
 }
 
-/// Floating Settings (`Ajustes`) popup opened from the custom ZynkN icon button.
+/// Floating Chrome-style menu (`Z`) with compact vertical rows, shortcuts, and an optional
+/// side flyout subpanel (`Página actual ▸`) rendered cleanly to the left — zero vertical clipping.
 pub struct SettingsPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
@@ -1948,19 +1984,16 @@ impl Render for SettingsPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         let (
-            accent_enum,
-            auto_sleep,
-            max_bg,
-            show_bm,
-            show_ram,
-            fav_count,
+            accent,
+            palette,
             theme_mode,
             translate_lang,
             app_icon,
             sync_email,
             sync_signed_in,
             sync_revision,
-            compact_mode,
+            submenu_open,
+            zoom_pct,
         ) = shell_entity.read_with(cx, |s, _| {
             let tm = s
                 .state
@@ -1968,741 +2001,400 @@ impl Render for SettingsPopup {
                 .map(|t| t.theme_mode)
                 .unwrap_or_default();
             (
-                s.current_accent_color(),
-                s.auto_sleep_enabled,
-                s.max_live_bg_tabs,
-                s.bookmarks_open,
-                s.show_ram_pill,
-                s.favicon_cache.len(),
+                s.active_accent_hex(),
+                s.effective_palette(),
                 tm,
                 s.translate_lang,
                 s.app_icon_image.clone(),
                 s.sync_email.clone(),
                 !s.sync_token.is_empty(),
                 s.sync_revision,
-                s.compact_mode,
+                s.settings_submenu_open,
+                s.current_zoom_pct(),
             )
         });
-        let accent = accent_enum.hex();
-        let account_initial = sync_email
+        let bg = if palette.is_light { 0xFFFFFFFF } else { 0x171920 };
+        let sub_bg = if palette.is_light { 0xF8FAFCFF } else { 0x1A1D26FF };
+        let border = if palette.is_light { 0xCBD5E1 } else { BORDER_STRONG };
+        let txt = palette.text_primary;
+        let muted = palette.text_muted;
+        let dim = palette.text_dim;
+        let hover_bg = if palette.is_light { 0x0F172A0E } else { 0xFFFFFF12 };
+        let sep_col = if palette.is_light { 0xE2E8F0 } else { BORDER_SUBTLE };
+
+        let sh_base = self.shell.clone();
+        let make_row = |id: &'static str,
+                        ico: &'static [u8],
+                        label: &'static str,
+                        shortcut: &'static str,
+                        ico_col: u32,
+                        act: Box<dyn FnOnce(&mut ZynknShell, &mut Window, &mut Context<ZynknShell>)>| {
+            let sh = sh_base.clone();
+            let cb = std::cell::RefCell::new(Some(act));
+            div()
+                .id(id)
+                .w_full()
+                .h(px(31.0))
+                .px(px(10.0))
+                .rounded(px(7.0))
+                .hover(move |st| st.bg(rgba(hover_bg)))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, win, cx| {
+                    if let Some(f) = cb.borrow_mut().take() {
+                        let _ = sh.update(cx, |s, cx| f(s, win, cx));
+                    }
+                })
+                .child(icons::icon(ico, 13.5, ico_col))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(rgb(txt))
+                        .child(label),
+                )
+                .when(!shortcut.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(dim))
+                            .child(shortcut),
+                    )
+                })
+        };
+
+        let sep = || {
+            div()
+                .w_full()
+                .h(px(1.0))
+                .my(px(4.0))
+                .bg(rgb(sep_col))
+        };
+
+        let initial = sync_email
             .trim()
             .chars()
             .next()
             .map(|c| c.to_ascii_uppercase().to_string())
             .unwrap_or_else(|| "Z".to_string());
 
-        let sh_close = self.shell.clone();
-        let sh_account = self.shell.clone();
-        let sh_sleep = self.shell.clone();
-        let sh_compact = self.shell.clone();
-        let sh_bm = self.shell.clone();
-        let sh_ram = self.shell.clone();
-        let sh_dt = self.shell.clone();
-        let sh_fav = self.shell.clone();
-        let sh_home = self.shell.clone();
-        let sh_theme = self.shell.clone();
+        let sh_acc = self.shell.clone();
+        let sh_zm = self.shell.clone();
+        let sh_zr = self.shell.clone();
+        let sh_zp = self.shell.clone();
+        let sh_sub_tog = self.shell.clone();
+        let sh_tm = self.shell.clone();
         let sh_tr = self.shell.clone();
+        let sh_tr_open = self.shell.clone();
+        let sh_split = self.shell.clone();
+        let sh_cap = self.shell.clone();
+        let sh_pdf = self.shell.clone();
+        let sh_ultra = self.shell.clone();
+
+        let main_menu = div()
+            .w(px(SETTINGS_POPUP_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .rounded(px(14.0))
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(border))
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .overflow_hidden()
+            // Compact account header chip
+            .child(
+                div()
+                    .id("set-acc-chip")
+                    .w_full()
+                    .px(px(9.0))
+                    .py(px(7.0))
+                    .mb(px(3.0))
+                    .rounded(px(9.0))
+                    .bg(rgba(if sync_signed_in { 0x34D3991A } else { (accent << 8) | 0x1A }))
+                    .border_1()
+                    .border_color(rgba(if sync_signed_in { 0x34D39944 } else { (accent << 8) | 0x3A }))
+                    .hover(move |st| st.bg(rgba(hover_bg)))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let _ = sh_acc.update(cx, |s, cx| {
+                            s.settings_popup_open = false;
+                            s.settings_submenu_open = false;
+                            s.open_settings_section(crate::settings_view::SettingsSection::Sync, cx);
+                        });
+                    })
+                    .child(if sync_signed_in {
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded_full()
+                            .bg(rgb(0x34D399))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x0E0F12))
+                            .child(initial)
+                            .into_any_element()
+                    } else {
+                        img(ImageSource::Image(app_icon))
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(txt))
+                                    .child(if sync_signed_in { sync_email } else { "Cuenta ZynkN".into() }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(if sync_signed_in { 0x34D399 } else { muted }))
+                                    .child(if sync_signed_in {
+                                        format!("Sync · rev {sync_revision}")
+                                    } else {
+                                        "Iniciar sesión".into()
+                                    }),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(rgb(muted)).child("Abrir")),
+            )
+            // Group 1: Tabs & Windows
+            .child(make_row("cm-new-tab", icons::PLUS, "Nueva pestaña", "Ctrl+T", muted, Box::new(|s, win, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.new_tab(win, cx);
+            })))
+            .child(make_row("cm-new-win", icons::EXTERNAL_LINK, "Nueva ventana", "Ctrl+N", muted, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false;
+                let (sx, sy) = zynkn_engine::cursor_screen_pos().unwrap_or((160, 100));
+                s.pending_new_window = Some((None, sx, sy)); cx.notify();
+            })))
+            .child(make_row("cm-incog", icons::EYE_OFF, "Espacio Incógnito", "Ctrl+Shift+N", 0xA78BFA, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.new_incognito_workspace(cx);
+            })))
+            .child(sep())
+            // Group 2: Quick tools & Zoom
+            .child(make_row("cm-cmd", icons::SEARCH, "Command Palette", "Ctrl+K", accent, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.open_command_palette(cx);
+            })))
+            .child(make_row("cm-find", icons::SEARCH, "Buscar en página", "Ctrl+F", muted, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.open_find(cx);
+            })))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.0))
+                            .child(icons::icon(icons::COMPASS, 13.5, muted))
+                            .child(div().text_xs().text_color(rgb(txt)).child("Zoom")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div().id("cm-z-out").w(px(24.0)).h(px(22.0)).rounded(px(5.0)).bg(rgba(hover_bg)).flex().items_center().justify_center().text_xs().text_color(rgb(txt)).cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| { let _ = sh_zm.update(cx, |s, cx| s.adjust_zoom(-1, cx)); }).child("−"),
+                            )
+                            .child(
+                                div().id("cm-z-rst").min_w(px(42.0)).h(px(22.0)).rounded(px(5.0)).flex().items_center().justify_center().text_xs().font_weight(FontWeight::MEDIUM).text_color(rgb(txt)).cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| { let _ = sh_zr.update(cx, |s, cx| s.reset_zoom(cx)); }).child(format!("{zoom_pct}%")),
+                            )
+                            .child(
+                                div().id("cm-z-in").w(px(24.0)).h(px(22.0)).rounded(px(5.0)).bg(rgba(hover_bg)).flex().items_center().justify_center().text_xs().text_color(rgb(txt)).cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| { let _ = sh_zp.update(cx, |s, cx| s.adjust_zoom(1, cx)); }).child("+"),
+                            ),
+                    ),
+            )
+            .child(sep())
+            // Group 3: Collections & Side flyout
+            .child(make_row("cm-dl", icons::DOWNLOAD, "Descargas", "Ctrl+J", muted, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false;
+                s.open_settings_section(crate::settings_view::SettingsSection::Downloads, cx);
+            })))
+            .child(make_row("cm-bm", icons::BOOKMARK, "Marcadores", "Ctrl+Shift+B", muted, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false;
+                s.open_settings_section(crate::settings_view::SettingsSection::Bookmarks, cx);
+            })))
+            .child(make_row("cm-ext", icons::PUZZLE, "Extensiones y Tienda", "", muted, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false;
+                s.open_extensions_store(cx);
+            })))
+            .child(
+                div()
+                    .id("cm-page-sub")
+                    .w_full()
+                    .h(px(31.0))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(rgba(if submenu_open { (accent << 8) | 0x26 } else { 0x00000000 }))
+                    .hover(move |st| st.bg(rgba(hover_bg)))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let _ = sh_sub_tog.update(cx, |s, cx| {
+                            s.settings_submenu_open = !s.settings_submenu_open;
+                            cx.notify();
+                        });
+                    })
+                    .child(icons::icon(icons::CHEVRON_LEFT, 12.0, if submenu_open { accent } else { dim }))
+                    .child(div().flex_1().text_xs().font_weight(if submenu_open { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(rgb(txt)).child("Página actual"))
+                    .child(div().text_xs().text_color(rgb(dim)).child("Panel")),
+            )
+            .child(sep())
+            // Group 4: System & Settings
+            .child(make_row("cm-sys", icons::GAUGE, "Sistema / Eco / RAM Budget", "", 0x34D399, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false;
+                s.open_settings_section(crate::settings_view::SettingsSection::System, cx);
+            })))
+            .child(make_row("cm-onb", icons::SPARKLES, "Onboarding", "", accent, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.open_onboarding_page(cx);
+            })))
+            .child(make_row("cm-dt", icons::CODE_DEVTOOLS, "DevTools", "F12", muted, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.toggle_devtools(cx);
+            })))
+            .child(sep())
+            .child(make_row("cm-settings", icons::SETTINGS, "Ajustes", "Ctrl+,", accent, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false;
+                s.open_settings_section(crate::settings_view::SettingsSection::General, cx);
+            })));
+
+        let side_panel = submenu_open.then(|| {
+            div()
+                .w(px(SETTINGS_SUBMENU_WIDTH))
+                .rounded(px(14.0))
+                .bg(rgba(sub_bg))
+                .border_1()
+                .border_color(rgb(border))
+                .p(px(11.0))
+                .flex()
+                .flex_col()
+                .gap(px(9.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(txt))
+                        .child("Herramientas de la página"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.0))
+                        .p(px(3.0))
+                        .rounded(px(8.0))
+                        .bg(rgba(0x00000033))
+                        .children([(PageThemeMode::Auto, "Auto"), (PageThemeMode::Dark, "Oscuro"), (PageThemeMode::Light, "Claro")].into_iter().map(|(m, l)| {
+                            let act = theme_mode == m;
+                            let sh = sh_tm.clone();
+                            div()
+                                .id(SharedString::from(format!("sub-tm-{l}")))
+                                .flex_1()
+                                .h(px(25.0))
+                                .rounded(px(6.0))
+                                .bg(if act { rgba((accent << 8) | 0x42) } else { rgba(0x00000000) })
+                                .flex().items_center().justify_center()
+                                .text_xs().text_color(rgb(if act { txt } else { muted })).cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = sh.update(cx, |s, cx| s.set_active_page_theme(m, cx));
+                                })
+                                .child(l)
+                        })),
+                )
+                .child(
+                    div().flex().gap(px(6.0))
+                        .child(
+                            div().id("sub-tr").flex_1().h(px(28.0)).rounded(px(7.0)).bg(rgba((accent << 8) | 0x33)).flex().items_center().justify_center().gap(px(5.0)).text_xs().text_color(rgb(txt)).cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = sh_tr.update(cx, |s, cx| { s.settings_popup_open = false; s.settings_submenu_open = false; s.translate_popup_open = true; s.start_in_place_translate_active(cx); });
+                                })
+                                .child(icons::icon(icons::LANGUAGES, 12.0, accent)).child("Traducir")
+                        )
+                        .child(
+                            div().id("sub-lang").h(px(28.0)).px(px(8.0)).rounded(px(7.0)).bg(rgba(hover_bg)).flex().items_center().text_xs().text_color(rgb(muted)).cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let _ = sh_tr_open.update(cx, |s, cx| { s.settings_popup_open = false; s.settings_submenu_open = false; s.translate_popup_open = true; cx.notify(); });
+                                })
+                                .child(lang_display_name(translate_lang))
+                        ),
+                )
+                .child(
+                    div().id("sub-split").h(px(29.0)).px(px(9.0)).rounded(px(7.0)).bg(rgba(hover_bg)).flex().items_center().gap(px(8.0)).text_xs().text_color(rgb(txt)).cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| { let _ = sh_split.update(cx, |s, cx| { s.settings_popup_open = false; s.settings_submenu_open = false; s.toggle_split_view_pub(cx); }); })
+                        .child(icons::icon(icons::SPLIT_VIEW, 12.5, muted)).child("Pantalla dividida (50/65/35)")
+                )
+                .child(
+                    div().id("sub-ultra").h(px(29.0)).px(px(9.0)).rounded(px(7.0)).bg(rgba(hover_bg)).flex().items_center().gap(px(8.0)).text_xs().text_color(rgb(txt)).cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let _ = sh_ultra.update(cx, |s, cx| {
+                                if let Some(url) = s.state.active_tab().map(|t| t.url.clone()) {
+                                    let d = extract_domain(&url);
+                                    if !d.is_empty() { s.toggle_ultra_lite_domain(&d, cx); }
+                                }
+                                s.settings_popup_open = false; s.settings_submenu_open = false;
+                            });
+                        })
+                        .child(icons::icon(icons::SHIELD, 12.5, 0x34D399)).child("Alternar Ultra-Lite en este sitio")
+                )
+                .child(
+                    div().flex().gap(px(6.0))
+                        .child(
+                            div().id("sub-cap").flex_1().h(px(28.0)).rounded(px(7.0)).bg(rgba(hover_bg)).flex().items_center().justify_center().gap(px(4.0)).text_xs().text_color(rgb(txt)).cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| { let _ = sh_cap.update(cx, |s, cx| { s.settings_popup_open = false; s.settings_submenu_open = false; s.capture_active_png(cx); }); })
+                                .child(icons::icon(icons::IMAGE, 12.0, muted)).child("Captura")
+                        )
+                        .child(
+                            div().id("sub-pdf").flex_1().h(px(28.0)).rounded(px(7.0)).bg(rgba(hover_bg)).flex().items_center().justify_center().gap(px(4.0)).text_xs().text_color(rgb(txt)).cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| { let _ = sh_pdf.update(cx, |s, cx| { s.settings_popup_open = false; s.settings_submenu_open = false; s.export_active_pdf(cx); }); })
+                                .child(icons::icon(icons::DOWNLOAD, 12.0, muted)).child("PDF")
+                        ),
+                )
+        });
 
         div()
             .size_full()
             .bg(rgba(0x00000000))
-            .child(
-                div()
-                    .size_full()
-                    .rounded(px(16.0))
-                    .bg(rgba(0x171920FA))
-                    .border_1()
-                    .border_color(rgb(BORDER_STRONG))
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(11.0))
-                    .overflow_hidden()
-                    // Header with real custom ZynkN star-Z logo
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(9.0))
-                                    .child(
-                                        img(ImageSource::Image(app_icon))
-                                            .w(px(26.0))
-                                            .h(px(26.0))
-                                            .rounded(px(7.0))
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child("Ajustes de ZynkN"),
-                                    ),
-                            )
-                            .child(popup_close_btn("set-close", sh_close, |s| {
-                                s.settings_popup_open = false;
-                            })),
-                    )
-                    // Full-width horizontal Account Hub banner card
-                    .child(
-                        div()
-                            .id("set-account-banner")
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = sh_account.update(cx, |s, cx| {
-                                    s.settings_popup_open = false;
-                                    s.settings_page = Some(crate::settings_view::SettingsSection::Sync);
-                                    cx.notify();
-                                });
-                            })
-                            .w_full()
-                            .p(px(10.0))
-                            .rounded(px(12.0))
-                            .bg(rgba(if sync_signed_in {
-                                0x34D39914
-                            } else {
-                                (accent << 8) | 0x16
-                            }))
-                            .border_1()
-                            .border_color(rgba(if sync_signed_in {
-                                0x34D39944
-                            } else {
-                                (accent << 8) | 0x38
-                            }))
-                            .hover(|s| s.bg(rgba(0xFFFFFF12)))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .w(px(34.0))
-                                    .h(px(34.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(rgb(if sync_signed_in { 0x34D399 } else { accent }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(if sync_signed_in {
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(0x0E0F12))
-                                            .child(account_initial)
-                                            .into_any_element()
-                                    } else {
-                                        icons::icon(icons::USER, 16.0, 0x0E0F12).into_any_element()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child(if sync_signed_in {
-                                                sync_email.clone()
-                                            } else {
-                                                "Cuenta ZynkN".to_string()
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_xs()
-                                            .text_color(rgb(if sync_signed_in {
-                                                0x34D399
-                                            } else {
-                                                TEXT_MUTED
-                                            }))
-                                            .child(if sync_signed_in {
-                                                format!("Sync activo · rev {sync_revision}")
-                                            } else {
-                                                "Iniciar sesión · Account Hub".to_string()
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(9.0))
-                                    .py(px(4.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgba(0xFFFFFF14))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(if sync_signed_in { "Abrir" } else { "Entrar" }),
-                            ),
-                    )
-                    // Accent color picker
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("Color de acento"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .children(
-                                        [
-                                            GroupColor::Rose,
-                                            GroupColor::Iris,
-                                            GroupColor::Cyan,
-                                            GroupColor::Emerald,
-                                            GroupColor::Amber,
-                                        ]
-                                        .into_iter()
-                                        .map(|c| {
-                                            let selected = c == accent_enum;
-                                            let sh = self.shell.clone();
-                                            div()
-                                                .id(SharedString::from(format!(
-                                                    "set-accent-{:x}",
-                                                    c.hex()
-                                                )))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    move |_, _, cx| {
-                                                        let _ = sh.update(cx, |s, cx| {
-                                                            s.set_workspace_accent(c, cx);
-                                                        });
-                                                    },
-                                                )
-                                                .w(px(26.0))
-                                                .h(px(26.0))
-                                                .rounded_full()
-                                                .bg(rgb(c.hex()))
-                                                .border_2()
-                                                .border_color(if selected {
-                                                    rgb(0xFFFFFF)
-                                                } else {
-                                                    rgba(0x00000000)
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .when(selected, |el| {
-                                                    el.child(icons::icon(
-                                                        icons::CHECK,
-                                                        13.0,
-                                                        0x0E0F12,
-                                                    ))
-                                                })
-                                        }),
-                                    ),
-                            ),
-                    )
-                    // Toggles
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(settings_toggle_row(
-                                "set-toggle-sleep",
-                                "Auto-sleep de pestañas inactivas",
-                                auto_sleep,
-                                accent,
-                                move |cx| {
-                                    let _ = sh_sleep.update(cx, |s, cx| {
-                                        s.auto_sleep_enabled = !s.auto_sleep_enabled;
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .child(settings_toggle_row(
-                                "set-toggle-bm",
-                                "Mostrar barra de marcadores",
-                                show_bm,
-                                accent,
-                                move |cx| {
-                                    let _ = sh_bm.update(cx, |s, cx| {
-                                        s.bookmarks_open = !s.bookmarks_open;
-                                        s.last_anim_tick = std::time::Instant::now();
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .child(settings_toggle_row(
-                                "set-toggle-ram",
-                                "Mostrar contador de RAM arriba",
-                                show_ram,
-                                accent,
-                                move |cx| {
-                                    let _ = sh_ram.update(cx, |s, cx| {
-                                        s.show_ram_pill = !s.show_ram_pill;
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .child(settings_toggle_row(
-                                "set-toggle-compact",
-                                "Modo compacto (ocultar barra)",
-                                compact_mode,
-                                accent,
-                                move |cx| {
-                                    let _ = sh_compact.update(cx, |s, cx| {
-                                        s.compact_mode = !s.compact_mode;
-                                        s.compact_revealed = false;
-                                        cx.notify();
-                                    });
-                                },
-                            )),
-                    )
-                    // Page tools card: direct Theme selector + Translator + Split View
-                    .child(
-                        div()
-                            .rounded(px(11.0))
-                            .bg(rgb(BG_PANEL))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .p(px(9.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child("Página actual"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_DIM))
-                                            .child(format!("Idioma: {}", lang_display_name(translate_lang))),
-                                    ),
-                            )
-                            // Direct segmented Web Theme picker (Auto | Oscuro | Claro)
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(4.0))
-                                    .p(px(3.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgba(0x00000044))
-                                    .children(
-                                        [
-                                            (PageThemeMode::Auto, icons::CONTRAST, "Auto"),
-                                            (PageThemeMode::Dark, icons::MOON, "Oscuro"),
-                                            (PageThemeMode::Light, icons::SUN, "Claro"),
-                                        ]
-                                        .into_iter()
-                                        .map(|(mode, ico, label)| {
-                                            let active = theme_mode == mode;
-                                            let sh = sh_theme.clone();
-                                            div()
-                                                .id(SharedString::from(format!("set-tm-{label}")))
-                                                .flex_1()
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    let _ = sh.update(cx, |s, cx| {
-                                                        s.set_active_page_theme(mode, cx);
-                                                    });
-                                                })
-                                                .h(px(24.0))
-                                                .rounded(px(6.0))
-                                                .bg(if active {
-                                                    rgba((accent << 8) | 0x42)
-                                                } else {
-                                                    rgba(0x00000000)
-                                                })
-                                                .hover(|s| s.bg(rgba((accent << 8) | 0x26)))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(px(4.0))
-                                                .text_xs()
-                                                .font_weight(if active {
-                                                    FontWeight::SEMIBOLD
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(rgb(if active {
-                                                    TEXT_PRIMARY
-                                                } else {
-                                                    TEXT_MUTED
-                                                }))
-                                                .cursor_pointer()
-                                                .child(icons::icon(
-                                                    ico,
-                                                    11.5,
-                                                    if active { accent } else { TEXT_DIM },
-                                                ))
-                                                .child(label)
-                                        }),
-                                    ),
-                            )
-                            // Direct Translate + Translator panel + Split view row
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .id("set-tr-now")
-                                            .flex_1()
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                let _ = sh_tr.update(cx, |s, cx| {
-                                                    s.settings_popup_open = false;
-                                                    s.translate_popup_open = true;
-                                                    s.start_in_place_translate_active(cx);
-                                                });
-                                            })
-                                            .h(px(28.0))
-                                            .rounded(px(7.0))
-                                            .bg(rgba((accent << 8) | 0x33))
-                                            .hover(|s| s.bg(rgba((accent << 8) | 0x55)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(px(5.0))
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .cursor_pointer()
-                                            .child(icons::icon(icons::LANGUAGES, 12.5, accent))
-                                            .child("Traducir pantalla"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("set-tr-open")
-                                            .on_mouse_down(MouseButton::Left, {
-                                                let sh = self.shell.clone();
-                                                move |_, _, cx| {
-                                                    let _ = sh.update(cx, |s, cx| {
-                                                        s.settings_popup_open = false;
-                                                        s.translate_popup_open = true;
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            })
-                                            .h(px(28.0))
-                                            .px(px(9.0))
-                                            .rounded(px(7.0))
-                                            .bg(rgb(BG_PILL))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .cursor_pointer()
-                                            .child("Idioma"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("set-split-toggle")
-                                    .on_mouse_down(MouseButton::Left, {
-                                        let sh = self.shell.clone();
-                                        move |_, _, cx| {
-                                            let _ = sh.update(cx, |s, cx| {
-                                                s.settings_popup_open = false;
-                                                s.toggle_split_view_pub(cx);
-                                            });
-                                        }
-                                    })
-                                    .h(px(26.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .cursor_pointer()
-                                    .child(icons::icon(icons::SPLIT_VIEW, 12.5, TEXT_MUTED))
-                                    .child("Alternar pantalla dividida"),
-                            ),
-                    )
-                    // Max live background tabs selector
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("Límite de pestañas vivas en 2.º plano"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(6.0))
-                                    .children([3usize, 5, 8, 12].into_iter().map(|cap| {
-                                        let active = max_bg == cap;
-                                        let sh = self.shell.clone();
-                                        div()
-                                            .id(SharedString::from(format!("set-cap-{cap}")))
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                let _ = sh.update(cx, |s, cx| {
-                                                    s.max_live_bg_tabs = cap;
-                                                    s.enforce_live_tab_cap();
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .flex_1()
-                                            .h(px(26.0))
-                                            .rounded(px(7.0))
-                                            .bg(if active {
-                                                rgb(accent)
-                                            } else {
-                                                rgb(BG_PILL)
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if active {
-                                                0x0E0F12
-                                            } else {
-                                                TEXT_PRIMARY
-                                            }))
-                                            .cursor_pointer()
-                                            .child(format!("{cap}"))
-                                    })),
-                            ),
-                    )
-                    // Compact Zoom row inside Z menu (#16)
-                    .child({
-                        let sh_zm = self.shell.clone();
-                        let sh_zr = self.shell.clone();
-                        let sh_zp = self.shell.clone();
-                        let zpct = self.shell.upgrade().map(|e| e.read(cx).current_zoom_pct()).unwrap_or(100);
-                        div()
-                            .w_full()
-                            .h(px(30.0))
-                            .px(px(8.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(BG_PANEL))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Zoom"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .id("set-zoom-out")
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                let _ = sh_zm.update(cx, |s, cx| s.adjust_zoom(-1, cx));
-                                            })
-                                            .w(px(24.0))
-                                            .h(px(22.0))
-                                            .rounded(px(5.0))
-                                            .bg(rgb(BG_PILL))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .cursor_pointer()
-                                            .child("−"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("set-zoom-reset")
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                let _ = sh_zr.update(cx, |s, cx| s.reset_zoom(cx));
-                                            })
-                                            .min_w(px(42.0))
-                                            .h(px(22.0))
-                                            .px(px(4.0))
-                                            .rounded(px(5.0))
-                                            .hover(|s| s.bg(rgb(BG_PILL)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .cursor_pointer()
-                                            .child(format!("{zpct}%")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("set-zoom-in")
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                let _ = sh_zp.update(cx, |s, cx| s.adjust_zoom(1, cx));
-                                            })
-                                            .w(px(24.0))
-                                            .h(px(22.0))
-                                            .rounded(px(5.0))
-                                            .bg(rgb(BG_PILL))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .cursor_pointer()
-                                            .child("+"),
-                                    ),
-                            )
-                    })
-                    // Action buttons
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id("set-open-onboarding")
-                                    .flex_1()
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        let _ = sh_home.update(cx, |s, cx| {
-                                            s.settings_popup_open = false;
-                                            s.open_onboarding_page(cx);
-                                        });
-                                    })
-                                    .h(px(30.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgba((accent << 8) | 0x26))
-                                    .hover(|s| s.bg(rgba((accent << 8) | 0x45)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(5.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .cursor_pointer()
-                                    .child(icons::icon(icons::SPARKLES, 12.5, accent))
-                                    .child("Onboarding"),
-                            )
-                            .child(
-                                div()
-                                    .id("set-open-devtools")
-                                    .flex_1()
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        let _ = sh_dt.update(cx, |s, cx| {
-                                            s.settings_popup_open = false;
-                                            s.toggle_devtools(cx);
-                                        });
-                                    })
-                                    .h(px(30.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(5.0))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .cursor_pointer()
-                                    .child(icons::icon(icons::CODE_DEVTOOLS, 13.0, TEXT_MUTED))
-                                    .child("DevTools"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("set-clear-favs")
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                let _ = sh_fav.update(cx, |s, cx| {
-                                    s.clear_favicon_cache(cx);
-                                });
-                            })
-                            .h(px(28.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(BG_PANEL))
-                            .hover(|s| s.bg(rgb(BG_PILL)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .cursor_pointer()
-                            .child(format!("Limpiar caché de iconos ({fav_count})")),
-                    )
-                    .child(
-                        div()
-                            .id("set-open-full-settings")
-                            .on_mouse_down(MouseButton::Left, {
-                                let sh = self.shell.clone();
-                                move |_, _, cx| {
-                                    let _ = sh.update(cx, |s, cx| {
-                                        s.settings_popup_open = false;
-                                        s.open_settings_section(
-                                            crate::settings_view::SettingsSection::General,
-                                            cx,
-                                        );
-                                    });
-                                }
-                            })
-                            .h(px(30.0))
-                            .rounded(px(8.0))
-                            .bg(rgba((accent << 8) | 0x26))
-                            .hover(|s| s.bg(rgba((accent << 8) | 0x45)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .cursor_pointer()
-                            .child(icons::icon(icons::SETTINGS, 13.0, accent))
-                            .child("Ajustes completos, Extensiones y Privacidad"),
-                    )
-                    .child(
-                        div()
-                            .pt(px(4.0))
-                            .border_t_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(rgb(TEXT_DIM))
-                            .child(format!(
-                                "Sesión y ajustes se guardan automáticamente · {}",
-                                zynkn_engine::active_engine_label()
-                            )),
-                    ),
-            )
+            .flex()
+            .items_start()
+            .justify_end()
+            .gap(px(8.0))
+            .when_some(side_panel, |el, sp| el.child(sp))
+            .child(main_menu)
             .into_any_element()
     }
 }
@@ -3917,6 +3609,8 @@ impl Render for TooltipPopup {
 
 /// Top-right native floating notification stack (`ToastPopup`) rendered ABOVE WebView2.
 /// Reused for GPU acceleration warnings, restart prompts, downloads, and future alerts.
+/// Redesigned top-right opaque floating Toast notification (`ToastPopup`).
+/// Zero bleed-through, zero clipped buttons, animated time-left bar, and smart left shift when menus open.
 pub struct ToastPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
@@ -3944,12 +3638,14 @@ impl Render for ToastPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         }
         let is_light = palette.is_light;
-        let card_bg = if is_light { 0xFFFFFFFA } else { (palette.bg_panel << 8) | 0xF5 };
-        let card_border = if is_light { 0xCBD5E1 } else { palette.border_subtle };
+        // Fully opaque elevated surface so webpage video/text never bleeds through!
+        let card_bg: u32 = if is_light { 0xFFFFFFFF } else { 0x181A22 };
+        let border_col: u32 = if is_light { 0xCBD5E1 } else { 0x33384A };
         let txt_primary = palette.text_primary;
         let txt_muted = palette.text_muted;
         let weak_close = self.shell.clone();
         let weak_act = self.shell.clone();
+        let now = std::time::Instant::now();
 
         div()
             .size_full()
@@ -3968,116 +3664,145 @@ impl Render for ToastPopup {
                 let act_label = t.action.as_ref().map(|a| a.label());
                 let wc = weak_close.clone();
                 let wa = weak_act.clone();
+                let progress = t
+                    .expires_at
+                    .map(|exp| {
+                        if exp <= now {
+                            0.0f32
+                        } else {
+                            let rem = exp.duration_since(now).as_secs_f32();
+                            (rem / 7.0).clamp(0.05, 1.0)
+                        }
+                    });
+                let bar_w = progress.map(|p| (TOAST_POPUP_WIDTH - 2.0) * p);
 
                 div()
                     .w_full()
-                    .min_h(px(74.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
+                    .h(px(TOAST_CARD_HEIGHT))
                     .rounded(px(12.0))
-                    .bg(rgba(card_bg))
+                    .bg(rgb(card_bg))
                     .border_1()
-                    .border_color(rgba((sev_color << 8) | 0x55))
+                    .border_color(rgb(border_col))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .justify_between()
                     .child(
                         div()
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(13.0))
+                            .pt(px(11.0))
+                            .pb(px(8.0))
                             .flex()
-                            .items_start()
-                            .gap(px(9.0))
+                            .flex_col()
+                            .justify_between()
                             .child(
                                 div()
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgba(sev_bg))
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .child(icons::icon(sev_ico, 13.0, sev_color)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
+                                    .items_start()
+                                    .gap(px(10.0))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(txt_primary))
-                                            .truncate()
-                                            .child(t.title),
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgba(sev_bg))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .child(icons::icon(sev_ico, 13.5, sev_color)),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(rgb(txt_muted))
-                                            .line_height(px(14.0))
-                                            .child(t.body),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .whitespace_nowrap()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(txt_primary))
+                                                    .child(t.title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .whitespace_nowrap()
+                                                    .text_xs()
+                                                    .text_color(rgb(txt_muted))
+                                                    .child(t.body),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("toast-close", tid_close as usize))
+                                            .flex_shrink_0()
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded(px(6.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(move |st| st.bg(rgba(if is_light { 0xE2E8F0FF } else { 0xFFFFFF18 })))
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(sh) = wc.upgrade() {
+                                                    sh.update(cx, |s, cx| s.dismiss_toast(tid_close, cx));
+                                                }
+                                            })
+                                            .child(icons::icon(icons::CLOSE_X, 11.5, txt_muted)),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .id(("toast-close", tid_close as usize))
-                                    .w(px(20.0))
-                                    .h(px(20.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(rgba(if is_light { 0xE2E8F0FF } else { 0xFFFFFF18 })))
-                                    .on_click(move |_, _, cx| {
-                                        if let Some(sh) = wc.upgrade() {
-                                            sh.update(cx, |s, cx| s.dismiss_toast(tid_close, cx));
-                                        }
-                                    })
-                                    .child(icons::icon(icons::CLOSE_X, 11.0, txt_muted)),
-                            ),
-                    )
-                    .when_some(act_label, |el, lbl| {
-                        el.child(
-                            div()
-                                .pl(px(33.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
+                            .when_some(act_label, |el, lbl| {
+                                el.child(
                                     div()
-                                        .id(("toast-act", tid_act as usize))
-                                        .px(px(10.0))
-                                        .py(px(4.0))
-                                        .rounded(px(7.0))
-                                        .bg(rgb(sev_color))
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(if matches!(t.severity, crate::ToastSeverity::Warning) {
-                                            0x111318
-                                        } else {
-                                            0xFFFFFF
-                                        }))
-                                        .cursor_pointer()
-                                        .hover(|st| st.opacity(0.9))
-                                        .on_click(move |_, _, cx| {
-                                            if let Some(sh) = wa.upgrade() {
-                                                sh.update(cx, |s, cx| s.trigger_toast_action(tid_act, cx));
-                                            }
-                                        })
-                                        .child(lbl),
+                                        .pl(px(36.0))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .id(("toast-act", tid_act as usize))
+                                                .px(px(11.0))
+                                                .py(px(4.5))
+                                                .rounded(px(7.0))
+                                                .bg(rgb(sev_color))
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(if matches!(t.severity, crate::ToastSeverity::Warning) {
+                                                    0x111318
+                                                } else {
+                                                    0xFFFFFF
+                                                }))
+                                                .cursor_pointer()
+                                                .hover(|st| st.opacity(0.9))
+                                                .on_click(move |_, _, cx| {
+                                                    if let Some(sh) = wa.upgrade() {
+                                                        sh.update(cx, |s, cx| s.trigger_toast_action(tid_act, cx));
+                                                    }
+                                                })
+                                                .child(lbl),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .w(px(1.0))
-                                        .h(px(1.0))
-                                        .bg(rgba(card_border << 8)),
-                                ),
-                        )
-                    })
+                            }),
+                    )
+                    // Crisp accent timer bar along bottom edge
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(2.5))
+                            .bg(rgba(if is_light { 0xE2E8F0FF } else { 0xFFFFFF10 }))
+                            .when_some(bar_w, |el, bw| {
+                                el.child(div().w(px(bw)).h_full().bg(rgb(sev_color)))
+                            }),
+                    )
             }))
             .into_any_element()
     }

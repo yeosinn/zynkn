@@ -601,6 +601,19 @@ pub const WV2_INIT_WATCHER_JS: &str = r#"
   }
   const scan = () => { mediaElements().forEach(hook); emitState(); };
   setInterval(scan, 1000);
+  // Real per-tab JS heap + DOM node reporter for WebView2 RAM breakdown
+  function emitHeap() {
+    if (document.visibilityState !== 'visible') return;
+    try {
+      const mem = performance && performance.memory ? performance.memory.usedJSHeapSize : 0;
+      const mb = mem > 0 ? (mem / 1048576) : 0;
+      const nodes = document.getElementsByTagName('*').length || 0;
+      const hasLiveVid = [...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && v.videoWidth >= 320);
+      emit(`__ZYNKN_HEAP__:${mb.toFixed(1)}|${nodes}|${hasLiveVid ? 1 : 0}`);
+    } catch (_) {}
+  }
+  setInterval(emitHeap, 3500);
+  setTimeout(emitHeap, 1800);
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', scan, { once: true });
   } else {

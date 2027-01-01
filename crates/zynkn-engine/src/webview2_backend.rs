@@ -1747,6 +1747,22 @@ fn wire_webview_events(
                     let total = t.parse::<usize>().unwrap_or(0);
                     let _ = tx.send(EngineEvent::FindResult { tab_id, active, total });
                 }
+            } else if let Some(heap_msg) = text.strip_prefix("__ZYNKN_HEAP__:") {
+                let parts: Vec<&str> = heap_msg.split('|').collect();
+                if parts.len() >= 2 {
+                    let mut js_heap_mb = parts[0].parse::<f64>().unwrap_or(0.0);
+                    let nodes = parts[1].parse::<u64>().unwrap_or(0);
+                    let has_vid = parts.get(2).is_some_and(|v| *v == "1");
+                    if has_vid {
+                        // Account for realistic video decode / MSE buffer memory on top of JS heap.
+                        js_heap_mb += 110.0;
+                    }
+                    let _ = tx.send(EngineEvent::TabHeapMetrics {
+                        tab_id,
+                        js_heap_mb,
+                        nodes,
+                    });
+                }
             } else if let Some(pt_json) = text.strip_prefix("__ZYNKN_PAGE_TEXT__:") {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(pt_json) {
                     let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();

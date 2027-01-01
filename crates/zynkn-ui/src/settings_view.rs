@@ -16,6 +16,7 @@ pub(crate) enum SettingsSection {
     Appearance,
     Privacy,
     Passwords,
+    Bookmarks,
     Extensions,
     Downloads,
     Dock,
@@ -35,6 +36,7 @@ impl SettingsSection {
         Self::Privacy,
         Self::Passwords,
         Self::Import,
+        Self::Bookmarks,
         Self::Extensions,
         Self::Downloads,
         Self::System,
@@ -50,6 +52,7 @@ impl SettingsSection {
             Self::Privacy => "Privacidad y Red",
             Self::Passwords => "Contraseñas",
             Self::Import => "Importar datos",
+            Self::Bookmarks => "Marcadores",
             Self::Extensions => "Extensiones",
             Self::Downloads => "Descargas",
             Self::Sync => "Account Hub",
@@ -67,6 +70,7 @@ impl SettingsSection {
             Self::Privacy => icons::SHIELD,
             Self::Passwords => icons::KEY,
             Self::Import => icons::EXTERNAL_LINK,
+            Self::Bookmarks => icons::BOOKMARK,
             Self::Extensions => icons::PUZZLE,
             Self::Downloads => icons::DOWNLOAD,
             Self::Sync => icons::USER,
@@ -244,6 +248,7 @@ pub(crate) fn render_settings_page(
         SettingsSection::Privacy => render_privacy(shell, accent, cx).into_any_element(),
         SettingsSection::Passwords => render_passwords(shell, accent, cx).into_any_element(),
         SettingsSection::Import => render_import(shell, accent, cx).into_any_element(),
+        SettingsSection::Bookmarks => crate::system_view::render_bookmarks_manager(shell, accent, cx).into_any_element(),
         SettingsSection::Extensions => render_extensions(shell, accent, cx).into_any_element(),
         SettingsSection::Downloads => render_downloads(shell, accent, cx).into_any_element(),
         SettingsSection::Sync => render_sync(shell, accent, cx).into_any_element(),
@@ -347,15 +352,19 @@ fn toggle_item(
         }))
         .p(px(10.0))
         .rounded(px(10.0))
+        .overflow_hidden()
         .hover(|s| s.bg(rgba(0xFFFFFF08)))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(14.0))
         .cursor_pointer()
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .pr(px(8.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -477,6 +486,32 @@ fn render_general(
                     cx,
                     |s, cx| {
                         s.auto_sleep_enabled = !s.auto_sleep_enabled;
+                        cx.notify();
+                    },
+                ))
+                .child(toggle_item(
+                    "sg-restore-last",
+                    "Al iniciar: volver a la última pestaña",
+                    "Reabre automáticamente el espacio y la pestaña exacta donde estabas al cerrar.",
+                    shell.network_cfg.restore_last_tab,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        s.network_cfg.restore_last_tab = !s.network_cfg.restore_last_tab;
+                        s.network_cfg.save(&crate::resolve_profile_dir());
+                        cx.notify();
+                    },
+                ))
+                .child(toggle_item(
+                    "sg-close-toast",
+                    "Mostrar aviso «Deshacer» al cerrar pestaña",
+                    "Si está desactivado, siempre puedes reabrir la última con Ctrl+Shift+T.",
+                    shell.network_cfg.show_close_tab_toast,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        s.network_cfg.show_close_tab_toast = !s.network_cfg.show_close_tab_toast;
+                        s.network_cfg.save(&crate::resolve_profile_dir());
                         cx.notify();
                     },
                 ))
