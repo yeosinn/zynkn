@@ -24,7 +24,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/yeosinn/zynkn/releases/latest"><strong>Descargar v0.6.3</strong></a> •
+    <a href="https://github.com/yeosinn/zynkn/releases/latest"><strong>Descargar última versión</strong></a> •
     <a href="https://n.zynkapp.es/">Web oficial</a> •
     <a href="#capturas">Capturas</a> •
     <a href="#por-qué-zynkn">Funciones</a> •
@@ -65,11 +65,14 @@ En Linux y entornos alternativos se mantiene **`cef-backend` (`CEF 158`)** detr�
 - **Productividad y multitarea**
   - **Command Palette (`Ctrl+K`)**, búsqueda en página **`Ctrl+F`** no destructiva, **pestañas fijadas** y **arrastre/tear-off** a ventanas completas (`Ctrl+N`).
   - **Pantalla dividida 50/50** (3 proporciones), **Dock lateral flotante**, **Glance (`Alt+Clic`)** y **Smart Tab Router**.
-  - **Páginas de error y offline propias** con **Comet Dodge** (mini-juego offline), auto-reintento al volver la red, DNS/Timeout/TLS y overlay no destructivo en HTTP `404` / `403` / `5xx`.
+  - **Páginas de error y offline propias** con **ilustraciones SVG originales en las esquinas**, **Comet Dodge v2** (`zynkn://juego`), auto-reintento al volver la red, DNS/Timeout/TLS y overlay no destructivo en HTTP `404` / `403` / `5xx`.
+  - **Contenedores aislados por Espacio** (`UserDataFolder` independiente con etiquetas personalizables a mano: *trabajo*, *personal*, *gaming*, etc.).
+  - **Vistas nativas `zynkn://descargas` y `zynkn://historial` (`Ctrl+H`)**, **Modo Lectura nativo (`Ctrl+Alt+R`)** en Shadow DOM y **código QR 100 % offline** (render GPU + exportación `.svg`).
 - **Personalización, medios y utilidades**
-  - **6 temas en vivo** + editor JSON propio + **Modo Compacto (`Ctrl+Shift+C`)** + **Onboarding v2** con tráiler 1080p offline.
-  - **Tienda de 20 extensiones** (`5` preinstaladas + `15` en 1 clic) + importador de **Userscripts (`.user.js` / `.user.css`)**.
-  - **Traductor *in-place*** sin bloqueos CSP/CORS, tema web **Auto / Oscuro / Claro**, captura PNG (`Ctrl+Shift+S`), exportación PDF (`Ctrl+P`) y **AI Sidecar opcional** (`Ollama` o BYOK).
+  - **Ajustes v2** (sidebar en 5 categorías + buscador instantáneo + banner global de reinicio GPU/DoH/Proxy) y **6 temas en vivo** (incluido **Daylight Claro** en Ajustes, Sistema y popups).
+  - **Modo Compacto (`Ctrl+Shift+C`)**, editor JSON de temas y **Onboarding interactivo v4** con tráiler 1080p offline.
+  - **Tienda de 20 extensiones** (`5` preinstaladas + `15` en 1 clic) + importador de **Userscripts (`.user.js` / `.user.css`)** con confirmación de `@match`/`@connect`.
+  - **Traductor *in-place*** sin bloqueos CSP/CORS, tema web **Auto / Oscuro / Claro**, captura PNG (`Ctrl+Shift+S`), exportación PDF (`Ctrl+P`), gráfica RAM de 60 s, **reporte beta sanitizado** y **AI Sidecar opcional** (`Ollama` o BYOK).
 - **Importación y ecosistema**
   - Importa marcadores (con carpetas), historial y contraseñas CSV desde **Chrome, Comet, Edge, Brave, Opera/GX y Firefox**.
   - **ZynkN Cloud (*Account Hub*)** opcional en `n.zynkapp.es` para sincronizar marcadores, espacios y pestañas.
@@ -82,9 +85,9 @@ ZynkN es **100 % usable sin cuenta** y **no incluye telemetría, anuncios ni ven
 
 | Capa | Protección implementada |
 | :--- | :--- |
-| **Navegación & Red** | Escudo anti-rastreadores y cosmético, **Forzar HTTPS**, bloqueo de **cookies de terceros**, cabecera **`Sec-GPC: 1`**, **DNS sobre HTTPS** (Cloudflare, Quad9, AdGuard), Proxy y detector **Cloudflare WARP** |
-| **Defensas activas (`v0.6.2+`)** | **IPC Origin Gate** (`args.Source()` en `WebMessageReceived`), bloqueo automático de **dobles extensiones** (`factura.pdf.exe`), aviso en ejecutables, alerta **TLS/IDN homógrafos**, protección **SSRF** sin redirecciones en `@connect`, CSP estricta en popups y autoguardado duplicado de WebView2 desactivado |
-| **Bóveda local (`vault.dpapi`)** | Cifrado **Windows DPAPI (`CryptProtectData`)** ligado a tu usuario, respaldo `.bak`, protección contra sobrescritura si hay error de descifrado, limpieza de memoria (`zeroize`), generador CSPRNG y auditoría de claves débiles/reutilizadas |
+| **Navegación & Red** | Escudo anti-rastreadores y cosmético, **Anti-Phishing local en 3 capas** (lista MIT hash + heurísticas de homógrafos + whitelist explícita), **Forzar HTTPS**, poda activa de **`Set-Cookie` 3P**, **Forgetful Browsing** (lista blanca editable al cerrar), cabecera **`Sec-GPC: 1`**, **DNS sobre HTTPS** (Cloudflare `1.1.1.1` / Seguridad `1.1.1.2`, Quad9, AdGuard) con comprobador + reinicio, Proxy y detector **Cloudflare WARP** |
+| **Defensas activas (`v0.6.2+`)** | **IPC Origin Gate** (`args.Source()` estricto para `welcome.html`, `onboarding.html` y extensiones), popup **Info del sitio** con métricas reales por dominio, bloqueo de **dobles extensiones** (`factura.pdf.exe`), alerta **TLS/IDN homógrafos**, protección **SSRF** sin redirecciones en `@connect`, diálogos nativos Win32 (`IFileOpenDialog`), CSP estricta en popups y autoguardado duplicado de WebView2 desactivado |
+| **Bóveda v2 (`vault.dpapi`)** | Cifrado **Windows DPAPI (`CryptProtectData`)** + bloqueo opcional con **contraseña maestra PBKDF2-HMAC-SHA256** (auto-bloqueo + borrado del portapapeles en `20 s`), **autocompletado seguro solo en HTTPS exacto**, respaldo `.bak`, protección contra sobrescritura si hay error de descifrado, `zeroize`, generador CSPRNG y auditoría de claves débiles/reutilizadas |
 | **ZynkN Cloud (opcional)** | Contraseñas con **Argon2id**, tokens aleatorios de 256 bits guardados como hash **SHA-256** (caducidad 30 días), HTTPS obligatorio, rate-limiting con purga de memoria y CORS fail-closed |
 | **Incógnito real (`Ctrl+Shift+N`)** | Espacios **InPrivate** nativos en WebView2 excluidos de sesión, historial, deshacer y AI Sidecar |
 | **Actualizaciones** | Descarga HTTPS verificada con **SHA-256** antes de ejecutar el instalador |
