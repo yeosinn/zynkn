@@ -909,7 +909,7 @@ mod tests {
         assert_eq!(state.workspaces.len(), 1);
         assert_eq!(state.active_workspace, ws2);
         let none = state.delete_workspace(ws2).unwrap();
-        assert_eq!(none.is_empty(), true);
+        assert!(none.is_empty());
         assert_eq!(state.workspaces.len(), 1);
     }
 

@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ZynkN — Navegador nativo en Rust a 120 FPS</title>
-  <meta name="description" content="Navegador de escritorio nativo en Rust + GPUI (Direct3D 11) con WebView2 (H.264/AAC/Widevine DRM). ~19 MB de UI, 12,5 MB de instalador, Tienda con 20 extensiones + .user.js, 6 temas en vivo, importador en 1 clic y bóveda DPAPI." />
+  <meta name="description" content="Navegador de escritorio nativo en Rust + GPUI (Direct3D 11) con WebView2 (H.264/AAC/Widevine DRM). Anti-Phishing 3 capas, Bóveda DPAPI + clave maestra PBKDF2, Forgetful Browsing, Tienda con 20 extensiones + .user.js y 6 temas en vivo." />
   <meta property="og:title" content="ZynkN — Ligero en RAM. Brutal en fluidez." />
-  <meta property="og:description" content="~19 MB UI nativa, Twitch y Netflix DRM sin errores, 6 temas en vivo, Tienda con 20 extensiones + .user.js, Split 50/50, Glance y bóveda DPAPI." />
+  <meta property="og:description" content="~19 MB UI nativa, Anti-Phishing local en 3 capas, Bóveda DPAPI + clave maestra, páginas de error cósmicas con Comet Dodge v2, 6 temas en vivo y Twitch/Netflix DRM." />
   <meta property="og:image" content="assets/zynkn-hero.jpg" />
   <link rel="icon" type="image/png" href="assets/zynkn-64.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -50,23 +50,23 @@
       <div class="hero-copy reveal">
         <div class="eyebrow">
           <span class="pulse-dot"></span>
-          <span id="hero-badge">v0.6.1 · WebView2 · H.264 / Widevine DRM</span>
+          <span id="hero-badge">v0.7.5 · WebView2 · H.264 / Widevine DRM</span>
         </div>
         <h1>Ligero en RAM.<br /><span class="grad">Brutal en fluidez.</span></h1>
         <p class="lead">
           Navegador nativo en <strong>Rust + GPUI (120 FPS)</strong> diseñado para consumir menos memoria,
-          reproducir <strong>Twitch y Netflix</strong> sin límites y darte control total con una Tienda de 20 extensiones + <code>.user.js</code>, 6 temas en vivo y privacidad real.
+          reproducir <strong>Twitch y Netflix</strong> sin límites y protegerte en local con escudo <strong>Anti-Phishing en 3 capas</strong>, Bóveda v2 con clave maestra, 6 temas en vivo y 20 extensiones + <code>.user.js</code>.
         </p>
         <div class="hero-cta">
           <a id="download-btn" class="btn btn-primary btn-lg" href="https://github.com/yeosinn/zynkn/releases/latest" target="_blank" rel="noreferrer">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span id="download-label">Descargar v0.6.1 (Windows)</span>
+            <span id="download-label">Descargar v0.7.5 (Windows)</span>
           </a>
           <a class="btn btn-outline btn-lg" href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">
             Ver código fuente
           </a>
         </div>
-        <p class="hero-meta" id="release-meta">Windows 10/11 x64 · ~12,5 MB · Open Source (MIT / Apache-2.0) · Sin telemetría</p>
+        <p class="hero-meta" id="release-meta">Windows 10/11 x64 · ~13,8 MB · Open Source (MIT / Apache-2.0) · Sin telemetría</p>
       </div>
 
       <!-- Live 6-Theme Switcher -->
@@ -104,7 +104,7 @@
         <div class="m-lbl">UI nativa en Rust</div>
       </div>
       <div class="metric">
-        <div class="m-val">12.5<span>MB</span></div>
+        <div class="m-val">13.8<span>MB</span></div>
         <div class="m-lbl">Instalador ligero x64</div>
       </div>
       <div class="metric">
@@ -227,12 +227,13 @@
             <div class="ficon emerald">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             </div>
-            <h3>Escudo web, Cookies 3P y DoH</h3>
-            <p>Bloquea anuncios, rastreadores, criptomineros, dominios sospechosos de phishing y cookies de terceros en tiempo real, con soporte integrado para <strong>DNS sobre HTTPS</strong> y <strong>Proxy</strong>.</p>
+            <h3>Escudo Anti-Phishing, Info del sitio y DoH</h3>
+            <p>Protección real sin telemetría: bloquea anuncios, rastreadores, cookies 3P cross-site (poda activa de <code>Set-Cookie</code>) y webs de phishing en <strong>3 capas locales</strong>, además de <strong>Sec-GPC: 1</strong> y páginas de error cósmicas con ilustraciones SVG originales.</p>
             <ul class="mini-list">
-              <li>Elige DoH: Automático, <strong>Cloudflare (1.1.1.1)</strong>, <strong>Quad9</strong> o <strong>AdGuard DNS</strong></li>
-              <li>Forzar <code>https://</code> respetando tus direcciones locales y LAN</li>
-              <li>Detección integrada de <strong>Cloudflare WARP</strong> en Ajustes → Privacidad y Red</li>
+              <li>Clic en el candado TLS: popup <strong>Info del sitio</strong> con métricas reales por dominio</li>
+              <li><strong>Forgetful Browsing</strong>: borra cookies al cerrar fuera de tu lista blanca editable</li>
+              <li>DoH a elegir: <strong>Cloudflare (1.1.1.1)</strong>, <strong>Cloudflare Security (1.1.1.2)</strong>, <strong>Quad9</strong> o <strong>AdGuard</strong></li>
+              <li>Páginas offline/404/TLS con <strong>SVG originales</strong> y minijuego <strong>Comet Dodge v2</strong> (<code>zynkn://juego</code>)</li>
             </ul>
           </div>
           <div class="frow-media">
@@ -331,8 +332,8 @@
           <div class="ficon emerald">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
           </div>
-          <h3>Bóveda local DPAPI</h3>
-          <p>Tus contraseñas se cifran con <strong>Windows DPAPI</strong> vinculadas a tu usuario (<code>vault.dpapi</code>). Incluye generador CSPRNG, detección de claves débiles y aviso de reutilización.</p>
+          <h3>Bóveda v2 (DPAPI + Clave Maestra)</h3>
+          <p>Cifrada con <strong>Windows DPAPI</strong> (<code>vault.dpapi</code>) y bloqueo opcional con contraseña maestra <strong>PBKDF2-HMAC-SHA256</strong>, auto-bloqueo y borrado automático del portapapeles en 20 s.</p>
         </article>
         <article class="sec-card">
           <div class="ficon cyan">
@@ -370,7 +371,7 @@
       <div class="faq-list">
         <details>
           <summary>¿Funciona Twitch en directo, Netflix y Spotify?</summary>
-          <p>Sí. En Windows, ZynkN usa <strong>Microsoft Edge WebView2</strong> con soporte nativo para H.264, AAC, AV1 y Widevine DRM, además de parches de seguridad automáticos y un instalador de ~12,5 MB.</p>
+          <p>Sí. En Windows, ZynkN usa <strong>Microsoft Edge WebView2</strong> con soporte nativo para H.264, AAC, AV1 y Widevine DRM, además de diálogos nativos Win32 y un instalador de ~13,8 MB.</p>
         </details>
         <details>
           <summary>¿Por qué usar GPUI en Rust en lugar de Electron?</summary>

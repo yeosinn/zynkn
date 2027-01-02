@@ -10,11 +10,17 @@ jobs:
   windows-check-and-test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run core & engine tests
         run: cargo test -p zynkn-core -p zynkn-engine --lib
+      - name: Clippy core (strict) and engine (advisory)
+        run: |
+          cargo clippy -p zynkn-core --lib --all-targets -- -D warnings
+          cargo clippy -p zynkn-engine --lib --all-targets
       - name: Check WebView2 desktop binary
         run: cargo check --bin zynkn
       - name: Test sync server
@@ -23,9 +29,9 @@ jobs:
   linux-core-and-server:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run core & AI tests
         run: cargo test -p zynkn-core -p zynkn-ai --lib
       - name: Test sync server
@@ -36,8 +42,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2
         with:
           tool: cargo-audit
       - name: Audit workspace dependencies

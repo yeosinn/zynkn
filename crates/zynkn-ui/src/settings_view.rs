@@ -1027,12 +1027,81 @@ fn render_privacy(
                     div()
                         .pl(px(2.0))
                         .pb(px(4.0))
-                        .text_xs()
-                        .text_color(rgb(TEXT_DIM))
-                        .child(format!(
-                            "Lista blanca al cerrar: {}",
-                            shell.network_cfg.forgetful_allowlist.join(", ")
-                        )),
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_DIM))
+                                .child("Dominios persistentes al cerrar (separados por comas):"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("sp-forgetful-allowlist-input")
+                                        .track_focus(&shell.forgetful_allowlist_focus)
+                                        .on_key_down(cx.listener(|this, ev, w, cx| {
+                                            this.handle_forgetful_allowlist_key(ev, w, cx);
+                                        }))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|this, _, w, cx| {
+                                                w.focus(&this.forgetful_allowlist_focus, cx);
+                                            }),
+                                        )
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(28.0))
+                                        .px(px(9.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(BG_PILL))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .overflow_hidden()
+                                        .text_xs()
+                                        .text_color(if shell.forgetful_allowlist_input.is_empty() {
+                                            rgb(TEXT_DIM)
+                                        } else {
+                                            rgb(TEXT_PRIMARY)
+                                        })
+                                        .child(if shell.forgetful_allowlist_input.is_empty() {
+                                            SharedString::from("github.com, youtube.com, twitch.tv")
+                                        } else {
+                                            SharedString::from(
+                                                shell.forgetful_allowlist_input.clone(),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("sp-forgetful-allowlist-save")
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.save_forgetful_allowlist(cx);
+                                            }),
+                                        )
+                                        .flex_shrink_0()
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(accent))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x0E0F12))
+                                        .cursor_pointer()
+                                        .child("Guardar"),
+                                ),
+                        ),
                 )
                 .child(
                     div()

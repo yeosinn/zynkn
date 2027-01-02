@@ -10,7 +10,10 @@
 //! - Interactive starry Comet-style onboarding (`welcome.html`)
 //! - Per-tab Dark/Light/Auto page theme & one-click page translation
 
+mod bookmarks_popup;
 mod command_palette;
+mod shell_helpers;
+mod shell_types;
 mod detached_window;
 mod icons;
 mod popups;
@@ -20,6 +23,9 @@ mod site_info_popup;
 mod system_view;
 mod win_dialogs;
 
+use bookmarks_popup::{BOOKMARKS_POPUP_WIDTH, BookmarksPopup};
+use shell_helpers::{char_to_byte_idx, ensure_welcome_page, error_log_path, extract_domain, favicon_element, format_onboarding_url, format_welcome_url, is_onboarding_url, is_welcome_url, load_cached_favicons, resolve_profile_dir, svg_icon_btn, window_control_btn, word_bounds_around};
+use shell_types::{AllPopupPlans, DockApp, KNOWN_SITES, KNOWN_TRANSLATE_CODES, PopupKind, PopupPlan, PopupSlot, SavedHistoryItem, SavedSession, SessionSnapshot, SuggestionAction, SuggestionItem, ToastAction, ToastItem, ToastSeverity, TooltipState, default_dock_apps, default_essentials, default_sync_url, load_saved_session, write_saved_session};
 use site_info_popup::{SITE_INFO_POPUP_HEIGHT, SITE_INFO_POPUP_WIDTH, SiteInfoPopup};
 
 use command_palette::{
@@ -35,7 +41,7 @@ use gpui::{
     WindowBounds, WindowKind, WindowOptions, div, img, point, prelude::*, px, rgb, rgba, size,
 };
 use popups::{
-    BOOKMARKS_POPUP_WIDTH, BookmarksPopup, CONTEXT_MENU_WIDTH, ContextMenuPopup,
+CONTEXT_MENU_WIDTH, ContextMenuPopup,
     DOCK_COLLAPSED_HEIGHT, DOCK_COLLAPSED_WIDTH, DOCK_POPUP_WIDTH, DOWNLOADS_POPUP_WIDTH,
     DockEdgePopup, DockPopup, DownloadsPopup, EXT_POPUP_HEIGHT, EXT_POPUP_WIDTH, ExtensionsPopup,
     MEDIA_CARD_HEIGHT, MEDIA_EMPTY_HEIGHT, MEDIA_PADDING, MEDIA_POPUP_WIDTH, MediaPopup,
@@ -48,7 +54,6 @@ use popups::{
     TooltipPopup, TranslatePopup, WORKSPACES_POPUP_WIDTH, WorkspacesPopup,
 };
 use raw_window_handle::HasWindowHandle;
-use serde::{Deserialize, Serialize};
 use settings_view::SettingsSection;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -104,355 +109,6 @@ pub(crate) const TEXT_PRIMARY: u32 = 0xECEEF2;
 pub(crate) const TEXT_MUTED: u32 = 0x9097A6;
 pub(crate) const TEXT_DIM: u32 = 0x646B7A;
 
-#[derive(Clone)]
-pub(crate) enum SuggestionAction {
-    SwitchTab(TabId),
-    Navigate(String),
-}
-
-#[derive(Clone)]
-pub(crate) struct SuggestionItem {
-    pub(crate) label: String,
-    pub(crate) subtitle: String,
-    pub(crate) badge: &'static str,
-    pub(crate) is_search: bool,
-    pub(crate) color: u32,
-    pub(crate) action: SuggestionAction,
-}
-
-const KNOWN_SITES: &[(&str, &str, u32)] = &[
-    ("YouTube", "https://www.youtube.com/", 0xFF4E45),
-    ("Twitch", "https://www.twitch.tv/", 0x9146FF),
-    ("GitHub", "https://github.com/", 0xC9D1D9),
-    ("Google", "https://www.google.com/", 0x4285F4),
-    ("Reddit", "https://www.reddit.com/", 0xFF4500),
-    ("X / Twitter", "https://x.com/", 0xE2E8F0),
-    ("TikTok", "https://www.tiktok.com/", 0x25F4EE),
-    ("Instagram", "https://www.instagram.com/", 0xE1306C),
-    ("Netflix", "https://www.netflix.com/", 0xE50914),
-    ("Prime Video", "https://www.primevideo.com/", 0x00A8E1),
-    ("Spotify", "https://open.spotify.com/", 0x1DB954),
-    ("Discord", "https://discord.com/app", 0x5865F2),
-    ("WhatsApp Web", "https://web.whatsapp.com/", 0x25D366),
-    ("Gmail", "https://mail.google.com/", 0xEA4335),
-    ("Wikipedia", "https://es.wikipedia.org/", 0xCBD5E1),
-    ("Stack Overflow", "https://stackoverflow.com/", 0xF48024),
-    ("MDN Web Docs", "https://developer.mozilla.org/", 0x34D399),
-    ("Rust Language", "https://www.rust-lang.org/", 0xFBBF24),
-    ("GPUI", "https://www.gpui.rs/", 0x8B7CFF),
-    ("CEF", "https://bitbucket.org/chromiumembedded/cef", 0x22D3EE),
-    ("ChatGPT", "https://chatgpt.com/", 0x10A37F),
-    ("Claude", "https://claude.ai/", 0xD97757),
-    ("Gemini", "https://gemini.google.com/", 0x60A5FA),
-    ("Perplexity", "https://www.perplexity.ai/", 0x22B8CF),
-    ("Amazon", "https://www.amazon.es/", 0xFF9900),
-    ("Notion", "https://www.notion.so/", 0xE5E7EB),
-    ("Linear", "https://linear.app/", 0x8B7CFF),
-    ("Figma", "https://www.figma.com/", 0xA259FF),
-];
-
-#[derive(Clone, Copy, Default, PartialEq)]
-struct PopupPlan {
-    visible: bool,
-    sx: i32,
-    sy: i32,
-    phys_w: i32,
-    phys_h: i32,
-    logical_w: f32,
-    logical_h: f32,
-    scale: f32,
-}
-
-#[derive(Clone, Copy, Default)]
-struct AllPopupPlans {
-    sug: PopupPlan,
-    med: PopupPlan,
-    prev: PopupPlan,
-    set: PopupPlan,
-    bm: PopupPlan,
-    ram: PopupPlan,
-    ws: PopupPlan,
-    tr: PopupPlan,
-    ctx: PopupPlan,
-    dl: PopupPlan,
-    ext: PopupPlan,
-    dock: PopupPlan,
-    dock_edge: PopupPlan,
-    sph: PopupPlan,
-    tip: PopupPlan,
-    toast: PopupPlan,
-    cmd: PopupPlan,
-    find: PopupPlan,
-    site_info: PopupPlan,
-}
-
-#[derive(Clone, Copy)]
-enum PopupKind {
-    Sug,
-    Med,
-    Prev,
-    Set,
-    Bm,
-    Ram,
-    Ws,
-    Tr,
-    Ctx,
-    Dl,
-    Ext,
-    Dock,
-    DockEdge,
-    Sph,
-    Tip,
-    Toast,
-    Cmd,
-    Find,
-    SiteInfo,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SessionSnapshot {
-    pub(crate) name: String,
-    pub(crate) created_at: String,
-    pub(crate) tabs: Vec<(String, String, bool)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToastSeverity {
-    Info,
-    Warning,
-    Critical,
-}
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-pub(crate) enum ToastAction {
-    RestartNow,
-    EnableGpuAndRestart,
-    ReloadTab(TabId),
-    UndoCloseTab,
-    OpenPath(String),
-    OpenUpdates,
-}
-
-impl ToastAction {
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            Self::RestartNow => "Reiniciar ahora",
-            Self::EnableGpuAndRestart => "Reactivar GPU y reiniciar",
-            Self::ReloadTab(_) => "Recargar pestaña",
-            Self::UndoCloseTab => "Deshacer",
-            Self::OpenPath(_) => "Abrir archivo",
-            Self::OpenUpdates => "Ver actualización",
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ToastItem {
-    pub(crate) id: u64,
-    pub(crate) severity: ToastSeverity,
-    pub(crate) title: String,
-    pub(crate) body: String,
-    pub(crate) action: Option<ToastAction>,
-    pub(crate) expires_at: Option<Instant>,
-}
-
-pub(crate) struct TooltipState {
-    pub(crate) text: String,
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) since: Instant,
-}
-
-struct PopupSlot {
-    handle: Option<AnyWindowHandle>,
-    hwnd: Option<NativeParentHandle>,
-    opening: bool,
-    visible: bool,
-    last_plan: PopupPlan,
-}
-
-impl PopupSlot {
-    fn new() -> Self {
-        Self {
-            handle: None,
-            hwnd: None,
-            opening: false,
-            visible: false,
-            last_plan: PopupPlan::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DockApp {
-    pub(crate) label: String,
-    pub(crate) url: String,
-    pub(crate) color: u32,
-}
-
-fn default_dock_apps() -> Vec<DockApp> {
-    vec![
-        DockApp {
-            label: "Instagram".to_string(),
-            url: "https://www.instagram.com/".to_string(),
-            color: 0xE1306C,
-        },
-        DockApp {
-            label: "WhatsApp".to_string(),
-            url: "https://web.whatsapp.com/".to_string(),
-            color: 0x25D366,
-        },
-        DockApp {
-            label: "Twitch".to_string(),
-            url: "https://www.twitch.tv/".to_string(),
-            color: 0x9146FF,
-        },
-        DockApp {
-            label: "YouTube".to_string(),
-            url: "https://www.youtube.com/".to_string(),
-            color: 0xFF4E45,
-        },
-        DockApp {
-            label: "X".to_string(),
-            url: "https://x.com/".to_string(),
-            color: 0xE2E8F0,
-        },
-    ]
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SavedHistoryItem {
-    url: String,
-    title: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedSession {
-    state: BrowserState,
-    auto_sleep_enabled: bool,
-    max_live_bg_tabs: usize,
-    bookmarks_open: bool,
-    show_ram_pill: bool,
-    translate_lang: String,
-    #[serde(default)]
-    auto_translate_domains: HashMap<String, String>,
-    #[serde(default)]
-    split_tab: Option<TabId>,
-    #[serde(default = "default_true")]
-    shield_enabled: bool,
-    #[serde(default)]
-    https_only_enabled: bool,
-    #[serde(default = "default_disabled_exts")]
-    disabled_extensions: Vec<String>,
-    #[serde(default)]
-    downloads: Vec<DownloadInfo>,
-    #[serde(default)]
-    downloads_dir: String,
-    #[serde(default = "default_sync_url")]
-    sync_server_url: String,
-    #[serde(default)]
-    sync_email: String,
-    #[serde(default)]
-    sync_token: String,
-    #[serde(default)]
-    sync_revision: i64,
-    #[serde(default = "default_true")]
-    dock_enabled: bool,
-    #[serde(default = "default_dock_apps")]
-    dock_apps: Vec<DockApp>,
-    #[serde(default)]
-    search_engine: SearchEngine,
-    #[serde(default)]
-    compact_mode: bool,
-    #[serde(default = "default_essentials")]
-    essentials: Vec<DockApp>,
-    #[serde(default)]
-    history: Vec<SavedHistoryItem>,
-    #[serde(default)]
-    onboarding_version: u32,
-    #[serde(default)]
-    theme_preset: ThemePreset,
-    #[serde(default = "default_side_panel_w")]
-    side_panel_width: f32,
-    #[serde(default = "default_true")]
-    side_panel_sleep_on_close: bool,
-    #[serde(default)]
-    zoom_by_domain: HashMap<String, f64>,
-}
-
-fn default_side_panel_w() -> f32 {
-    SIDE_PANEL_WIDTH
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_disabled_exts() -> Vec<String> {
-    vec!["clean-focus".to_string()]
-}
-
-fn default_sync_url() -> String {
-    "https://n.zynkapp.es".to_string()
-}
-
-fn default_essentials() -> Vec<DockApp> {
-    vec![
-        DockApp {
-            label: "GitHub".to_string(),
-            url: "https://github.com/".to_string(),
-            color: 0xC9D1D9,
-        },
-        DockApp {
-            label: "YouTube".to_string(),
-            url: "https://www.youtube.com/".to_string(),
-            color: 0xFF4E45,
-        },
-        DockApp {
-            label: "Gmail".to_string(),
-            url: "https://mail.google.com/".to_string(),
-            color: 0xEA4335,
-        },
-        DockApp {
-            label: "ChatGPT".to_string(),
-            url: "https://chatgpt.com/".to_string(),
-            color: 0x10A37F,
-        },
-    ]
-}
-
-const KNOWN_TRANSLATE_CODES: &[&str] = &["es", "en", "fr", "de", "pt", "it"];
-
-fn session_file_path() -> PathBuf {
-    resolve_profile_dir().join("session.json")
-}
-
-fn load_saved_session() -> Option<SavedSession> {
-    let raw = std::fs::read_to_string(session_file_path()).ok()?;
-    let mut sess: SavedSession = serde_json::from_str(&raw).ok()?;
-    for tab in &mut sess.state.tabs {
-        if tab.status == TabStatus::Loading {
-            tab.status = TabStatus::Idle;
-        }
-        tab.is_playing_audio = false;
-        tab.media = Default::default();
-    }
-    Some(sess)
-}
-
-fn write_saved_session(sess: &SavedSession) {
-    let path = session_file_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(sess) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    }
-}
 
 pub(crate) struct ZynknShell {
     state: BrowserState,
@@ -4534,6 +4190,71 @@ impl ZynknShell {
             Err(e) => self.vault_status_msg = Some((format!("{e}"), false)),
         }
         cx.notify();
+    }
+
+    pub(crate) fn save_forgetful_allowlist(&mut self, cx: &mut Context<Self>) {
+        let parsed: Vec<String> = self
+            .forgetful_allowlist_input
+            .split([',', ' ', '\n', ';'])
+            .map(|s| {
+                s.trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_start_matches("www.")
+                    .trim_end_matches('/')
+                    .to_ascii_lowercase()
+            })
+            .filter(|s| !s.is_empty() && s.contains('.'))
+            .collect();
+        self.network_cfg.forgetful_allowlist = parsed;
+        self.forgetful_allowlist_input = self.network_cfg.forgetful_allowlist.join(", ");
+        self.network_cfg.save(&resolve_profile_dir());
+        self.push_toast(
+            ToastSeverity::Info,
+            "Lista blanca guardada",
+            if self.network_cfg.forgetful_allowlist.is_empty() {
+                "Se borrarán todas las cookies al cerrar ZynkN.".to_string()
+            } else {
+                format!(
+                    "Persistentes al cerrar: {}",
+                    self.network_cfg.forgetful_allowlist.join(", ")
+                )
+            },
+            None,
+            Some(Duration::from_secs(4)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn handle_forgetful_allowlist_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        if key == "enter" {
+            self.save_forgetful_allowlist(cx);
+            return;
+        }
+        if key == "backspace" {
+            self.forgetful_allowlist_input.pop();
+            cx.notify();
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("a") {
+            self.forgetful_allowlist_input.clear();
+            cx.notify();
+            return;
+        }
+        if let Some(ch) = &event.keystroke.key_char {
+            if !ch.chars().any(|c| c.is_control()) {
+                self.forgetful_allowlist_input.push_str(ch);
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn vault_lock_now(&mut self, cx: &mut Context<Self>) {
@@ -9675,152 +9396,6 @@ fn spawn_popup_window<V: 'static + Render>(
     .detach();
 }
 
-fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(idx, _)| idx)
-        .unwrap_or(s.len())
-}
-
-fn word_bounds_around(s: &str, char_idx: usize) -> (usize, usize) {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.is_empty() {
-        return (0, 0);
-    }
-    let idx = char_idx.min(chars.len() - 1);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    if !is_word(chars[idx]) {
-        return (idx, idx + 1);
-    }
-    let mut start = idx;
-    while start > 0 && is_word(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = idx + 1;
-    while end < chars.len() && is_word(chars[end]) {
-        end += 1;
-    }
-    (start, end)
-}
-
-pub(crate) fn extract_domain(url: &str) -> String {
-    let lower = url.to_ascii_lowercase().replace('\\', "/");
-    if lower.starts_with("file://") {
-        let base = lower
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(&lower);
-        if base.ends_with("/onboarding.html") || base == "file:///onboarding.html" {
-            return "zynkn://bienvenida".to_string();
-        }
-        if base.ends_with("/welcome.html") || base == "file:///welcome.html" {
-            return "zynkn://inicio".to_string();
-        }
-        if base.ends_with("/game.html") || base == "file:///game.html" {
-            return "zynkn://juego".to_string();
-        }
-        return "Archivo local".to_string();
-    }
-    let without_scheme = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
-    host.strip_prefix("www.").unwrap_or(host).to_string()
-}
-
-pub(crate) fn favicon_element(
-    fav: Option<Arc<Image>>,
-    size_px: f32,
-    fallback_color: u32,
-) -> gpui::AnyElement {
-    if let Some(image) = fav {
-        img(ImageSource::Image(image))
-            .w(px(size_px))
-            .h(px(size_px))
-            .flex_shrink_0()
-            .rounded(px(3.0))
-            .object_fit(ObjectFit::Contain)
-            .into_any_element()
-    } else {
-        icons::icon(icons::GLOBE, size_px, fallback_color).into_any_element()
-    }
-}
-
-fn load_cached_favicons() -> HashMap<String, Arc<Image>> {
-    let mut map = HashMap::new();
-    let dir = resolve_profile_dir().join("favicons");
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("png") {
-                if let (Some(stem), Ok(bytes)) = (
-                    path.file_stem().and_then(|s| s.to_str()),
-                    std::fs::read(&path),
-                ) {
-                    if !bytes.is_empty() {
-                        map.insert(
-                            stem.to_lowercase(),
-                            Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    map
-}
-
-fn svg_icon_btn(
-    id: &'static str,
-    svg_data: &'static [u8],
-    icon_size: f32,
-    enabled: bool,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_shrink_0()
-        .w(px(28.0))
-        .h(px(26.0))
-        .rounded(px(7.0))
-        .when(enabled, |el| el.hover(|s| s.bg(rgb(BG_PILL_HOVER))))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(enabled, |el| el.cursor_pointer())
-        .child(icons::icon(
-            svg_data,
-            icon_size,
-            if enabled { TEXT_MUTED } else { TEXT_DIM },
-        ))
-}
-
-pub(crate) fn window_control_btn(
-    id: &'static str,
-    svg_data: &'static [u8],
-    is_close: bool,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(36.0))
-        .h(px(28.0))
-        .rounded(px(6.0))
-        .hover(move |s| {
-            s.bg(if is_close {
-                rgb(0xC42B1C)
-            } else {
-                rgba(0xFFFFFF16)
-            })
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .child(icons::icon(svg_data, 13.0, TEXT_PRIMARY))
-}
-
-/// Renders a tab pill wrapped with `on_children_prepainted` for 100% pixel-exact hover preview X!
-#[allow(clippy::too_many_arguments)]
 fn render_tab_pill(
     tab_id: TabId,
     title: String,
@@ -10148,141 +9723,6 @@ fn render_split_capsule(
         )
 }
 
-fn resolve_profile_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join(".zynkn-profile");
-        }
-    }
-    PathBuf::from(".zynkn-profile")
-}
-
-fn is_onboarding_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase().replace('\\', "/");
-    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
-    base.ends_with("/onboarding.html") || base == "file:///onboarding.html"
-}
-
-fn is_welcome_url(url: &str, welcome_url: &str) -> bool {
-    let base = url.split(['?', '#']).next().unwrap_or(url);
-    base == welcome_url || base.to_ascii_lowercase().ends_with("/welcome.html")
-}
-
-fn percent_encode_param(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                use std::fmt::Write;
-                let _ = write!(&mut out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
-
-fn resolve_promo_video_url() -> Option<String> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("zynkn-promo.mp4"));
-        }
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../website/assets/zynkn-promo.mp4"));
-    for cand in candidates {
-        if cand.exists() {
-            let norm = cand.to_string_lossy().replace('\\', "/");
-            return Some(format!("file:///{norm}"));
-        }
-    }
-    None
-}
-
-fn format_welcome_url(
-    base_url: &str,
-    engine: SearchEngine,
-    blocked: u64,
-    saved_mb: u32,
-) -> String {
-    format!(
-        "{base_url}?search_prefix={}&engine={}&blocked={blocked}&saved_mb={saved_mb}",
-        percent_encode_param(engine.search_prefix()),
-        percent_encode_param(zynkn_engine::active_engine_label()),
-    )
-}
-
-fn format_onboarding_url(
-    base_url: &str,
-    theme: ThemePreset,
-    accent: GroupColor,
-    engine: SearchEngine,
-    compact: bool,
-    shield: bool,
-    block_3pc: bool,
-    https_only: bool,
-    auto_sleep: bool,
-    doh: zynkn_core::DohProvider,
-) -> String {
-    let theme_name = match theme {
-        ThemePreset::ObsidianOled => "oled",
-        ThemePreset::NordAurora => "nord",
-        ThemePreset::CatppuccinMocha => "catppuccin",
-        ThemePreset::SolarizedDaylight => "daylight",
-        ThemePreset::CyberViolet => "cyber",
-        ThemePreset::MidnightCosmic => "midnight",
-    };
-    let acc_name = match accent {
-        GroupColor::Iris => "indigo",
-        GroupColor::Slate => "indigo",
-        GroupColor::Cyan => "cyan",
-        GroupColor::Emerald => "emerald",
-        GroupColor::Amber => "amber",
-        GroupColor::Rose => "rose",
-    };
-    let eng_name = match engine {
-        SearchEngine::Google => "google",
-        SearchEngine::Brave => "brave",
-        SearchEngine::Bing => "bing",
-        SearchEngine::Startpage => "startpage",
-        SearchEngine::Perplexity => "perplexity",
-        SearchEngine::DuckDuckGo => "duckduckgo",
-    };
-    let doh_name = match doh {
-        zynkn_core::DohProvider::Cloudflare => "cloudflare",
-        zynkn_core::DohProvider::CloudflareSecurity => "cloudflare_security",
-        zynkn_core::DohProvider::Quad9 => "quad9",
-        zynkn_core::DohProvider::AdGuard => "adguard",
-        zynkn_core::DohProvider::Auto => "auto",
-    };
-    let mut q = format!(
-        "{base_url}?engine={}&theme={theme_name}&accent={acc_name}&search={eng_name}&compact={}&shield={}&third_party={}&https={}&sleep={}&doh={doh_name}",
-        percent_encode_param(zynkn_engine::active_engine_label()),
-        if compact { 1 } else { 0 },
-        if shield { 1 } else { 0 },
-        if block_3pc { 1 } else { 0 },
-        if https_only { 1 } else { 0 },
-        if auto_sleep { 1 } else { 0 },
-    );
-    if let Some(vid) = resolve_promo_video_url() {
-        q.push_str("&video=");
-        q.push_str(&percent_encode_param(&vid));
-    }
-    q
-}
-
-fn ensure_welcome_page(profile_dir: &PathBuf) -> (String, String) {
-    let _ = std::fs::create_dir_all(profile_dir);
-    let welcome_path = profile_dir.join("welcome.html");
-    let _ = std::fs::write(&welcome_path, WELCOME_HTML);
-    let onboarding_path = profile_dir.join("onboarding.html");
-    let _ = std::fs::write(&onboarding_path, ONBOARDING_HTML);
-    let w_norm = welcome_path.to_string_lossy().replace('\\', "/");
-    let o_norm = onboarding_path.to_string_lossy().replace('\\', "/");
-    (format!("file:///{w_norm}"), format!("file:///{o_norm}"))
-}
 
 #[cfg(target_os = "windows")]
 fn open_file_dialog_win(title: &str, filter: &str) -> Result<String, String> {
@@ -10290,10 +9730,6 @@ fn open_file_dialog_win(title: &str, filter: &str) -> Result<String, String> {
     let label = parts.next().unwrap_or("Archivos");
     let spec = parts.next().unwrap_or("*.*");
     win_dialogs::pick_file_native(title, label, spec)
-}
-
-pub(crate) fn error_log_path() -> PathBuf {
-    resolve_profile_dir().join("logs").join("zynkn.log")
 }
 
 fn install_panic_logger() {
