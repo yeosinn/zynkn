@@ -6641,14 +6641,14 @@ dependencies = [
 
 [[package]]
 name = "zynkn-agent"
-version = "0.8.8"
+version = "0.9.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "zynkn-ai"
-version = "0.8.8"
+version = "0.9.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -6657,7 +6657,7 @@ dependencies = [
 
 [[package]]
 name = "zynkn-core"
-version = "0.8.8"
+version = "0.9.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -6665,7 +6665,7 @@ dependencies = [
 
 [[package]]
 name = "zynkn-engine"
-version = "0.8.8"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "cef",
@@ -6681,7 +6681,7 @@ dependencies = [
 
 [[package]]
 name = "zynkn-storage"
-version = "0.8.8"
+version = "0.9.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -6690,7 +6690,7 @@ dependencies = [
 
 [[package]]
 name = "zynkn-ui"
-version = "0.8.8"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "gpui",

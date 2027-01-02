@@ -154,8 +154,22 @@ pub(crate) fn window_control_btn(
 #[allow(clippy::too_many_arguments)]
 
 pub(crate) fn resolve_profile_dir() -> PathBuf {
+    if cfg!(feature = "store-msix") {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join("ZynkN").join("profile");
+            let _ = std::fs::create_dir_all(&p);
+            return p;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            if dir.to_string_lossy().to_ascii_lowercase().contains("\\windowsapps\\") {
+                if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                    let p = PathBuf::from(local).join("ZynkN").join("profile");
+                    let _ = std::fs::create_dir_all(&p);
+                    return p;
+                }
+            }
             return dir.join(".zynkn-profile");
         }
     }

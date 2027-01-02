@@ -61,10 +61,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2Environment10,
     ICoreWebView2EnvironmentOptions, ICoreWebView2DownloadOperation,
-    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Profile2, ICoreWebView2Settings4,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2Profile2, ICoreWebView2Profile7,
+    ICoreWebView2Settings4,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    BrowserExtensionRemoveCompletedHandler, BytesReceivedChangedEventHandler,
     CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
     ContextMenuRequestedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
@@ -72,7 +74,8 @@ use webview2_com::{
     GetCookiesCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, PrintToPdfCompletedHandler,
-    ProcessFailedEventHandler, ServerCertificateErrorDetectedEventHandler,
+    ProcessFailedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+    ProfileGetBrowserExtensionsCompletedHandler, ServerCertificateErrorDetectedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     WebResourceResponseReceivedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
@@ -130,6 +133,7 @@ struct SharedState {
     dl_last_emit: Arc<Mutex<HashMap<u32, Instant>>>,
     downloads_dir: PathBuf,
     extensions_dir: PathBuf,
+    chrome_extensions_dir: PathBuf,
     extensions: Vec<LoadedExtension>,
     disabled_extensions: HashSet<String>,
     shield_enabled: Arc<AtomicBool>,
@@ -143,6 +147,7 @@ struct SharedState {
     process_failed_count: Arc<AtomicU64>,
     site_permissions: Arc<Mutex<SitePermissionsConfig>>,
     boot_hardware_accel: bool,
+    boot_chrome_extensions_enabled: bool,
     app_icon_png: Option<Vec<u8>>,
 }
 
@@ -171,6 +176,8 @@ impl WebView2Engine {
         let favicon_cache_dir = cache_dir.join("favicons");
         let _ = std::fs::create_dir_all(&favicon_cache_dir);
         let extensions_dir = ensure_extensions_dir(cache_dir);
+        let chrome_extensions_dir = cache_dir.join("chrome_extensions");
+        let _ = std::fs::create_dir_all(&chrome_extensions_dir);
         let extensions = load_extensions(&extensions_dir);
         tracing::info!(
             "WebView2 backend initialized ({} ZynkN extension(s) from {})",
@@ -211,6 +218,7 @@ impl WebView2Engine {
                 dl_last_emit: Arc::new(Mutex::new(HashMap::new())),
                 downloads_dir: default_downloads_dir(),
                 extensions_dir,
+                chrome_extensions_dir,
                 extensions,
                 disabled_extensions: HashSet::new(),
                 shield_enabled: Arc::new(AtomicBool::new(true)),
@@ -226,6 +234,7 @@ impl WebView2Engine {
                 process_failed_count: Arc::new(AtomicU64::new(0)),
                 site_permissions: Arc::new(Mutex::new(site_perms)),
                 boot_hardware_accel: net_cfg.hardware_acceleration,
+                boot_chrome_extensions_enabled: net_cfg.chrome_extensions_enabled,
                 app_icon_png: None,
             })),
             event_tx,
@@ -509,6 +518,7 @@ impl WebView2Engine {
                 dl_last_emit: Arc::new(Mutex::new(HashMap::new())),
                 downloads_dir: s.downloads_dir.clone(),
                 extensions_dir: s.extensions_dir.clone(),
+                chrome_extensions_dir: s.chrome_extensions_dir.clone(),
                 extensions: s.extensions.clone(),
                 disabled_extensions: s.disabled_extensions.clone(),
                 shield_enabled: s.shield_enabled.clone(),
@@ -522,6 +532,7 @@ impl WebView2Engine {
                 process_failed_count: s.process_failed_count.clone(),
                 site_permissions: s.site_permissions.clone(),
                 boot_hardware_accel: s.boot_hardware_accel,
+                boot_chrome_extensions_enabled: s.boot_chrome_extensions_enabled,
                 app_icon_png: s.app_icon_png.clone(),
             })),
             event_tx,
@@ -592,6 +603,278 @@ impl WebView2Engine {
             .lock()
             .map(|s| s.net_cfg_snapshot.proxy_url.clone())
             .unwrap_or_default()
+    }
+
+    pub fn boot_chrome_extensions_enabled(&self) -> bool {
+        self.shared
+            .lock()
+            .map(|s| s.boot_chrome_extensions_enabled)
+            .unwrap_or(false)
+    }
+
+    pub fn chrome_extensions_dir(&self) -> PathBuf {
+        self.shared
+            .lock()
+            .map(|s| s.chrome_extensions_dir.clone())
+            .unwrap_or_else(|_| PathBuf::from(".zynkn-profile/chrome_extensions"))
+    }
+
+    fn chrome_profile7(&self) -> Option<(ICoreWebView2Profile7, PathBuf)> {
+        let s = self.shared.lock().ok()?;
+        let root = s.chrome_extensions_dir.clone();
+        let entry = s
+            .tabs
+            .iter()
+            .find(|(id, _)| !s.incognito_tabs.contains(id))
+            .map(|(_, e)| e.webview.clone())?;
+        drop(s);
+        let wv13 = entry.cast::<ICoreWebView2_13>().ok()?;
+        let prof = unsafe { wv13.Profile().ok()? };
+        let prof7 = prof.cast::<ICoreWebView2Profile7>().ok()?;
+        Some((prof7, root))
+    }
+
+    pub fn refresh_chrome_extensions(&self) {
+        if !self.boot_chrome_extensions_enabled() {
+            let _ = self.event_tx.send(EngineEvent::ChromeExtensionsChanged { list: Vec::new() });
+            return;
+        }
+        let Some((prof7, root)) = self.chrome_profile7() else {
+            return;
+        };
+        let tx = self.event_tx.clone();
+        let reg = load_chrome_ext_registry(&root);
+        let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+            let mut out = Vec::new();
+            if hr.is_ok() {
+                if let Some(list) = list_opt {
+                    let mut count = 0u32;
+                    if unsafe { list.Count(&mut count) }.is_ok() {
+                        for i in 0..count {
+                            if let Ok(ext) = unsafe { list.GetValueAtIndex(i) } {
+                                let mut id_p = PWSTR::null();
+                                let mut name_p = PWSTR::null();
+                                let mut en_b = BOOL::default();
+                                let id = if unsafe { ext.Id(&mut id_p) }.is_ok() {
+                                    take_pwstr(id_p)
+                                } else {
+                                    String::new()
+                                };
+                                let name = if unsafe { ext.Name(&mut name_p) }.is_ok() {
+                                    take_pwstr(name_p)
+                                } else {
+                                    String::new()
+                                };
+                                let enabled = unsafe { ext.IsEnabled(&mut en_b) }.is_ok()
+                                    && en_b.as_bool();
+                                let (version, action_page) = reg
+                                    .get(&id)
+                                    .and_then(|dir| crate::extensions::parse_chrome_manifest(Path::new(dir)))
+                                    .map(|(_, v, p)| (v, p))
+                                    .unwrap_or_else(|| ("—".to_string(), String::new()));
+                                out.push(crate::BrowserExtInfo {
+                                    id,
+                                    name,
+                                    enabled,
+                                    version,
+                                    action_page,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(EngineEvent::ChromeExtensionsChanged { list: out });
+            Ok(())
+        }));
+        unsafe {
+            let _ = prof7.GetBrowserExtensions(&h);
+        }
+    }
+
+    pub fn add_chrome_extension(&self, folder: &Path) {
+        if !self.boot_chrome_extensions_enabled() {
+            let _ = self.event_tx.send(EngineEvent::ChromeExtensionActionDone {
+                message: "Activa las extensiones de Chrome en Ajustes y reinicia ZynkN.".to_string(),
+                ok: false,
+            });
+            return;
+        }
+        let Some((prof7, root)) = self.chrome_profile7() else {
+            let _ = self.event_tx.send(EngineEvent::ChromeExtensionActionDone {
+                message: "Abre primero una pestaña normal para registrar la extensión.".to_string(),
+                ok: false,
+            });
+            return;
+        };
+        let folder_str = folder.to_string_lossy().into_owned();
+        let folder_h = HSTRING::from(folder_str.as_str());
+        let folder_saved = folder_str.clone();
+        let tx = self.event_tx.clone();
+        let shared = self.shared.clone();
+        let h = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, ext_opt| {
+            if hr.is_ok() {
+                if let Some(ext) = ext_opt {
+                    let mut id_p = PWSTR::null();
+                    let mut name_p = PWSTR::null();
+                    let id = if unsafe { ext.Id(&mut id_p) }.is_ok() {
+                        take_pwstr(id_p)
+                    } else {
+                        String::new()
+                    };
+                    let name = if unsafe { ext.Name(&mut name_p) }.is_ok() {
+                        take_pwstr(name_p)
+                    } else {
+                        "Extensión".to_string()
+                    };
+                    if !id.is_empty() {
+                        let mut reg = load_chrome_ext_registry(&root);
+                        reg.insert(id, folder_saved.clone());
+                        save_chrome_ext_registry(&root, &reg);
+                    }
+                    let _ = tx.send(EngineEvent::ChromeExtensionActionDone {
+                        message: format!("«{name}» instalada en WebView2."),
+                        ok: true,
+                    });
+                    // Trigger an immediate refresh using the first non-incognito tab.
+                    let wv_opt = shared.lock().ok().and_then(|s| {
+                        s.tabs
+                            .iter()
+                            .find(|(tid, _)| !s.incognito_tabs.contains(tid))
+                            .map(|(_, e)| e.webview.clone())
+                    });
+                    if let Some(wv) = wv_opt {
+                        if let Ok(wv13) = wv.cast::<ICoreWebView2_13>() {
+                            if let Ok(prof) = unsafe { wv13.Profile() } {
+                                if let Ok(p7) = prof.cast::<ICoreWebView2Profile7>() {
+                                    emit_chrome_ext_list(&p7, &root, tx.clone());
+                                }
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+            let _ = tx.send(EngineEvent::ChromeExtensionActionDone {
+                message: format!("WebView2 rechazó la extensión ({hr:?})."),
+                ok: false,
+            });
+            Ok(())
+        }));
+        unsafe {
+            let _ = prof7.AddBrowserExtension(&folder_h, &h);
+        }
+    }
+
+    pub fn set_chrome_extension_enabled(&self, ext_id: &str, enabled: bool) {
+        let Some((prof7, root)) = self.chrome_profile7() else {
+            return;
+        };
+        let target = ext_id.to_string();
+        let tx = self.event_tx.clone();
+        let prof7_ref = prof7.clone();
+        let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+            if hr.is_ok() {
+                if let Some(list) = list_opt {
+                    let mut count = 0u32;
+                    if unsafe { list.Count(&mut count) }.is_ok() {
+                        for i in 0..count {
+                            if let Ok(ext) = unsafe { list.GetValueAtIndex(i) } {
+                                let mut id_p = PWSTR::null();
+                                let id = if unsafe { ext.Id(&mut id_p) }.is_ok() {
+                                    take_pwstr(id_p)
+                                } else {
+                                    String::new()
+                                };
+                                if id == target {
+                                    let tx2 = tx.clone();
+                                    let root2 = root.clone();
+                                    let p7 = prof7_ref.clone();
+                                    let eh = BrowserExtensionEnableCompletedHandler::create(
+                                        Box::new(move |_| {
+                                            emit_chrome_ext_list(&p7, &root2, tx2.clone());
+                                            Ok(())
+                                        }),
+                                    );
+                                    unsafe {
+                                        let _ = ext.Enable(enabled, &eh);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = prof7.GetBrowserExtensions(&h);
+        }
+    }
+
+    pub fn remove_chrome_extension(&self, ext_id: &str) {
+        let Some((prof7, root)) = self.chrome_profile7() else {
+            return;
+        };
+        let target = ext_id.to_string();
+        let tx = self.event_tx.clone();
+        let prof7_ref = prof7.clone();
+        let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+            if hr.is_ok() {
+                if let Some(list) = list_opt {
+                    let mut count = 0u32;
+                    if unsafe { list.Count(&mut count) }.is_ok() {
+                        for i in 0..count {
+                            if let Ok(ext) = unsafe { list.GetValueAtIndex(i) } {
+                                let mut id_p = PWSTR::null();
+                                let id = if unsafe { ext.Id(&mut id_p) }.is_ok() {
+                                    take_pwstr(id_p)
+                                } else {
+                                    String::new()
+                                };
+                                if id == target {
+                                    let tx2 = tx.clone();
+                                    let root2 = root.clone();
+                                    let p7 = prof7_ref.clone();
+                                    let rm_id = target.clone();
+                                    let rh = BrowserExtensionRemoveCompletedHandler::create(
+                                        Box::new(move |rhr| {
+                                            if rhr.is_ok() {
+                                                let mut reg = load_chrome_ext_registry(&root2);
+                                                if let Some(dir_str) = reg.remove(&rm_id) {
+                                                    let p = PathBuf::from(dir_str);
+                                                    if p.starts_with(&root2) {
+                                                        let _ = std::fs::remove_dir_all(&p);
+                                                    }
+                                                }
+                                                save_chrome_ext_registry(&root2, &reg);
+                                                let _ = tx2.send(
+                                                    EngineEvent::ChromeExtensionActionDone {
+                                                        message: "Extensión eliminada.".to_string(),
+                                                        ok: true,
+                                                    },
+                                                );
+                                            }
+                                            emit_chrome_ext_list(&p7, &root2, tx2.clone());
+                                            Ok(())
+                                        }),
+                                    );
+                                    unsafe {
+                                        let _ = ext.Remove(&rh);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = prof7.GetBrowserExtensions(&h);
+        }
     }
 
     /// Suspends a hidden tab via `ICoreWebView2_3::TrySuspend()` so JS timers freeze and memory
@@ -1449,6 +1732,16 @@ impl DetachedBrowser {
         }
     }
 
+    pub fn set_muted(&self, muted: bool) {
+        if let Some((_, wv)) = self.get_pair() {
+            if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                unsafe {
+                    let _ = wv8.SetIsMuted(muted);
+                }
+            }
+        }
+    }
+
     pub fn toggle_dev_tools(&self) {
         if let Some((_, wv)) = self.get_pair() {
             unsafe {
@@ -1535,6 +1828,7 @@ fn create_shared_environment(
     unsafe {
         options.set_additional_browser_arguments(args.join(" "));
         options.set_language("es".to_string());
+        options.set_are_browser_extensions_enabled(net_cfg.chrome_extensions_enabled);
     }
     let opts_iface: ICoreWebView2EnvironmentOptions = options.into();
     let (tx, rx) = mpsc::channel::<Result<ICoreWebView2Environment>>();
@@ -3125,6 +3419,77 @@ fn read_com_stream(stream: &IStream) -> Option<Vec<u8>> {
         }
         buf.truncate(total_read);
         Some(buf)
+    }
+}
+
+fn load_chrome_ext_registry(root: &Path) -> HashMap<String, String> {
+    let p = root.join("registry.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_chrome_ext_registry(root: &Path, reg: &HashMap<String, String>) {
+    let _ = std::fs::create_dir_all(root);
+    if let Ok(raw) = serde_json::to_string_pretty(reg) {
+        let _ = std::fs::write(root.join("registry.json"), raw);
+    }
+}
+
+fn emit_chrome_ext_list(
+    prof7: &ICoreWebView2Profile7,
+    root: &Path,
+    tx: Sender<EngineEvent>,
+) {
+    let reg = load_chrome_ext_registry(root);
+    let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+        let mut out = Vec::new();
+        if hr.is_ok() {
+            if let Some(list) = list_opt {
+                let mut count = 0u32;
+                if unsafe { list.Count(&mut count) }.is_ok() {
+                    for i in 0..count {
+                        if let Ok(ext) = unsafe { list.GetValueAtIndex(i) } {
+                            let mut id_p = PWSTR::null();
+                            let mut name_p = PWSTR::null();
+                            let mut en_b = BOOL::default();
+                            let id = if unsafe { ext.Id(&mut id_p) }.is_ok() {
+                                take_pwstr(id_p)
+                            } else {
+                                String::new()
+                            };
+                            let name = if unsafe { ext.Name(&mut name_p) }.is_ok() {
+                                take_pwstr(name_p)
+                            } else {
+                                String::new()
+                            };
+                            let enabled =
+                                unsafe { ext.IsEnabled(&mut en_b) }.is_ok() && en_b.as_bool();
+                            let (version, action_page) = reg
+                                .get(&id)
+                                .and_then(|dir| {
+                                    crate::extensions::parse_chrome_manifest(Path::new(dir))
+                                })
+                                .map(|(_, v, p)| (v, p))
+                                .unwrap_or_else(|| ("—".to_string(), String::new()));
+                            out.push(crate::BrowserExtInfo {
+                                id,
+                                name,
+                                enabled,
+                                version,
+                                action_page,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let _ = tx.send(EngineEvent::ChromeExtensionsChanged { list: out });
+        Ok(())
+    }));
+    unsafe {
+        let _ = prof7.GetBrowserExtensions(&h);
     }
 }
 

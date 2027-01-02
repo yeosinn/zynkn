@@ -100,11 +100,11 @@ Consulta [PRIVACY.md](PRIVACY.md) y [SECURITY.md](SECURITY.md) (reporte privado 
 
 Descarga la última versión para **Windows 10/11 x64** desde **[GitHub Releases](https://github.com/yeosinn/zynkn/releases/latest)** o desde **[n.zynkapp.es](https://n.zynkapp.es/)**:
 
-- **`ZynkN-Setup-v*-win64.exe`** — instalador oscuro personalizado (**Inno Setup 6.7**), por usuario sin permisos de administrador, registro opcional en *Apps predeterminadas* (`HKCU`) y descarga silenciosa de WebView2 si falta.
+- **`ZynkN-Setup-v*-win64.exe`** — instalador oscuro personalizado (**Inno Setup 6.7**), por usuario sin permisos de administrador y registro opcional en *Apps predeterminadas* (`HKCU`).
 - **`ZynkN-v*-win64-portable.zip`** — descomprime y ejecuta `zynkn.exe`.
-- **`SHA256SUMS.txt`** — comprueba la integridad antes de ejecutar.
+- **`SHA256SUMS.txt`** — comprueba la integridad con `Get-FileHash` antes de ejecutar.
 
-> **Code Signing:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Solicitud enviada; mientras se activa en CI, Windows SmartScreen mostrará aviso — pulsa **Más información → Ejecutar de todas formas**.)*
+> **Microsoft Store / SmartScreen:** La edición **Microsoft Store (MSIX)** va firmada automáticamente por Microsoft (sin avisos de SmartScreen). Los builds directos de GitHub Releases no llevan firma comercial todavía — Windows SmartScreen puede mostrar *"Editor desconocido"* (*Más información → Ejecutar de todas formas*); verifica siempre el hash con `SHA256SUMS.txt`.
 
 ---
 
@@ -160,15 +160,11 @@ powershell -ExecutionPolicy Bypass -File .\installer\build-release.ps1 -Backend 
 
 ---
 
-## Code Signing Policy
+## Distribución e integridad
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Artifacts signed:** Official Windows release builds of `zynkn.exe` and `ZynkN-Setup-v*-win64.exe` built from this repository via GitHub Actions (`.github/workflows/release.yml`). *(SignPath Foundation enrollment submitted and pending approval.)*
-- **Team roles:**
-  - **Committers and Reviewers:** [`@yeosinn`](https://github.com/yeosinn) (sole maintainer).
-  - **Approvers:** [`@yeosinn`](https://github.com/yeosinn) (manual approval required for release signing).
-- **Privacy:** This program will not transfer any other information to other networked systems unless specifically requested by the user or the person installing or operating it. See [PRIVACY.md](PRIVACY.md) for full details.
+- **Microsoft Store (MSIX):** paquete firmado y actualizado automáticamente por Microsoft Store (sin auto-updater `.exe` externo).
+- **GitHub Releases (standalone):** `ZynkN-Setup-v*-win64.exe` + `ZynkN-v*-win64-portable.zip` + `SHA256SUMS.txt` (`MIT OR Apache-2.0`).
+- **Privacidad:** ZynkN no recopila telemetría ni envía datos a servidores externos salvo que el usuario lo active explícitamente. Consulta [PRIVACY.md](PRIVACY.md).
 
 ---
 

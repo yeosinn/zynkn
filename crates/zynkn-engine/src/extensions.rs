@@ -886,6 +886,203 @@ pub fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     true
 }
 
+/// Validates a relative path inside a Chrome extension manifest or archive (anti-Zip-Slip).
+pub fn is_safe_archive_entry(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return false;
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return false;
+    }
+    // Reject Windows drive letters like C:\ or C:/
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    for seg in trimmed.split(['/', '\\']) {
+        if seg == ".." {
+            return false;
+        }
+    }
+    true
+}
+
+/// Strips a CRX2/CRX3 header (everything before the first `PK\x03\x04` local file header)
+/// so a `.crx` archive can be inspected and extracted as a standard `.zip`.
+pub fn strip_crx_header(bytes: &[u8]) -> Option<&[u8]> {
+    let sig = [0x50u8, 0x4B, 0x03, 0x04];
+    bytes.windows(4).position(|w| w == sig).map(|idx| &bytes[idx..])
+}
+
+/// Reads `(name, version, options_or_popup_rel_path)` from an unpacked Chrome MV2/MV3 folder.
+pub fn parse_chrome_manifest(dir: &Path) -> Option<(String, String, String)> {
+    let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let raw_name = v.get("name").and_then(|x| x.as_str()).unwrap_or("Extensión");
+    let name = if raw_name.starts_with("__MSG_") {
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(raw_name)
+            .to_string()
+    } else {
+        raw_name.to_string()
+    };
+    let version = v
+        .get("version")
+        .and_then(|x| x.as_str())
+        .unwrap_or("1.0")
+        .to_string();
+    let cand = v
+        .get("options_ui")
+        .and_then(|o| o.get("page"))
+        .and_then(|p| p.as_str())
+        .or_else(|| v.get("options_page").and_then(|p| p.as_str()))
+        .or_else(|| {
+            v.get("action")
+                .and_then(|a| a.get("default_popup"))
+                .and_then(|p| p.as_str())
+        })
+        .or_else(|| {
+            v.get("browser_action")
+                .and_then(|a| a.get("default_popup"))
+                .and_then(|p| p.as_str())
+        })
+        .unwrap_or("");
+    let action_page = if is_safe_archive_entry(cand) {
+        cand.trim_start_matches("./").replace('\\', "/")
+    } else {
+        String::new()
+    };
+    Some((name, version, action_page))
+}
+
+fn copy_dir_bounded(src: &Path, dst: &Path, total_bytes: &mut u64, limit: u64) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_dir_bounded(&from, &to, total_bytes, limit)?;
+        } else if ft.is_file() {
+            let sz = entry.metadata()?.len();
+            *total_bytes = total_bytes.saturating_add(sz);
+            if *total_bytes > limit {
+                anyhow::bail!("La extensión supera el límite de seguridad de 150 MB.");
+            }
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn slugify_ext_folder(name: &str) -> String {
+    let s: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    if trimmed.is_empty() {
+        "chrome-ext".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+/// Copies an unpacked Chrome extension folder into `<chrome_ext_root>/<slug>` after verifying
+/// `manifest.json` exists, skipping symlinks, and bounding total size to 150 MB.
+pub fn stage_chrome_extension_folder(source_dir: &Path, chrome_ext_root: &Path) -> anyhow::Result<(String, PathBuf)> {
+    let (name, _ver, _page) = parse_chrome_manifest(source_dir)
+        .ok_or_else(|| anyhow::anyhow!("La carpeta no contiene un manifest.json válido de Chrome."))?;
+    std::fs::create_dir_all(chrome_ext_root)?;
+    let slug = slugify_ext_folder(&name);
+    let dest = chrome_ext_root.join(&slug);
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+    let mut total = 0u64;
+    copy_dir_bounded(source_dir, &dest, &mut total, 150 * 1024 * 1024)?;
+    Ok((name, dest))
+}
+
+/// Extracts a local `.zip` or `.crx` archive safely (anti-Zip-Slip check via `tar -tf` first)
+/// and stages its unpacked folder into `<chrome_ext_root>/<slug>`.
+pub fn stage_chrome_extension_archive(archive_path: &Path, chrome_ext_root: &Path) -> anyhow::Result<(String, PathBuf)> {
+    let raw = std::fs::read(archive_path)?;
+    if raw.len() > 80 * 1024 * 1024 {
+        anyhow::bail!("El archivo .zip/.crx supera los 80 MB.");
+    }
+    let zip_bytes = strip_crx_header(&raw)
+        .ok_or_else(|| anyhow::anyhow!("El archivo no contiene un paquete ZIP/CRX válido."))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let tmp_root = std::env::temp_dir().join(format!("zynkn-crx-{}-{stamp}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    std::fs::create_dir_all(&tmp_root)?;
+    let tmp_zip = tmp_root.join("pkg.zip");
+    let extract_dir = tmp_root.join("unpacked");
+    std::fs::create_dir_all(&extract_dir)?;
+    std::fs::write(&tmp_zip, zip_bytes)?;
+
+    let list_out = std::process::Command::new("tar")
+        .arg("-tf")
+        .arg(&tmp_zip)
+        .output();
+    let Ok(list_out) = list_out else {
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        anyhow::bail!("No se encontró `tar` del sistema para inspeccionar el archivo.");
+    };
+    if !list_out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        anyhow::bail!("El archivo ZIP/CRX está dañado o no se pudo leer.");
+    }
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    for line in listing.lines() {
+        if !line.trim().is_empty() && !is_safe_archive_entry(line) {
+            let _ = std::fs::remove_dir_all(&tmp_root);
+            anyhow::bail!("Archivo bloqueado por ruta insegura (Zip-Slip): {line}");
+        }
+    }
+    let status = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&tmp_zip)
+        .arg("-C")
+        .arg(&extract_dir)
+        .status();
+    if !matches!(status, Ok(st) if st.success()) {
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        anyhow::bail!("No se pudo extraer el paquete ZIP/CRX.");
+    }
+
+    // Support both flat archives (`manifest.json` at root) and single wrapper folder.
+    let manifest_dir = if extract_dir.join("manifest.json").exists() {
+        extract_dir.clone()
+    } else {
+        std::fs::read_dir(&extract_dir)
+            .ok()
+            .and_then(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .find(|p| p.is_dir() && p.join("manifest.json").exists())
+            })
+            .ok_or_else(|| {
+                let _ = std::fs::remove_dir_all(&tmp_root);
+                anyhow::anyhow!("No se encontró manifest.json dentro del paquete.")
+            })?
+    };
+    let res = stage_chrome_extension_folder(&manifest_dir, chrome_ext_root);
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,6 +1124,36 @@ mod tests {
         assert_eq!(m.name, "Cool Script");
         assert!(m.is_userscript);
         assert!(m.matches.contains(&"*://*.github.com/*".to_string()));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn chrome_extension_helpers_validate_paths_and_crx() {
+        assert!(is_safe_archive_entry("manifest.json"));
+        assert!(is_safe_archive_entry("js/content.js"));
+        assert!(!is_safe_archive_entry("../evil.dll"));
+        assert!(!is_safe_archive_entry("a/../../evil.js"));
+        assert!(!is_safe_archive_entry("/etc/passwd"));
+        assert!(!is_safe_archive_entry("C:\\Windows\\system32"));
+        assert_eq!(
+            strip_crx_header(b"Cr24\x03\x00\x00\x00HEADER\x50\x4b\x03\x04ZIPDATA"),
+            Some(&b"\x50\x4b\x03\x04ZIPDATA"[..])
+        );
+        let tmp = std::env::temp_dir().join(format!("zynkn_crx_test_{}", std::process::id()));
+        let src = tmp.join("src_ext");
+        let root = tmp.join("root");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Test 7TV","version":"3.1.0","options_ui":{"page":"options.html"}}"#,
+        )
+        .unwrap();
+        let (name, dest) = stage_chrome_extension_folder(&src, &root).unwrap();
+        assert_eq!(name, "Test 7TV");
+        assert!(dest.join("manifest.json").exists());
+        let (mn, mv, mp) = parse_chrome_manifest(&dest).unwrap();
+        assert_eq!((mn.as_str(), mv.as_str(), mp.as_str()), ("Test 7TV", "3.1.0", "options.html"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

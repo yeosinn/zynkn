@@ -53,7 +53,8 @@ pub fn build_palette_entries(shell: &ZynknShell, raw_query: &str) -> Vec<Palette
     let cmds: &[(&str, &str, &'static str, &'static [u8])] = &[
         ("Nueva pestaña", "Abrir página de inicio (Ctrl+T)", "new_tab", icons::PLUS),
         ("Nueva ventana", "Abrir ventana independiente (Ctrl+N)", "new_window", icons::EXTERNAL_LINK),
-        ("Nuevo espacio Incógnito", "Navegación privada real InPrivate (Ctrl+Shift+N)", "new_incognito", icons::EYE_OFF),
+        ("Nueva ventana Incógnito", "Ventana privada independiente InPrivate (Ctrl+Shift+N)", "new_incognito", icons::EYE_OFF),
+        ("Guía rápida (60 s)", "Aprende los 6 trucos clave en vivo (zynkn://guia)", "open_guide", icons::COMPASS),
         ("Buscar en página", "Resaltar texto en la pestaña actual (Ctrl+F)", "find_in_page", icons::SEARCH),
         ("Pantalla dividida", "Alternar Split View 50/50 · 65/35 · 35/65 (Ctrl+Shift+D)", "split_view", icons::SPLIT_VIEW),
         ("Capturar página (PNG)", "Guardar captura en Descargas (Ctrl+Shift+S)", "capture_png", icons::IMAGE),

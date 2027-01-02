@@ -32,7 +32,7 @@ SetupIconFile=..\crates\zynkn-ui\assets\zynkn.ico
 UninstallDisplayIcon={app}\zynkn.exe
 UninstallDisplayName=ZynkN Browser
 Compression=lzma2/fast
-SolidCompression=yes
+SolidCompression=no
 WizardStyle=modern dark hidebevels
 WizardImageFile=assets\wizard-banner.bmp
 WizardSmallImageFile=assets\wizard-small.bmp
@@ -123,30 +123,17 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  ResultCode: Integer;
-  BootstrapperPath: String;
 begin
   Result := '';
   if not HasWebView2Runtime() then
   begin
-    BootstrapperPath := ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe');
-    WebView2Page.Show;
-    try
-      WebView2Page.SetText('Descargando WebView2 Evergreen oficial de Microsoft…', 'Solo ocurre una vez si falta en el sistema.');
-      try
-        DownloadTemporaryFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703', 'MicrosoftEdgeWebview2Setup.exe', '', nil);
-        if FileExists(BootstrapperPath) then
-        begin
-          WebView2Page.SetText('Instalando WebView2 Runtime en segundo plano…', 'Espera unos segundos.');
-          Exec(BootstrapperPath, '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-        end;
-      except
-        // Fallback non-blocking: user can still finish installing ZynkN and install WebView2 manually.
-      end;
-    finally
-      WebView2Page.Hide;
-    end;
+    MsgBox(
+      'Tu equipo no tiene Microsoft Edge WebView2 Runtime instalado.' + #13#10 +
+      'ZynkN terminará de instalarse y podrás descargarlo gratis desde la web oficial de Microsoft:' + #13#10 +
+      'https://developer.microsoft.com/microsoft-edge/webview2/',
+      mbInformation,
+      MB_OK
+    );
   end;
 end;
 

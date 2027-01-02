@@ -312,6 +312,9 @@ impl Render for MediaPopup {
                         let shell_play = self.shell.clone();
                         let shell_mute = self.shell.clone();
                         let shell_pip = self.shell.clone();
+                        let shell_mini = self.shell.clone();
+                        let mini_url = tab.url.clone();
+                        let mini_title = tab.title.clone();
                         let shell_rw = self.shell.clone();
                         let shell_ff = self.shell.clone();
                         let shell_vol = self.shell.clone();
@@ -573,6 +576,35 @@ impl Render for MediaPopup {
                                                 icons::EXTERNAL_LINK,
                                                 12.0,
                                                 accent,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "mcard-mini-{}",
+                                                tid.0
+                                            )))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let u = mini_url.clone();
+                                                let t = mini_title.clone();
+                                                let _ = shell_mini.update(cx, |s, cx| {
+                                                    s.pending_mini_player = Some((tid, u, t));
+                                                    s.media_popup_open = false;
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded(px(6.0))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .child(icons::icon(
+                                                icons::PIP_MINI,
+                                                12.0,
+                                                0x22D3EE,
                                             )),
                                     )
                                     .child(
@@ -854,7 +886,7 @@ impl Render for RamPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
-        let (rows, sort_desc, ui_mb, total_mb, _procs, accent, favicons) =
+        let (rows_all, sort_desc, ui_mb, total_mb, _procs, accent, favicons, ws_stats, ws_filter, active_ws_id) =
             shell_entity.read_with(cx, |s, _| {
                 let (_, _, accent, _) = s.current_workspace();
                 let mut rows = s.tab_memory_rows();
@@ -863,6 +895,15 @@ impl Render for RamPopup {
                 } else {
                     rows.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
                 }
+                let ws_stats: Vec<(zynkn_core::WorkspaceId, String, u32, usize, f64)> = s
+                    .state
+                    .workspaces
+                    .iter()
+                    .map(|w| {
+                        let (live, _sleepy, mb) = s.workspace_ram_mb(w.id);
+                        (w.id, w.name.clone(), w.accent.hex(), live, mb)
+                    })
+                    .collect();
                 (
                     rows,
                     s.ram_sort_desc,
@@ -871,16 +912,26 @@ impl Render for RamPopup {
                     s.state.perf.process_count,
                     accent,
                     s.favicon_cache.clone(),
+                    ws_stats,
+                    s.ram_ws_filter,
+                    s.state.active_workspace,
                 )
             });
 
+        let tabs_sum_mb: f64 = rows_all.iter().map(|r| r.1).sum();
+        let rows: Vec<_> = rows_all
+            .into_iter()
+            .filter(|(t, _, _)| ws_filter.is_none_or(|wf| t.workspace_id == wf))
+            .collect();
         let max_ram = rows.iter().map(|r| r.1).fold(1.0_f64, f64::max);
         let bar_scale = max_ram.max(140.0);
-        let tabs_sum_mb: f64 = rows.iter().map(|r| r.1).sum();
         let engine_mb = (total_mb - ui_mb - tabs_sum_mb).max(0.0);
         let live_count = rows.iter().filter(|r| r.2).count();
         let sh_sort = self.shell.clone();
         let sh_close = self.shell.clone();
+        let sh_all_ws = self.shell.clone();
+        let sh_sleep_ws = self.shell.clone();
+        let sleep_target_ws = ws_filter.unwrap_or(active_ws_id);
 
         div()
             .size_full()
@@ -957,6 +1008,105 @@ impl Render for RamPopup {
                                     .child(popup_close_btn("ram-close", sh_close, |s| {
                                         s.ram_popup_open = false;
                                     })),
+                            ),
+                    )
+                    // Workspace RAM filter chips + Sleep workspace button
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id("ram-ws-all")
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let _ = sh_all_ws.update(cx, |s, cx| {
+                                            s.ram_ws_filter = None;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .h(px(22.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(if ws_filter.is_none() {
+                                        accent
+                                    } else {
+                                        crate::theme_rt::bg_pill()
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if ws_filter.is_none() {
+                                        0x0E0F12
+                                    } else {
+                                        crate::theme_rt::text_muted()
+                                    }))
+                                    .cursor_pointer()
+                                    .child("Todos"),
+                            )
+                            .children(ws_stats.into_iter().take(3).map(|(wid, wname, wcol, _live, wmb)| {
+                                let is_sel = ws_filter == Some(wid);
+                                let sh_f = self.shell.clone();
+                                div()
+                                    .id(SharedString::from(format!("ram-ws-{}", wid.0)))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let _ = sh_f.update(cx, |s, cx| {
+                                            s.ram_ws_filter = Some(wid);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .h(px(22.0))
+                                    .px(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_sel {
+                                        rgba((wcol << 8) | 0x38)
+                                    } else {
+                                        rgb(crate::theme_rt::bg_pill())
+                                    })
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        rgb(wcol)
+                                    } else {
+                                        rgb(crate::theme_rt::border_subtle())
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .text_xs()
+                                    .text_color(rgb(if is_sel {
+                                        crate::theme_rt::text_primary()
+                                    } else {
+                                        crate::theme_rt::text_muted()
+                                    }))
+                                    .cursor_pointer()
+                                    .child(format!("{} {:.0}M", wname.chars().take(6).collect::<String>(), wmb))
+                            }))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("ram-ws-sleep-btn")
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let _ = sh_sleep_ws.update(cx, |s, cx| {
+                                            s.sleep_workspace_tabs(sleep_target_ws, cx);
+                                        });
+                                    })
+                                    .h(px(22.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0x34D39924))
+                                    .hover(|s| s.bg(rgba(0x34D39940)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(0x34D399))
+                                    .cursor_pointer()
+                                    .child(icons::icon(icons::MOON, 11.0, 0x34D399))
+                                    .child("Dormir"),
                             ),
                     )
                     // Rows
@@ -1181,8 +1331,12 @@ impl Render for WorkspacesPopup {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
         crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
-        let (workspaces, active_ws, tabs, editing_ws, tag_input, pal) =
+        let (workspaces, active_ws, tabs, editing_ws, tag_input, pal, ws_ram_map) =
             shell_entity.read_with(cx, |s, _| {
+                let mut m = std::collections::HashMap::new();
+                for w in &s.state.workspaces {
+                    m.insert(w.id, s.workspace_ram_mb(w.id));
+                }
                 (
                     s.state.workspaces.clone(),
                     s.state.active_workspace,
@@ -1190,6 +1344,7 @@ impl Render for WorkspacesPopup {
                     s.ws_editing_container,
                     s.ws_container_input.clone(),
                     s.effective_palette(),
+                    m,
                 )
             });
         let can_delete = workspaces.len() > 1;
@@ -1241,13 +1396,10 @@ impl Render for WorkspacesPopup {
                                 let c = ws.accent.hex();
                                 let ws_tabs =
                                     tabs.iter().filter(|t| t.workspace_id == ws.id).count();
-                                let ws_sleep = tabs
-                                    .iter()
-                                    .filter(|t| {
-                                        t.workspace_id == ws.id && t.status == TabStatus::Sleeping
-                                    })
-                                    .count();
+                                let (ws_live, ws_sleep, ws_mb) =
+                                    ws_ram_map.get(&ws.id).copied().unwrap_or((0, 0, 0.0));
                                 let sh_pick = self.shell.clone();
+                                let sh_sleep_row = self.shell.clone();
                                 let ws_id = ws.id;
                                 div()
                                     .id(SharedString::from(format!("wsp-{}", ws_id.0)))
@@ -1314,15 +1466,15 @@ impl Render for WorkspacesPopup {
                                                     .text_color(rgb(crate::theme_rt::text_dim()))
                                                     .child(if !ws.container.is_empty() {
                                                         format!(
-                                                            "{} · {ws_tabs} pestañas",
+                                                            "{} · {ws_tabs}t · ~{ws_mb:.0} MB",
                                                             ws.container.to_ascii_uppercase()
                                                         )
                                                     } else if ws_sleep > 0 {
                                                         format!(
-                                                            "{ws_tabs} pestañas · {ws_sleep} reposo"
+                                                            "{ws_tabs}t · ~{ws_mb:.0} MB · {ws_sleep}z"
                                                         )
                                                     } else {
-                                                        format!("{ws_tabs} pestañas")
+                                                        format!("{ws_tabs} tabs · ~{ws_mb:.0} MB")
                                                     }),
                                             ),
                                     )
@@ -1377,6 +1529,29 @@ impl Render for WorkspacesPopup {
                                                 } else {
                                                     cur_c
                                                 }),
+                                        )
+                                    })
+                                    .when(ws_live > 0 && !is_active, |r| {
+                                        r.child(
+                                            div()
+                                                .id(SharedString::from(format!("wsp-slp-{}", ws_id.0)))
+                                                .flex_shrink_0()
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let _ = sh_sleep_row.update(cx, |s, cx| {
+                                                        s.sleep_workspace_tabs(ws_id, cx);
+                                                    });
+                                                })
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgba(0x34D39922))
+                                                .hover(|s| s.bg(rgba(0x34D39940)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .child(icons::icon(icons::MOON, 11.5, 0x34D399)),
                                         )
                                     })
                                     .when(is_active, |r| {
@@ -1779,7 +1954,7 @@ impl Render for SettingsPopup {
                 let (sx, sy) = zynkn_engine::cursor_screen_pos().unwrap_or((160, 100));
                 s.pending_new_window = Some((None, sx, sy)); cx.notify();
             })))
-            .child(make_row("cm-incog", icons::EYE_OFF, "Espacio Incógnito", "Ctrl+Shift+N", 0xA78BFA, Box::new(|s, _, cx| {
+            .child(make_row("cm-incog", icons::EYE_OFF, "Ventana Incógnito", "Ctrl+Shift+N", 0xA78BFA, Box::new(|s, _, cx| {
                 s.settings_popup_open = false; s.settings_submenu_open = false; s.new_incognito_workspace(cx);
             })))
             .child(sep())
@@ -1868,8 +2043,8 @@ impl Render for SettingsPopup {
                 s.settings_popup_open = false; s.settings_submenu_open = false;
                 s.open_settings_section(crate::settings_view::SettingsSection::System, cx);
             })))
-            .child(make_row("cm-onb", icons::SPARKLES, "Onboarding", "", accent, Box::new(|s, _, cx| {
-                s.settings_popup_open = false; s.settings_submenu_open = false; s.open_onboarding_page(cx);
+            .child(make_row("cm-onb", icons::SPARKLES, "Guía rápida (60 s)", "", accent, Box::new(|s, _, cx| {
+                s.settings_popup_open = false; s.settings_submenu_open = false; s.open_url_in_new_tab("zynkn://guia", cx);
             })))
             .child(make_row("cm-dt", icons::CODE_DEVTOOLS, "DevTools", "F12", muted, Box::new(|s, _, cx| {
                 s.settings_popup_open = false; s.settings_submenu_open = false; s.toggle_devtools(cx);
@@ -3228,7 +3403,8 @@ impl Render for ToastPopup {
                             0.0f32
                         } else {
                             let rem = exp.duration_since(now).as_secs_f32();
-                            (rem / 7.0).clamp(0.05, 1.0)
+                            let total = if t.ttl_secs > 0.2 { t.ttl_secs } else { 7.0 };
+                            (rem / total).clamp(0.0, 1.0)
                         }
                     });
                 let bar_w = progress.map(|p| (TOAST_POPUP_WIDTH - 2.0) * p);

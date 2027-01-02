@@ -874,6 +874,22 @@ impl CefEngine {
         String::new()
     }
 
+    pub fn boot_chrome_extensions_enabled(&self) -> bool {
+        false
+    }
+
+    pub fn chrome_extensions_dir(&self) -> PathBuf {
+        PathBuf::new()
+    }
+
+    pub fn refresh_chrome_extensions(&self) {}
+
+    pub fn add_chrome_extension(&self, _folder: &Path) {}
+
+    pub fn set_chrome_extension_enabled(&self, _ext_id: &str, _enabled: bool) {}
+
+    pub fn remove_chrome_extension(&self, _ext_id: &str) {}
+
     pub fn suspend_tab(&self, _tab_id: TabId) {}
 
     pub fn resume_tab(&self, _tab_id: TabId) {}
@@ -1216,6 +1232,12 @@ impl DetachedBrowser {
     pub fn set_focus(&self, focused: bool) {
         if let Some(host) = self.browser().and_then(|b| b.host()) {
             host.set_focus(if focused { 1 } else { 0 });
+        }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        if let Some(host) = self.browser().and_then(|b| b.host()) {
+            host.set_audio_muted(if muted { 1 } else { 0 });
         }
     }
 

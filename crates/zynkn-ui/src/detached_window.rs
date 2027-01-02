@@ -39,6 +39,8 @@ pub struct DetachedBrowserWindow {
     app_icon: Arc<Image>,
     parent_hwnd: Option<NativeParentHandle>,
     icon_applied: bool,
+    mini_player: bool,
+    muted: bool,
     last_bounds: SurfaceBounds,
     omnibox_editing: bool,
     omnibox_text: String,
@@ -53,6 +55,31 @@ impl DetachedBrowserWindow {
         title: String,
         accent: u32,
         app_icon: Arc<Image>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(launcher, tab_id, url, title, accent, app_icon, false, cx)
+    }
+
+    pub fn new_mini_player(
+        launcher: DetachedLauncher,
+        tab_id: TabId,
+        url: String,
+        title: String,
+        accent: u32,
+        app_icon: Arc<Image>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(launcher, tab_id, url, title, accent, app_icon, true, cx)
+    }
+
+    fn new_inner(
+        launcher: DetachedLauncher,
+        tab_id: TabId,
+        url: String,
+        title: String,
+        accent: u32,
+        app_icon: Arc<Image>,
+        mini_player: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let initial_text = url.clone();
@@ -72,6 +99,8 @@ impl DetachedBrowserWindow {
             app_icon,
             parent_hwnd: None,
             icon_applied: false,
+            mini_player,
+            muted: false,
             last_bounds: SurfaceBounds::new(0, 0, 1, 1),
             omnibox_editing: false,
             omnibox_text: initial_text,
@@ -140,11 +169,18 @@ impl DetachedBrowserWindow {
         if !self.icon_applied {
             self.icon_applied = true;
             apply_window_icon_png(parent, APP_ICON_PNG);
+            if self.mini_player {
+                zynkn_engine::set_window_always_on_top(parent, true);
+            }
         }
 
         let scale = window.scale_factor();
         let vp = window.viewport_size();
-        let chrome_h = TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT;
+        let chrome_h = if self.mini_player {
+            28.0
+        } else {
+            TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT
+        };
         let bounds = SurfaceBounds::new(
             0,
             (chrome_h * scale).round() as i32,
@@ -537,6 +573,92 @@ impl Render for DetachedBrowserWindow {
                     .cursor_pointer()
                     .child(icons::icon(icons::CODE_DEVTOOLS, 13.5, TEXT_MUTED)),
             );
+
+        if self.mini_player {
+            let fav_mini = self.favicon.clone();
+            let is_muted = self.muted;
+            let bar = div()
+                .h(px(28.0))
+                .w_full()
+                .bg(rgb(BG_TAB_STRIP))
+                .pl(px(8.0))
+                .pr(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(favicon_element(fav_mini, 12.0, accent))
+                .child(
+                    div()
+                        .id("mini-drag")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, _| {
+                                if let Some(hwnd) = this.parent_hwnd {
+                                    begin_native_window_drag(hwnd);
+                                } else {
+                                    window.start_window_move();
+                                }
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(self.title.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("mini-mute")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.muted = !this.muted;
+                            if let Some(ref b) = this.browser {
+                                b.set_muted(this.muted);
+                            }
+                            cx.notify();
+                        }))
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .rounded(px(6.0))
+                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icons::icon(
+                            if is_muted { icons::VOLUME_OFF } else { icons::VOLUME_ON },
+                            12.0,
+                            if is_muted { 0xF87171 } else { TEXT_MUTED },
+                        )),
+                )
+                .child(
+                    window_control_btn("mini-close", icons::WIN_CLOSE, true).on_click(
+                        cx.listener(|this, _, window, _| {
+                            this.close_browser();
+                            window.remove_window();
+                        }),
+                    ),
+                );
+            return div()
+                .size_full()
+                .bg(rgb(BG_ROOT))
+                .flex()
+                .flex_col()
+                .child(bar)
+                .child(div().flex_1().w_full().bg(rgb(BG_ROOT)))
+                .into_any_element();
+        }
 
         div()
             .size_full()

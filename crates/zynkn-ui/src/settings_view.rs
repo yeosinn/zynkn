@@ -651,6 +651,19 @@ fn render_general(
                     },
                 ))
                 .child(toggle_item(
+                    "sg-autosleep-ws",
+                    "Suspender otro espacio al cambiar",
+                    "Al cambiar de espacio de trabajo, duerme las pestañas del anterior (respeta fijadas y audio).",
+                    shell.auto_sleep_other_workspace,
+                    accent,
+                    cx,
+                    |s, cx| {
+                        s.auto_sleep_other_workspace = !s.auto_sleep_other_workspace;
+                        s.session_dirty = true;
+                        cx.notify();
+                    },
+                ))
+                .child(toggle_item(
                     "sg-restore-last",
                     "Al iniciar: volver a la última pestaña",
                     "Reabre automáticamente el espacio y la pestaña exacta donde estabas al cerrar.",
@@ -2303,6 +2316,295 @@ fn render_extensions(
                     .child(msg),
             )
         })
+        // Chrome / Edge MV3 Extensions (WebView2 AddBrowserExtension: uBlock Origin Lite, 7TV, etc.)
+        .child({
+            let ce_on = shell.network_cfg.chrome_extensions_enabled;
+            let ce_boot = shell.boot_chrome_extensions_enabled;
+            let ce_list = shell.chrome_extensions.clone();
+            let ce_root = shell.engine.chrome_extensions_dir();
+            let ce_status = shell.chrome_ext_status.clone();
+            div()
+                .w_full()
+                .rounded(px(13.0))
+                .bg(rgb(pal.bg_panel))
+                .border_1()
+                .border_color(rgb(pal.border_subtle))
+                .p(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(9.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(pal.text_primary))
+                                        .child("Extensiones de Chrome / Edge (WebView2)"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(pal.text_dim))
+                                        .child("Carga uBlock Origin Lite, 7TV (Twitch/Kick) u otras MV2/MV3 desde carpeta desempaquetada, .zip o .crx."),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("ce-toggle-en")
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.network_cfg.chrome_extensions_enabled = !s.network_cfg.chrome_extensions_enabled;
+                                            s.network_cfg.save(&crate::resolve_profile_dir());
+                                            cx.notify();
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(if ce_on { rgba(0x34D39926) } else { rgb(pal.bg_pill) })
+                                        .border_1()
+                                        .border_color(rgb(if ce_on { 0x34D399 } else { pal.border_subtle }))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if ce_on { 0x34D399 } else { pal.text_muted }))
+                                        .cursor_pointer()
+                                        .child(if ce_on { "Activas" } else { "Inactivas" }),
+                                )
+                                .child(
+                                    div()
+                                        .id("ce-load-folder")
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            let root = s.engine.chrome_extensions_dir();
+                                            if let Ok(src) = crate::win_dialogs::pick_folder_native(
+                                                "Seleccionar carpeta de extensión de Chrome (con manifest.json)",
+                                                None,
+                                            ) {
+                                                match zynkn_engine::extensions::stage_chrome_extension_folder(
+                                                    std::path::Path::new(&src),
+                                                    &root,
+                                                ) {
+                                                    Ok((_name, dest)) => s.engine.add_chrome_extension(&dest),
+                                                    Err(err) => {
+                                                        s.chrome_ext_status = Some((err.to_string(), false));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(accent))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if pal.is_light { 0xFFFFFF } else { 0x0B0C12 }))
+                                        .cursor_pointer()
+                                        .child("Cargar carpeta"),
+                                )
+                                .child(
+                                    div()
+                                        .id("ce-load-zip")
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            let root = s.engine.chrome_extensions_dir();
+                                            if let Ok(file) = crate::win_dialogs::pick_file_native(
+                                                "Seleccionar extensión .zip o .crx",
+                                                "Paquetes de extensión (*.zip;*.crx)",
+                                                "*.zip;*.crx",
+                                            ) {
+                                                match zynkn_engine::extensions::stage_chrome_extension_archive(
+                                                    std::path::Path::new(&file),
+                                                    &root,
+                                                ) {
+                                                    Ok((_name, dest)) => s.engine.add_chrome_extension(&dest),
+                                                    Err(err) => {
+                                                        s.chrome_ext_status = Some((err.to_string(), false));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(pal.bg_pill))
+                                        .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(rgb(pal.text_primary))
+                                        .cursor_pointer()
+                                        .child("Cargar .zip / .crx"),
+                                )
+                                .child(
+                                    div()
+                                        .id("ce-refresh")
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.engine.refresh_chrome_extensions();
+                                            cx.notify();
+                                        }))
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .rounded(px(7.0))
+                                        .bg(rgb(pal.bg_pill))
+                                        .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .child(icons::icon(icons::REFRESH, 12.0, pal.text_muted)),
+                                ),
+                        ),
+                )
+                .when(ce_on != ce_boot, |el| {
+                    el.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(rgba(0xF59E0B20))
+                            .border_1()
+                            .border_color(rgba(0xF59E0B55))
+                            .text_xs()
+                            .text_color(rgb(0xF59E0B))
+                            .child("Reinicia ZynkN para aplicar el cambio en el motor WebView2."),
+                    )
+                })
+                .when_some(ce_status, |el, (msg, ok)| {
+                    let c = if ok { 0x34D399 } else { 0xF59E0B };
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(c))
+                            .child(msg),
+                    )
+                })
+                .when(ce_list.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(pal.text_dim))
+                            .child(format!(
+                                "No hay extensiones de Chrome cargadas todavía. Directorio local: {}",
+                                ce_root.display()
+                            )),
+                    )
+                })
+                .children(ce_list.into_iter().map(|ext| {
+                    let id_tog = ext.id.clone();
+                    let id_del = ext.id.clone();
+                    let next_en = !ext.enabled;
+                    let opts_url = if !ext.action_page.is_empty() {
+                        Some(format!("chrome-extension://{}/{}", ext.id, ext.action_page))
+                    } else {
+                        None
+                    };
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(9.0))
+                        .bg(rgb(pal.bg_root))
+                        .border_1()
+                        .border_color(rgb(pal.border_subtle))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(pal.text_primary))
+                                        .child(format!("{}  v{}", ext.name, ext.version)),
+                                )
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .text_color(rgb(pal.text_dim))
+                                        .child(format!("ID: {}", ext.id)),
+                                ),
+                        )
+                        .when_some(opts_url, |r, u| {
+                            r.child(
+                                div()
+                                    .id(SharedString::from(format!("ce-open-{}", ext.id)))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.open_url_in_new_tab(&u, cx);
+                                    }))
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba((accent << 8) | 0x26))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(rgb(accent))
+                                    .cursor_pointer()
+                                    .child("Opciones"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ce-tog-{}", ext.id)))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.engine.set_chrome_extension_enabled(&id_tog, next_en);
+                                    cx.notify();
+                                }))
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(pal.bg_pill))
+                                .flex()
+                                .items_center()
+                                .text_xs()
+                                .text_color(rgb(if ext.enabled { 0x34D399 } else { pal.text_muted }))
+                                .cursor_pointer()
+                                .child(if ext.enabled { "ON" } else { "OFF" }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ce-del-{}", ext.id)))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.engine.remove_chrome_extension(&id_del);
+                                    cx.notify();
+                                }))
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .hover(|s| s.bg(rgba(0xFF4E4538)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .child(icons::icon(icons::TRASH, 12.0, pal.text_dim)),
+                        )
+                }))
+        })
         // TAB 0: INSTALLED
         .when(active_tab == 0, |el| {
             el.children(filtered_installed.into_iter().map(|ext| {
@@ -3896,6 +4198,7 @@ fn render_updates(
     let status = shell.update_status_msg.clone();
     let available = shell.available_update.clone();
     let installing = shell.update_downloading;
+    let is_store = cfg!(feature = "store-msix");
     card()
         .child(
             div()
@@ -3929,9 +4232,9 @@ fn render_updates(
                                 .bg(rgba(0x34D39924))
                                 .text_xs()
                                 .text_color(rgb(0x34D399))
-                                .child("Canal estable"),
+                                .child(if is_store { "Microsoft Store" } else { "Canal estable" }),
                         )
-                        .child(
+                        .when(!is_store, |el| el.child(
                             div()
                                 .id("supd-check")
                                 .on_click(cx.listener(|s, _, _, cx| {
@@ -3951,9 +4254,22 @@ fn render_updates(
                                 .cursor_pointer()
                                 .child(icons::icon(icons::REFRESH, 12.5, accent))
                                 .child("Buscar actualizaciones"),
-                        ),
+                        )),
                 ),
         )
+        .when(is_store, |el| {
+            el.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(rgba(0x34D39916))
+                    .border_1()
+                    .border_color(rgba(0x34D39944))
+                    .text_xs()
+                    .text_color(rgb(crate::theme_rt::text_primary()))
+                    .child("Esta edición se actualiza y firma automáticamente a través de Microsoft Store."),
+            )
+        })
         .when_some(available, |el, upd| {
             el.child(
                 div()

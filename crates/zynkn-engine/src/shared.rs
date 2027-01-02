@@ -657,7 +657,37 @@ pub fn build_theme_js(mode: PageThemeMode) -> String {
     }
 }
 
-pub const PIP_JS: &str = r#"(function(){const v=[...document.querySelectorAll('video')].find(x=>!x.paused&&x.readyState>0)||document.querySelector('video');if(!v)return;if(document.pictureInPictureElement){document.exitPictureInPicture().catch(()=>{});}else if(v.requestPictureInPicture){v.requestPictureInPicture().catch(()=>{});}})();"#;
+pub const PIP_JS: &str = r#"(function(){
+  const collect = (doc) => {
+    const out = [];
+    try { out.push(...doc.querySelectorAll('video')); } catch (_) {}
+    try {
+      for (const f of doc.querySelectorAll('iframe')) {
+        try {
+          if (f.contentDocument) out.push(...collect(f.contentDocument));
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return out;
+  };
+  try {
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+      return;
+    }
+  } catch (_) {}
+  const vids = collect(document).filter(v => v.readyState > 0 || v.src || v.currentSrc);
+  const pick = vids.find(v => !v.paused && v.getBoundingClientRect().width > 120)
+    || [...vids].sort((a, b) => {
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      return (rb.width * rb.height) - (ra.width * ra.height);
+    })[0];
+  if (!pick) return;
+  try { pick.removeAttribute('disablePictureInPicture'); } catch (_) {}
+  if (pick.requestPictureInPicture) {
+    pick.requestPictureInPicture().catch(() => {});
+  }
+})();"#;
 
 pub fn build_translate_start_js(target_lang: &str, use_wv2_bridge: bool) -> String {
     let lang_json = serde_json::to_string(target_lang).unwrap_or_else(|_| "\"es\"".to_string());

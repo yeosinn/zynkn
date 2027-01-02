@@ -239,6 +239,24 @@ pub enum EngineEvent {
         domain: String,
         kind: String,
     },
+    ChromeExtensionsChanged {
+        list: Vec<BrowserExtInfo>,
+    },
+    ChromeExtensionActionDone {
+        message: String,
+        ok: bool,
+    },
+}
+
+/// Metadata for an unpacked Chrome/Edge extension loaded via WebView2 `AddBrowserExtension`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BrowserExtInfo {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub version: String,
+    /// Relative path inside the extension (e.g. `options.html` or `popup.html`) if available.
+    pub action_page: String,
 }
 
 /// Converts a client-area point inside `parent` into physical screen coordinates.
@@ -512,6 +530,45 @@ pub fn hide_window(handle: NativeParentHandle) {
     }
 }
 
+/// Returns true if the native OS window currently has the `WS_VISIBLE` style set.
+pub fn is_window_visible(handle: NativeParentHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        false
+    }
+}
+
+/// Returns the current screen-space rectangle `(left, top, right, bottom)` of a native window.
+pub fn window_rect_screen(handle: NativeParentHandle) -> Option<(i32, i32, i32, i32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HWND, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow};
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return None;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r).ok()?;
+            Some((r.left, r.top, r.right, r.bottom))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        None
+    }
+}
+
 /// Returns the OS cursor position in physical client coordinates relative to `parent`.
 pub fn cursor_client_pos(parent: NativeParentHandle) -> Option<(i32, i32)> {
     #[cfg(target_os = "windows")]
@@ -661,6 +718,10 @@ fn default_phishing_shield() -> bool {
     true
 }
 
+fn default_chrome_extensions() -> bool {
+    true
+}
+
 fn default_forgetful_allowlist() -> Vec<String> {
     vec![
         "github.com".to_string(),
@@ -689,6 +750,8 @@ pub struct NetworkPrivacyConfig {
     pub forgetful_browsing: bool,
     #[serde(default = "default_forgetful_allowlist")]
     pub forgetful_allowlist: Vec<String>,
+    #[serde(default = "default_chrome_extensions")]
+    pub chrome_extensions_enabled: bool,
 }
 
 impl Default for NetworkPrivacyConfig {
@@ -703,6 +766,7 @@ impl Default for NetworkPrivacyConfig {
             phishing_shield_enabled: true,
             forgetful_browsing: false,
             forgetful_allowlist: default_forgetful_allowlist(),
+            chrome_extensions_enabled: true,
         }
     }
 }
@@ -851,6 +915,38 @@ pub fn force_window_repaint(handle: NativeParentHandle) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = handle;
+    }
+}
+
+/// Sets or clears always-on-top (`HWND_TOPMOST`) on a native window (used by Mini-Player mode).
+pub fn set_window_always_on_top(handle: NativeParentHandle, on_top: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetWindowPos,
+        };
+        let hwnd = HWND(handle.0 as *mut _);
+        unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return;
+            }
+            let insert_after = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let _ = SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, on_top);
     }
 }
 

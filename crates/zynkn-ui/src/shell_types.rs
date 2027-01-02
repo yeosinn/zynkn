@@ -160,6 +160,7 @@ pub(crate) struct ToastItem {
     pub(crate) body: String,
     pub(crate) action: Option<ToastAction>,
     pub(crate) expires_at: Option<Instant>,
+    pub(crate) ttl_secs: f32,
 }
 
 pub(crate) struct TooltipState {
@@ -290,6 +291,8 @@ pub(crate) struct SavedSession {
     pub(crate) side_panel_sleep_on_close: bool,
     #[serde(default)]
     pub(crate) zoom_by_domain: HashMap<String, f64>,
+    #[serde(default)]
+    pub(crate) auto_sleep_other_workspace: bool,
 }
 
 fn default_side_panel_w() -> f32 {

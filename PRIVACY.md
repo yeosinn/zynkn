@@ -29,14 +29,15 @@ ZynkN works **100% without an account**. If you voluntarily register or sign in 
 ## 4. Network Requests Triggered by Features
 
 - **Web browsing (WebView2 / CEF)**: when you visit websites, those sites receive standard network requests governed by their own privacy policies. ZynkN provides built-in tracker blocking, third-party cookie blocking, Force HTTPS, and optional DNS over HTTPS (DoH) / Proxy configuration.
-- **Updates & Extension Catalog**: ZynkN checks `https://n.zynkapp.es/v1/updates/latest.json` (and optionally `https://n.zynkapp.es/v1/extensions`) over HTTPS. Release installers are hosted on [GitHub Releases](https://github.com/yeosinn/zynkn/releases) and verified against **SHA-256** checksums before execution.
+- **Updates & Extension Catalog**: in the Microsoft Store (MSIX) edition, updates are delivered automatically by Microsoft Store (in-app `.exe` downloading is disabled). In standalone GitHub Releases builds, ZynkN checks `https://n.zynkapp.es/v1/updates/latest.json` (with fallback to GitHub Releases `latest.json`) over HTTPS and verifies installers against **SHA-256** checksums before execution.
 - **On-demand Translation**: page content is sent to Google Translate (`https://translate.google.com/translate`) only when you trigger translation or enable auto-translation for a domain.
 - **Optional AI Sidecar**: idle/disabled by default. Prompts and page context are sent **only** when you explicitly invoke the AI Sidecar with your chosen provider (local **Ollama**, or your own API key for **Gemini**, **OpenAI**, **Anthropic**, or an OpenAI-compatible endpoint). It is blocked in Incognito workspaces.
-- **Installer runtime dependency**: on Windows systems missing Microsoft Edge WebView2 Runtime, the installer downloads Microsoft's official Evergreen bootstrapper directly from Microsoft (`go.microsoft.com/fwlink/p/?LinkId=2124703`).
+- **WebView2 runtime dependency**: ZynkN uses Microsoft Edge WebView2 Runtime shipped with Windows 10/11 (or available directly from Microsoft if missing).
 
-## 5. Code Signing
+## 5. Distribution & Integrity
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See the Code Signing Policy in [README.md](README.md#code-signing-policy) for details on signed artifacts and team roles.
+- **Microsoft Store edition (MSIX)**: automatically signed and updated by Microsoft Store.
+- **Standalone GitHub Releases builds**: accompanied by `SHA256SUMS.txt` so users can verify file integrity before installing. Standalone builds are currently unsigned while the open-source project grows.
 
 ## 6. Security & Contact
 

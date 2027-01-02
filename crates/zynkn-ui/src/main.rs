@@ -81,6 +81,7 @@ use zynkn_engine::{
 use zynkn_storage::{InMemoryStore, StorageStore};
 
 static OPEN_SHELL_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_OPEN_BROWSER_WINDOWS: usize = 8;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/zynkn-64.png");
 const WELCOME_HTML: &str = include_str!("../assets/welcome.html");
@@ -152,11 +153,13 @@ pub(crate) struct ZynknShell {
     pub(crate) context_menu: Option<ContextMenuInfo>,
     pub(crate) tab_context_menu: Option<(TabId, f32, f32)>,
     context_menu_opened_at: Option<Instant>,
-    dragging_bookmark: Option<(BookmarkId, f32)>,
+    dragging_bookmark: Option<(BookmarkId, f32, f32, String, String)>,
     drag_bm_moved: bool,
+    pending_detach_bookmark: Option<(String, String, i32, i32, bool)>,
     closed_tabs_stack: Vec<(WorkspaceId, String, String)>,
     bookmark_flash_until: Option<Instant>,
     pending_detach_tab: Option<(TabId, i32, i32)>,
+    last_tear_off_at: Option<Instant>,
     pub(crate) downloads_popup_open: bool,
     pub(crate) extensions_popup_open: bool,
     pub(crate) theme_preset: ThemePreset,
@@ -172,7 +175,12 @@ pub(crate) struct ZynknShell {
     pub(crate) proxy_input: String,
     pub(crate) proxy_focus: FocusHandle,
     pub(crate) is_secondary_window: bool,
+    pub(crate) is_incognito_window: bool,
     pending_new_window: Option<(Option<String>, i32, i32)>,
+    pending_incognito_window: bool,
+    pending_mini_player: Option<(TabId, String, String)>,
+    pub(crate) auto_sleep_other_workspace: bool,
+    pub(crate) ram_ws_filter: Option<WorkspaceId>,
     ext_popup_active: bool,
     pub(crate) resizing_side_panel: bool,
     side_panel_spring: SpringState,
@@ -282,6 +290,9 @@ pub(crate) struct ZynknShell {
     boot_hardware_accel: bool,
     pub(crate) boot_doh_provider: zynkn_core::DohProvider,
     pub(crate) boot_proxy_url: String,
+    pub(crate) boot_chrome_extensions_enabled: bool,
+    pub(crate) chrome_extensions: Vec<zynkn_engine::BrowserExtInfo>,
+    pub(crate) chrome_ext_status: Option<(String, bool)>,
     pub(crate) site_info_show_qr: bool,
     pub(crate) ws_editing_container: Option<WorkspaceId>,
     pub(crate) ws_container_input: String,
@@ -391,7 +402,7 @@ impl ZynknShell {
         startup_instant: Instant,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_mode(engine, welcome_url, onboarding_url, startup_instant, None, cx)
+        Self::new_with_mode(engine, welcome_url, onboarding_url, startup_instant, None, false, cx)
     }
 
     fn new_secondary(
@@ -407,6 +418,25 @@ impl ZynknShell {
             onboarding_url,
             Instant::now(),
             Some(initial_url),
+            false,
+            cx,
+        )
+    }
+
+    fn new_incognito(
+        engine: BrowserEngine,
+        welcome_url: String,
+        onboarding_url: String,
+        initial_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(
+            engine,
+            welcome_url,
+            onboarding_url,
+            Instant::now(),
+            Some(initial_url),
+            true,
             cx,
         )
     }
@@ -417,12 +447,15 @@ impl ZynknShell {
         onboarding_url: String,
         startup_instant: Instant,
         secondary_initial: Option<Option<String>>,
+        force_incognito: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let is_secondary_window = secondary_initial.is_some();
+        let is_secondary_window = secondary_initial.is_some() || force_incognito;
+        let is_incognito_window = force_incognito;
         let boot_hardware_accel = engine.boot_hardware_acceleration();
         let boot_doh_provider = engine.boot_doh_provider();
         let boot_proxy_url = engine.boot_proxy_url();
+        let boot_chrome_extensions_enabled = engine.boot_chrome_extensions_enabled();
         let prof_for_v05 = resolve_profile_dir();
         let site_permissions = zynkn_engine::shared::SitePermissionsConfig::load(&prof_for_v05);
         engine.set_site_permissions(site_permissions.clone());
@@ -495,6 +528,7 @@ impl ZynknShell {
             side_panel_width,
             side_panel_sleep_on_close,
             zoom_by_domain,
+            auto_sleep_other_workspace,
             mut initial_tab_id,
             had_saved_session,
         ) = if let Some(mut saved) = load_saved_session() {
@@ -548,6 +582,7 @@ impl ZynknShell {
                 saved.side_panel_width.clamp(300.0, 820.0),
                 saved.side_panel_sleep_on_close,
                 saved.zoom_by_domain,
+                saved.auto_sleep_other_workspace,
                 active_id,
                 true,
             )
@@ -585,6 +620,7 @@ impl ZynknShell {
                 SIDE_PANEL_WIDTH,
                 true,
                 HashMap::new(),
+                false,
                 Some(welcome_id),
                 false,
             )
@@ -604,16 +640,27 @@ impl ZynknShell {
             state.tabs.clear();
             state.groups.clear();
             split_tab = None;
-            let ws = state.active_workspace;
-            let target_url = opt_url.unwrap_or_else(|| format_welcome_url(&welcome_url, search_engine, 0, 0));
-            let title = if is_welcome_url(&target_url, &welcome_url) {
-                "Inicio — ZynkN"
+            if is_incognito_window {
+                state.workspaces.clear();
+                let ws = state.create_workspace("Incógnito", GroupColor::Iris, true);
+                state.active_workspace = ws;
+                let target_url = opt_url.unwrap_or_else(|| "https://duckduckgo.com/".to_string());
+                let tid = state.create_tab(ws, None, "Nueva pestaña (Incógnito)", &target_url);
+                engine.set_tab_incognito(tid, true);
+                state.active_tab = Some(tid);
+                initial_tab_id = Some(tid);
             } else {
-                "Cargando…"
-            };
-            let tid = state.create_tab(ws, None, title, &target_url);
-            state.active_tab = Some(tid);
-            initial_tab_id = Some(tid);
+                let ws = state.active_workspace;
+                let target_url = opt_url.unwrap_or_else(|| format_welcome_url(&welcome_url, search_engine, 0, 0));
+                let title = if is_welcome_url(&target_url, &welcome_url) {
+                    "Inicio — ZynkN"
+                } else {
+                    "Cargando…"
+                };
+                let tid = state.create_tab(ws, None, title, &target_url);
+                state.active_tab = Some(tid);
+                initial_tab_id = Some(tid);
+            }
         } else if onboarding_version < ONBOARDING_VERSION {
             // Show onboarding at most ONCE per version — never trap the user in a startup loop
             // if they close the tab or exit without clicking "Saltar".
@@ -732,9 +779,11 @@ impl ZynknShell {
             context_menu_opened_at: None,
             dragging_bookmark: None,
             drag_bm_moved: false,
+            pending_detach_bookmark: None,
             closed_tabs_stack: Vec::new(),
             bookmark_flash_until: None,
             pending_detach_tab: None,
+            last_tear_off_at: None,
             downloads_popup_open: false,
             extensions_popup_open: false,
             theme_preset,
@@ -750,7 +799,12 @@ impl ZynknShell {
             proxy_input,
             proxy_focus: cx.focus_handle(),
             is_secondary_window,
+            is_incognito_window,
             pending_new_window: None,
+            pending_incognito_window: false,
+            pending_mini_player: None,
+            auto_sleep_other_workspace,
+            ram_ws_filter: None,
             ext_popup_active: false,
             resizing_side_panel: false,
             side_panel_spring: SpringState {
@@ -864,6 +918,9 @@ impl ZynknShell {
             boot_hardware_accel,
             boot_doh_provider,
             boot_proxy_url,
+            boot_chrome_extensions_enabled,
+            chrome_extensions: Vec::new(),
+            chrome_ext_status: None,
             site_info_show_qr: false,
             ws_editing_container: None,
             ws_container_input: String::new(),
@@ -973,6 +1030,8 @@ impl ZynknShell {
             let mut last_tip_shown: Option<(String, i32, i32)> = None;
             let mut last_hover_shown: Option<(TabId, bool)> = None;
             let mut last_toast_sig = 0u64;
+            let mut last_toast_bar_tick = Instant::now();
+            let mut last_win_rect: Option<(i32, i32, i32, i32)> = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(last_sleep_ms))
@@ -1012,11 +1071,50 @@ impl ZynknShell {
                     };
                     let fg_changed = fg != shell.app_foreground;
                     shell.app_foreground = fg;
-                    if !fg && fg_changed {
-                        shell.tooltip = None;
-                        shell.hovered_tab = None;
-                        shell.resizing_side_panel = false;
-                        shell.dock_expanded = false;
+                    let main_minimized = shell
+                        .parent_handle
+                        .is_some_and(is_window_minimized);
+                    let cur_win_rect = shell.parent_handle.and_then(zynkn_engine::window_rect_screen);
+                    let rect_changed = cur_win_rect != last_win_rect;
+                    last_win_rect = cur_win_rect;
+                    if !fg || main_minimized {
+                        if fg_changed {
+                            shell.tooltip = None;
+                            shell.hovered_tab = None;
+                            shell.resizing_side_panel = false;
+                            shell.dock_expanded = false;
+                        }
+                        // Force-hide any visible HWND_TOPMOST popup (including DockEdgePopup!)
+                        // so nothing can ever stay stranded floating above other apps or the desktop.
+                        for slot in [
+                            &mut shell.sug_popup,
+                            &mut shell.med_popup,
+                            &mut shell.prev_popup,
+                            &mut shell.set_popup,
+                            &mut shell.bm_popup,
+                            &mut shell.ram_popup,
+                            &mut shell.ws_popup,
+                            &mut shell.tr_popup,
+                            &mut shell.ctx_popup,
+                            &mut shell.dl_popup,
+                            &mut shell.ext_popup,
+                            &mut shell.dock_popup,
+                            &mut shell.dock_edge_popup,
+                            &mut shell.sph_popup,
+                            &mut shell.tip_popup,
+                            &mut shell.toast_popup,
+                            &mut shell.cmd_popup,
+                            &mut shell.find_popup,
+                            &mut shell.site_info_popup,
+                        ] {
+                            if let Some(h) = slot.hwnd {
+                                if slot.visible || zynkn_engine::is_window_visible(h) {
+                                    hide_window(h);
+                                    slot.visible = false;
+                                    slot.last_plan = PopupPlan::default();
+                                }
+                            }
+                        }
                     }
 
                     // Smooth OS-level drag resizing for the floating side panel (works even over WebView2!).
@@ -1202,28 +1300,42 @@ impl ZynknShell {
                         }
                     }
 
-                    // OS-level tab drag tracking: Chrome-style instant tear-off into a real ZynkN window!
+                    // OS-level tab drag tracking with debounce, single-tab move, and window cap!
                     let mut drag_changed = false;
+                    let mut move_self_parent: Option<NativeParentHandle> = None;
                     if let Some((drag_id, start_x, start_y)) = shell.dragging_tab {
                         if let Some(parent) = shell.parent_handle {
                             let scale = shell.last_scale.max(1.0);
                             if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
                                 let mx = cx_px as f32 / scale;
                                 let my = cy_px as f32 / scale;
-                                if (mx - start_x).abs() > 6.0 || (my - start_y).abs() > 6.0 {
+                                if (mx - start_x).abs() > 8.0 || (my - start_y).abs() > 8.0 {
                                     shell.drag_moved = true;
                                 }
-                                let outside_strip = my > TAB_STRIP_HEIGHT + 24.0
-                                    || my < -14.0
+                                let outside_strip = my > TAB_STRIP_HEIGHT + 52.0
                                     || is_cursor_outside_window(parent);
+                                let cooled_down = shell
+                                    .last_tear_off_at
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(450));
+                                let vis_count = shell
+                                    .state
+                                    .tabs
+                                    .iter()
+                                    .filter(|t| !shell.side_panel_tabs.contains(&t.id))
+                                    .count();
                                 if is_left_mouse_down() {
-                                    if shell.drag_moved && outside_strip {
-                                        // Instant Chrome-style tear-off as soon as tab leaves the tab strip!
+                                    if shell.drag_moved && outside_strip && cooled_down {
                                         shell.dragging_tab = None;
                                         shell.drag_moved = false;
                                         drag_changed = true;
-                                        let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
-                                        shell.pending_detach_tab = Some((drag_id, sx, sy));
+                                        if vis_count <= 1 {
+                                            // Dragging the sole tab moves this window instead of spawning duplicates!
+                                            move_self_parent = Some(parent);
+                                        } else {
+                                            shell.last_tear_off_at = Some(Instant::now());
+                                            let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
+                                            shell.pending_detach_tab = Some((drag_id, sx, sy));
+                                        }
                                     } else if (mx - shell.drag_last_x).abs() > 1.0
                                         || (my - shell.drag_last_y).abs() > 1.0
                                     {
@@ -1236,7 +1348,8 @@ impl ZynknShell {
                                     let was_moved = shell.drag_moved;
                                     shell.drag_moved = false;
                                     drag_changed = true;
-                                    if was_moved && outside_strip {
+                                    if was_moved && outside_strip && cooled_down && vis_count > 1 {
+                                        shell.last_tear_off_at = Some(Instant::now());
                                         let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
                                         shell.pending_detach_tab = Some((drag_id, sx, sy));
                                     }
@@ -1244,15 +1357,72 @@ impl ZynknShell {
                             }
                         }
                     }
+                    if let Some(p_hwnd) = move_self_parent {
+                        begin_native_window_drag(p_hwnd);
+                    }
+
+                    // OS-level bookmark bar drag tracking so dragging outside the 22px bar never triggers a click!
+                    if let Some((drag_bm_id, start_x, start_y, bm_lbl, bm_url)) = shell.dragging_bookmark.clone() {
+                        if let Some(parent) = shell.parent_handle {
+                            let scale = shell.last_scale.max(1.0);
+                            if let Some((cx_px, cy_px)) = cursor_client_pos(parent) {
+                                let mx = cx_px as f32 / scale;
+                                let my = cy_px as f32 / scale;
+                                let dx = mx - start_x;
+                                let dy = my - start_y;
+                                if dx.abs() > 8.0 || dy.abs() > 8.0 {
+                                    shell.drag_bm_moved = true;
+                                }
+                                let chrome_h = if shell.bookmarks_open {
+                                    TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT + BOOKMARKS_BAR_HEIGHT
+                                } else {
+                                    TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT
+                                };
+                                let outside_win = is_cursor_outside_window(parent);
+                                let pulled_down = my > chrome_h + 24.0;
+                                if is_left_mouse_down() {
+                                    if !pulled_down && !outside_win && dx.abs() > 36.0 {
+                                        if let Some(cur) = shell.state.bookmarks.iter().position(|b| b.id == drag_bm_id) {
+                                            let dir: isize = if dx > 0.0 { 1 } else { -1 };
+                                            let tgt = (cur as isize + dir).max(0) as usize;
+                                            if tgt < shell.state.bookmarks.len() && tgt != cur {
+                                                shell.state.bookmarks.swap(cur, tgt);
+                                                shell.dragging_bookmark = Some((drag_bm_id, mx, start_y, bm_lbl, bm_url));
+                                                shell.session_dirty = true;
+                                                drag_changed = true;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    shell.dragging_bookmark = None;
+                                    let was_moved = shell.drag_bm_moved;
+                                    shell.drag_bm_moved = false;
+                                    if was_moved && (outside_win || pulled_down) {
+                                        let (sx, sy) = cursor_screen_pos().unwrap_or((160, 100));
+                                        shell.pending_detach_bookmark = Some((bm_lbl, bm_url, sx, sy, outside_win));
+                                        drag_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     let now = Instant::now();
-                    // Auto-expire floating toasts
+                    // Auto-expire floating toasts + smooth 100 ms countdown bar animation
                     let prev_toasts = shell.toasts.len();
                     shell.toasts.retain(|t| t.expires_at.is_none_or(|exp| exp > now));
                     let toast_sig: u64 = shell.toasts.iter().fold(shell.toasts.len() as u64, |acc, t| {
                         acc.wrapping_mul(131).wrapping_add(t.id)
                     });
-                    let toast_changed = shell.toasts.len() != prev_toasts || toast_sig != last_toast_sig;
+                    let bar_tick = !shell.toasts.is_empty()
+                        && shell.toasts.iter().any(|t| t.expires_at.is_some())
+                        && last_toast_bar_tick.elapsed() >= Duration::from_millis(100);
+                    if bar_tick {
+                        last_toast_bar_tick = now;
+                    }
+                    let toast_changed = shell.toasts.len() != prev_toasts
+                        || toast_sig != last_toast_sig
+                        || bar_tick;
                     last_toast_sig = toast_sig;
 
                     // Edge-triggered tooltip visibility & position (eliminates 20 Hz redundant redraws!)
@@ -1421,6 +1591,7 @@ impl ZynknShell {
                         shell.session_dirty = true;
                     }
                     let dirty = fg_changed
+                        || rect_changed
                         || dock_changed
                         || compact_changed
                         || panel_resized
@@ -1434,7 +1605,10 @@ impl ZynknShell {
                         || popup_changed
                         || media_tick
                         || shell.pending_detach_tab.is_some()
+                        || shell.pending_detach_bookmark.is_some()
                         || shell.pending_new_window.is_some()
+                        || shell.pending_incognito_window
+                        || shell.pending_mini_player.is_some()
                         || shell.pending_shortcut_action.is_some()
                         || events_arrived
                         || shell.pending_suggestion_action.is_some()
@@ -1444,7 +1618,9 @@ impl ZynknShell {
                         cx.notify();
                     }
                     let interactive_fast = shell.dragging_tab.is_some()
+                        || shell.dragging_bookmark.is_some()
                         || shell.resizing_side_panel
+                        || !shell.toasts.is_empty()
                         || flash_active
                         || tip_arming
                         || hover_arming;
@@ -1523,10 +1699,165 @@ impl ZynknShell {
                         app.refresh_windows();
                     });
                 }
+                // Spawn dedicated Incógnito window (separate shell, zero history/session!)
+                let incog_req = this
+                    .update(cx, |s, cx| {
+                        if !s.pending_incognito_window {
+                            return None;
+                        }
+                        s.pending_incognito_window = false;
+                        if OPEN_SHELL_WINDOWS.load(std::sync::atomic::Ordering::SeqCst) >= MAX_OPEN_BROWSER_WINDOWS {
+                            s.push_toast(
+                                ToastSeverity::Warning,
+                                "Demasiadas ventanas abiertas",
+                                format!("Límite de {MAX_OPEN_BROWSER_WINDOWS} ventanas alcanzado. Cierra alguna para abrir Incógnito."),
+                                None,
+                                Some(Duration::from_secs(5)),
+                                cx,
+                            );
+                            return None;
+                        }
+                        let sib = s.engine.spawn_sibling_engine()?;
+                        Some((sib, s.welcome_url.clone(), s.onboarding_url.clone()))
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((sib_engine, w_url, o_url)) = incog_req {
+                    let win_bounds = Bounds::new(point(px(120.0), px(90.0)), size(px(1260.0), px(780.0)));
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(win_bounds)),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("ZynkN — Incógnito".into()),
+                            appears_transparent: true,
+                            traffic_light_position: None,
+                        }),
+                        focus: true,
+                        show: true,
+                        ..Default::default()
+                    };
+                    let open_task = cx.update(|app| {
+                        let task = app.open_window(opts, move |win, cx| {
+                            let mh: AnyWindowHandle = Window::window_handle(win);
+                            let view = cx.new(|cx| {
+                                let mut sh = ZynknShell::new_incognito(sib_engine, w_url, o_url, None, cx);
+                                sh.main_window_handle = Some(mh);
+                                sh
+                            });
+                            let weak_v = view.downgrade();
+                            win.on_window_should_close(cx, move |_, cx| {
+                                if let Some(v) = weak_v.upgrade() {
+                                    let ready = v.read(cx).close_ready;
+                                    if !ready {
+                                        v.update(cx, |sh, cx| sh.begin_close(cx));
+                                        return false;
+                                    }
+                                }
+                                true
+                            });
+                            view
+                        });
+                        app.activate(true);
+                        task
+                    });
+                    let _ = open_task.await;
+                }
+
+                // Handle pulled-out bookmarks (new tab if dropped on page, new window if outside!)
+                let bm_req = this
+                    .update(cx, |s, cx| {
+                        let (lbl, url, sx, sy, outside) = s.pending_detach_bookmark.take()?;
+                        if !outside {
+                            s.open_url_in_new_tab(&url, cx);
+                            return None;
+                        }
+                        if OPEN_SHELL_WINDOWS.load(std::sync::atomic::Ordering::SeqCst) >= MAX_OPEN_BROWSER_WINDOWS {
+                            s.push_toast(
+                                ToastSeverity::Warning,
+                                "Demasiadas ventanas abiertas",
+                                format!("«{lbl}» no se abrió en ventana nueva (límite: {MAX_OPEN_BROWSER_WINDOWS})."),
+                                None,
+                                Some(Duration::from_secs(5)),
+                                cx,
+                            );
+                            return None;
+                        }
+                        s.pending_new_window = Some((Some(url), sx, sy));
+                        cx.notify();
+                        None::<()>
+                    })
+                    .ok()
+                    .flatten();
+                let _ = bm_req;
+
+                // Spawn always-on-top compact Mini-Player window from MediaPopup!
+                let mini_req = this
+                    .update(cx, |s, cx| {
+                        let (tid, url, title) = s.pending_mini_player.take()?;
+                        if OPEN_SHELL_WINDOWS.load(std::sync::atomic::Ordering::SeqCst) >= MAX_OPEN_BROWSER_WINDOWS {
+                            s.push_toast(
+                                ToastSeverity::Warning,
+                                "Demasiadas ventanas abiertas",
+                                format!("Límite de {MAX_OPEN_BROWSER_WINDOWS} ventanas alcanzado."),
+                                None,
+                                Some(Duration::from_secs(4)),
+                                cx,
+                            );
+                            return None;
+                        }
+                        let (_, _, accent, _) = s.current_workspace();
+                        Some((tid, url, title, accent, s.app_icon_image.clone(), s.engine.detached_launcher()))
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((tid, url, title, accent, app_icon, launcher)) = mini_req {
+                    let mini_bounds = Bounds::new(point(px(860.0), px(480.0)), size(px(420.0), px(256.0)));
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(mini_bounds)),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("ZynkN Mini-Player".into()),
+                            appears_transparent: true,
+                            traffic_light_position: None,
+                        }),
+                        focus: true,
+                        show: true,
+                        ..Default::default()
+                    };
+                    let new_id = TabId(950_000 + tid.0);
+                    let open_task = cx.update(|app| {
+                        let task = app.open_window(opts, move |win, cx| {
+                            let view = cx.new(|cx| {
+                                DetachedBrowserWindow::new_mini_player(launcher, new_id, url, title, accent, app_icon, cx)
+                            });
+                            let weak_det = view.downgrade();
+                            win.on_window_should_close(cx, move |_, cx| {
+                                if let Some(v) = weak_det.upgrade() {
+                                    v.update(cx, |w, _| w.close_browser());
+                                }
+                                true
+                            });
+                            view
+                        });
+                        app.activate(true);
+                        task
+                    });
+                    let _ = open_task.await;
+                }
+
                 // Spawn torn-off DetachedBrowserWindow cleanly OUTSIDE any GPUI `render()` borrow!
                 let fresh_req = this
-                    .update(cx, |s, _| {
+                    .update(cx, |s, cx| {
                         let (url_opt, sx, sy) = s.pending_new_window.take()?;
+                        if OPEN_SHELL_WINDOWS.load(std::sync::atomic::Ordering::SeqCst) >= MAX_OPEN_BROWSER_WINDOWS {
+                            s.push_toast(
+                                ToastSeverity::Warning,
+                                "Demasiadas ventanas abiertas",
+                                format!("Límite de {MAX_OPEN_BROWSER_WINDOWS} ventanas alcanzado. Cierra alguna para abrir otra."),
+                                None,
+                                Some(Duration::from_secs(5)),
+                                cx,
+                            );
+                            return None;
+                        }
                         let sib = s.engine.spawn_sibling_engine()?;
                         Some((
                             sib,
@@ -1586,8 +1917,19 @@ impl ZynknShell {
                 }
 
                 let detach_req = this
-                    .update(cx, |s, _| {
+                    .update(cx, |s, cx| {
                         let (drag_id, sx, sy) = s.pending_detach_tab.take()?;
+                        if OPEN_SHELL_WINDOWS.load(std::sync::atomic::Ordering::SeqCst) >= MAX_OPEN_BROWSER_WINDOWS {
+                            s.push_toast(
+                                ToastSeverity::Warning,
+                                "Demasiadas ventanas abiertas",
+                                format!("Límite de {MAX_OPEN_BROWSER_WINDOWS} ventanas alcanzado. Cierra alguna antes de separar otra pestaña."),
+                                None,
+                                Some(Duration::from_secs(5)),
+                                cx,
+                            );
+                            return None;
+                        }
                         let tab = s.state.tabs.iter().find(|t| t.id == drag_id)?;
                         let (_, _, accent, _) = s.current_workspace();
                         Some((
@@ -1909,6 +2251,7 @@ impl ZynknShell {
                 "open_system" => self.open_settings_section(SettingsSection::System, cx),
                 "open_store" => self.open_extensions_store(cx),
                 "open_game" => self.open_url_in_new_tab("zynkn://juego", cx),
+                "open_guide" => self.open_url_in_new_tab("zynkn://guia", cx),
                 "reader_mode" => self.toggle_reader_mode(cx),
                 "open_history" => self.open_settings_section(SettingsSection::History, cx),
                 "open_downloads_page" => self.open_settings_section(SettingsSection::Downloads, cx),
@@ -2017,22 +2360,75 @@ impl ZynknShell {
     }
 
     pub(crate) fn new_incognito_workspace(&mut self, cx: &mut Context<Self>) {
-        let ws = self.state.create_workspace("Incógnito", GroupColor::Iris, true);
-        self.state.active_workspace = ws;
-        let tid = self.state.create_tab(ws, None, "Nueva pestaña (Incógnito)", "https://duckduckgo.com/");
-        self.engine.set_tab_incognito(tid, true);
-        let _ = self.state.select_tab(tid);
-        self.settings_page = None;
-        self.omnibox_text = "https://duckduckgo.com/".to_string();
-        self.push_toast(
-            ToastSeverity::Info,
-            "Espacio Incógnito (InPrivate)",
-            "Las cookies, caché e historial de estas pestañas no se guardan.",
-            None,
-            Some(Duration::from_secs(5)),
-            cx,
-        );
+        self.pending_incognito_window = true;
         cx.notify();
+    }
+
+    pub(crate) fn tab_is_incognito(&self, tab_id: TabId) -> bool {
+        self.is_incognito_window
+            || self
+                .state
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .is_some_and(|t| {
+                    self.state
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id == t.workspace_id && w.incognito)
+                })
+    }
+
+    pub(crate) fn workspace_ram_mb(&self, ws_id: WorkspaceId) -> (usize, usize, f64) {
+        let rows = self.tab_memory_rows();
+        let mut live = 0usize;
+        let mut sleepy = 0usize;
+        let mut total = 0.0f64;
+        for (tab, ram_mb, is_live) in rows {
+            if tab.workspace_id == ws_id {
+                if tab.status == TabStatus::Sleeping {
+                    sleepy += 1;
+                } else if is_live {
+                    live += 1;
+                    total += ram_mb;
+                }
+            }
+        }
+        (live, sleepy, total)
+    }
+
+    pub(crate) fn sleep_workspace_tabs(&mut self, ws_id: WorkspaceId, cx: &mut Context<Self>) {
+        let active = self.state.active_tab;
+        let split = self.split_tab;
+        let targets: Vec<TabId> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.workspace_id == ws_id
+                    && Some(t.id) != active
+                    && Some(t.id) != split
+                    && !self.side_panel_tabs.contains(&t.id)
+                    && !t.pinned
+                    && !t.is_playing_audio
+                    && t.status != TabStatus::Sleeping
+            })
+            .map(|t| t.id)
+            .collect();
+        let n = targets.len();
+        for tid in targets {
+            self.sleep_tab_by_id(tid, cx);
+        }
+        if n > 0 {
+            self.push_toast(
+                ToastSeverity::Info,
+                "Espacio en reposo",
+                format!("{n} pestaña(s) suspendida(s) para ahorrar RAM."),
+                None,
+                Some(Duration::from_secs(3)),
+                cx,
+            );
+        }
     }
 
     pub(crate) fn capture_active_png(&mut self, cx: &mut Context<Self>) {
@@ -2703,6 +3099,10 @@ impl ZynknShell {
         self.network_cfg.proxy_url.trim() != self.boot_proxy_url.trim()
     }
 
+    pub(crate) fn needs_chrome_ext_restart(&self) -> bool {
+        self.network_cfg.chrome_extensions_enabled != self.boot_chrome_extensions_enabled
+    }
+
     pub(crate) fn pending_restart_reasons(&self) -> Vec<&'static str> {
         let mut r = Vec::new();
         if self.needs_gpu_restart() {
@@ -2714,11 +3114,17 @@ impl ZynknShell {
         if self.needs_proxy_restart() {
             r.push("Proxy");
         }
+        if self.needs_chrome_ext_restart() {
+            r.push("Extensiones de Chrome");
+        }
         r
     }
 
     pub(crate) fn needs_engine_restart(&self) -> bool {
-        self.needs_gpu_restart() || self.needs_doh_restart() || self.needs_proxy_restart()
+        self.needs_gpu_restart()
+            || self.needs_doh_restart()
+            || self.needs_proxy_restart()
+            || self.needs_chrome_ext_restart()
     }
 
     pub(crate) fn push_toast(
@@ -2743,6 +3149,7 @@ impl ZynknShell {
             body: body_s,
             action,
             expires_at: ttl.map(|d| Instant::now() + d),
+            ttl_secs: ttl.map(|d| d.as_secs_f32()).unwrap_or(0.0),
         });
         while self.toasts.len() > 3 {
             self.toasts.remove(0);
@@ -2815,9 +3222,11 @@ impl ZynknShell {
                 .map(|t| extract_domain(&t.url).to_lowercase())
                 .unwrap_or_default();
             if cur_dom == target_dom {
-                self.side_panel_tab = None;
-                cx.notify();
+                self.close_side_panel(cx);
                 return;
+            }
+            if self.side_panel_sleep_on_close {
+                self.close_side_panel(cx);
             }
         }
         if let Some(existing_id) = self
@@ -3718,6 +4127,9 @@ impl ZynknShell {
         if section == SettingsSection::Privacy {
             self.refresh_warp_status(cx);
         }
+        if section == SettingsSection::Extensions {
+            self.engine.refresh_chrome_extensions();
+        }
         cx.notify();
     }
 
@@ -4072,6 +4484,15 @@ impl ZynknShell {
     }
 
     pub(crate) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if cfg!(feature = "store-msix") {
+            self.update_status_msg = Some((
+                "Edición Microsoft Store: las actualizaciones se gestionan automáticamente desde la Store.".to_string(),
+                true,
+            ));
+            self.available_update = None;
+            cx.notify();
+            return;
+        }
         let base_url = self.sync_server_url.clone();
         let current = env!("CARGO_PKG_VERSION").to_string();
         self.update_status_msg = Some(("Buscando actualizaciones…".to_string(), false));
@@ -4113,6 +4534,14 @@ impl ZynknShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if cfg!(feature = "store-msix") {
+            self.update_status_msg = Some((
+                "Edición Microsoft Store: actualiza ZynkN directamente desde Microsoft Store.".to_string(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
         let Some(upd) = self.available_update.clone() else {
             return;
         };
@@ -5113,11 +5542,12 @@ impl ZynknShell {
             side_panel_width: self.side_panel_width,
             side_panel_sleep_on_close: self.side_panel_sleep_on_close,
             zoom_by_domain: self.zoom_by_domain.clone(),
+            auto_sleep_other_workspace: self.auto_sleep_other_workspace,
         }
     }
 
     fn save_session_if_changed(&mut self) {
-        if self.is_secondary_window {
+        if self.is_secondary_window || self.is_incognito_window {
             return;
         }
         if !self.session_dirty && self.last_save_check.elapsed() < Duration::from_secs(15) {
@@ -5135,7 +5565,7 @@ impl ZynknShell {
     }
 
     fn force_save_session(&mut self) {
-        if self.is_secondary_window {
+        if self.is_secondary_window || self.is_incognito_window {
             return;
         }
         self.session_dirty = false;
@@ -5264,12 +5694,7 @@ impl ZynknShell {
                     return;
                 }
                 power_features::RouteTarget::Incognito => {
-                    let ws = self.state.create_workspace("Incógnito", GroupColor::Iris, true);
-                    self.state.active_workspace = ws;
-                    let tid = self.state.create_tab(ws, None, "Incógnito…", url);
-                    self.engine.set_tab_incognito(tid, true);
-                    let _ = self.state.select_tab(tid);
-                    self.omnibox_text = url.to_string();
+                    self.pending_incognito_window = true;
                     cx.notify();
                     return;
                 }
@@ -5292,6 +5717,9 @@ impl ZynknShell {
         }
         let ws = self.state.active_workspace;
         let id = self.state.create_tab(ws, None, "Cargando…", url);
+        if self.is_incognito_window {
+            self.engine.set_tab_incognito(id, true);
+        }
         if self.state.select_tab(id).is_ok() {
             self.omnibox_editing = false;
             self.omnibox_text = url.to_string();
@@ -5310,6 +5738,9 @@ impl ZynknShell {
     pub(crate) fn open_url_in_split(&mut self, url: &str, cx: &mut Context<Self>) {
         let ws = self.state.active_workspace;
         let sec_id = self.state.create_tab(ws, None, "Cargando…", url);
+        if self.is_incognito_window {
+            self.engine.set_tab_incognito(sec_id, true);
+        }
         self.split_tab = Some(sec_id);
         cx.notify();
     }
@@ -5458,6 +5889,23 @@ impl ZynknShell {
             "open_extensions" => {
                 self.close_all_popups_except(Some(PopupKind::Ext));
                 self.extensions_popup_open = true;
+                cx.notify();
+            }
+            "open_chrome_ext" => {
+                self.open_settings_section(SettingsSection::Extensions, cx);
+            }
+            "open_incognito" => {
+                self.new_incognito_workspace(cx);
+            }
+            "open_ram" => {
+                self.close_all_popups_except(Some(PopupKind::Ram));
+                self.ram_popup_open = true;
+                cx.notify();
+            }
+            "auto_sleep_ws" => {
+                let on = val.get("value").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.auto_sleep_other_workspace = on;
+                self.session_dirty = true;
                 cx.notify();
             }
             "open_glance" => {
@@ -5879,6 +6327,7 @@ impl ZynknShell {
                     }
                 }
                 EngineEvent::TitleChanged { tab_id, title } => {
+                    let is_incog = self.tab_is_incognito(tab_id);
                     let mut hist: Option<(String, String)> = None;
                     if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
                         let url = tab.url.clone();
@@ -5895,7 +6344,7 @@ impl ZynknShell {
                                 title
                             };
                         }
-                        if !url.starts_with("file://") {
+                        if !is_incog && !url.starts_with("file://") {
                             let _ = self.store.record_visit(tab_id, &url, &tab.title, now_secs);
                             hist = Some((url, tab.title.clone()));
                         }
@@ -5905,10 +6354,11 @@ impl ZynknShell {
                     }
                 }
                 EngineEvent::AddressChanged { tab_id, url } => {
+                    let is_incog = self.tab_is_incognito(tab_id);
                     let mut hist: Option<(String, String)> = None;
                     if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
                         tab.url = url.clone();
-                        if !url.starts_with("file://") && !tab.title.is_empty() {
+                        if !is_incog && !url.starts_with("file://") && !tab.title.is_empty() {
                             let _ = self.store.record_visit(tab_id, &url, &tab.title, now_secs);
                             hist = Some((url.clone(), tab.title.clone()));
                         }
@@ -6014,6 +6464,9 @@ impl ZynknShell {
                 EngineEvent::OpenUrlInNewTab { url } => {
                     let ws = self.state.active_workspace;
                     let new_id = self.state.create_tab(ws, None, "Cargando…", &url);
+                    if self.is_incognito_window {
+                        self.engine.set_tab_incognito(new_id, true);
+                    }
                     if self.state.select_tab(new_id).is_ok() {
                         self.omnibox_editing = false;
                         self.omnibox_text = url;
@@ -6028,8 +6481,10 @@ impl ZynknShell {
                     self.favicon_cache.insert(domain.to_lowercase(), img);
                 }
                 EngineEvent::TabThumbnailReady { tab_id, jpeg_bytes } => {
-                    let img = Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg_bytes));
-                    self.tab_thumbnails.insert(tab_id, img);
+                    if !self.tab_is_incognito(tab_id) {
+                        let img = Arc::new(Image::from_bytes(ImageFormat::Jpeg, jpeg_bytes));
+                        self.tab_thumbnails.insert(tab_id, img);
+                    }
                 }
                 EngineEvent::TabHeapMetrics {
                     tab_id,
@@ -6232,6 +6687,20 @@ impl ZynknShell {
                     if !self.seen_permissions.iter().any(|(d, k)| d == &domain && k == &kind) {
                         self.seen_permissions.push((domain, kind));
                     }
+                }
+                EngineEvent::ChromeExtensionsChanged { list } => {
+                    self.chrome_extensions = list;
+                }
+                EngineEvent::ChromeExtensionActionDone { message, ok } => {
+                    self.chrome_ext_status = Some((message.clone(), ok));
+                    self.push_toast(
+                        if ok { ToastSeverity::Info } else { ToastSeverity::Warning },
+                        "Extensiones de Chrome",
+                        message,
+                        None,
+                        Some(Duration::from_secs(4)),
+                        cx,
+                    );
                 }
                 EngineEvent::SecurityWarning {
                     tab_id: _,
@@ -6805,10 +7274,10 @@ impl ZynknShell {
             PopupPlan::default()
         };
 
-        // Floating RAM Inspector Popup — generous height so footer & rounded corners never clip!
+        // Floating RAM Inspector Popup — extra space for workspace RAM chips + sleep button!
         let ram = if self.ram_popup_open && !minimized {
             let row_count = self.state.tabs.len().clamp(1, 7);
-            let lh = 112.0 + row_count as f32 * 50.0;
+            let lh = 148.0 + row_count as f32 * 50.0;
             make_plan(
                 (vp_w - RAM_POPUP_WIDTH - 108.0).max(8.0),
                 TAB_STRIP_HEIGHT + 4.0,
@@ -6822,8 +7291,8 @@ impl ZynknShell {
         // Floating Workspaces Switcher Card — anchored under the Workspace button!
         let ws = if self.workspaces_popup_open && !minimized {
             let ed_extra = if self.ws_editing_container.is_some() { 76.0 } else { 0.0 };
-            let lh = 104.0 + self.state.workspaces.len().min(6) as f32 * 52.0 + ed_extra;
-            make_plan(8.0, TAB_STRIP_HEIGHT + 4.0, WORKSPACES_POPUP_WIDTH, lh)
+            let lh = 104.0 + self.state.workspaces.len().min(6) as f32 * 56.0 + ed_extra;
+            make_plan(8.0, TAB_STRIP_HEIGHT + 4.0, WORKSPACES_POPUP_WIDTH + 48.0, lh)
         } else {
             PopupPlan::default()
         };
@@ -7344,7 +7813,11 @@ impl ZynknShell {
     }
 
     fn switch_to_workspace(&mut self, ws_id: WorkspaceId, _window: &Window, cx: &mut Context<Self>) {
+        let prev_ws = self.state.active_workspace;
         if self.state.switch_workspace(ws_id).is_ok() {
+            if self.auto_sleep_other_workspace && prev_ws != ws_id {
+                self.sleep_workspace_tabs(prev_ws, cx);
+            }
             self.session_dirty = true;
             self.omnibox_editing = false;
             self.tab_scroll_px = 0.0;
@@ -7412,6 +7885,27 @@ impl ZynknShell {
                 self.blocked_requests,
                 self.state.perf.saved_by_sleep_mb,
             )
+        } else if lower == "zynkn://guia" || lower == "zynkn://guide" {
+            let accent = self
+                .state
+                .workspaces
+                .iter()
+                .find(|w| w.id == self.state.active_workspace)
+                .map(|w| w.accent)
+                .unwrap_or(GroupColor::Rose);
+            let base = format_onboarding_url(
+                &self.onboarding_url,
+                self.theme_preset,
+                accent,
+                self.search_engine,
+                self.compact_mode,
+                self.shield_enabled,
+                self.network_cfg.block_third_party_cookies,
+                self.https_only_enabled,
+                self.auto_sleep_enabled,
+                self.network_cfg.doh_provider,
+            );
+            format!("{base}&mode=guia&step=3")
         } else if lower == "zynkn://bienvenida" || lower == "zynkn://onboarding" {
             let accent = self
                 .state
@@ -7454,6 +7948,9 @@ impl ZynknShell {
         } else {
             let ws = self.state.active_workspace;
             let id = self.state.create_tab(ws, None, "Cargando…", &resolved);
+            if self.is_incognito_window {
+                self.engine.set_tab_incognito(id, true);
+            }
             self.select_tab(id, window, cx);
             return;
         }
@@ -7474,13 +7971,23 @@ impl ZynknShell {
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.state.active_workspace;
-        let url = format_welcome_url(
-            &self.welcome_url,
-            self.search_engine,
-            self.blocked_requests,
-            self.state.perf.saved_by_sleep_mb,
-        );
-        let id = self.state.create_tab(ws, None, "Inicio — ZynkN", &url);
+        let (title, url) = if self.is_incognito_window {
+            ("Nueva pestaña (Incógnito)", "https://duckduckgo.com/".to_string())
+        } else {
+            (
+                "Inicio — ZynkN",
+                format_welcome_url(
+                    &self.welcome_url,
+                    self.search_engine,
+                    self.blocked_requests,
+                    self.state.perf.saved_by_sleep_mb,
+                ),
+            )
+        };
+        let id = self.state.create_tab(ws, None, title, &url);
+        if self.is_incognito_window {
+            self.engine.set_tab_incognito(id, true);
+        }
         self.select_tab(id, window, cx);
         self.focus_omnibox_select_all(window, cx);
         self.engine.set_browser_focus(id, false);
@@ -7510,7 +8017,8 @@ impl ZynknShell {
                 self.onboarding_version = ONBOARDING_VERSION;
                 self.session_dirty = true;
             }
-            let ws_incog = self.state.workspaces.iter().any(|w| w.id == t.workspace_id && w.incognito);
+            let ws_incog = self.is_incognito_window
+                || self.state.workspaces.iter().any(|w| w.id == t.workspace_id && w.incognito);
             if !ws_incog && !is_onboarding_url(&t.url) {
                 self.closed_tabs_stack
                     .push((t.workspace_id, t.title.clone(), t.url.clone()));
@@ -8395,6 +8903,29 @@ impl Render for ZynknShell {
                     )
                     .child(icons::icon(icons::CHEVRON_DOWN, 11.5, TEXT_MUTED)),
             )
+            .when(self.is_incognito_window, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(rgba(0x8B7CFF30))
+                        .border_1()
+                        .border_color(rgba(0x8B7CFF80))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(icons::icon(icons::EYE_OFF, 12.0, 0xC4B5FD))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xE9D5FF))
+                                .child("Incógnito"),
+                        ),
+                )
+            })
             // Scrollable tab container — hugs tabs tightly so `+` stays right next to the last tab!
             .child(
                 div()
@@ -9437,6 +9968,9 @@ impl Render for ZynknShell {
                         .children(root_bookmarks.into_iter().map(|bm| {
                             let bm_id = bm.id;
                             let url = bm.url.clone();
+                            let bm_label = bm.label.clone();
+                            let bm_label_drag = bm_label.clone();
+                            let url_drag = url.clone();
                             let dot = bm.color.hex();
                             let fav = self
                                 .favicon_cache
@@ -9447,40 +9981,16 @@ impl Render for ZynknShell {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, _| {
-                                        this.dragging_bookmark =
-                                            Some((bm_id, f32::from(ev.position.x)));
+                                        this.dragging_bookmark = Some((
+                                            bm_id,
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                            bm_label_drag.clone(),
+                                            url_drag.clone(),
+                                        ));
                                         this.drag_bm_moved = false;
                                     }),
                                 )
-                                .on_mouse_move(cx.listener(
-                                    move |this, ev: &MouseMoveEvent, _, cx| {
-                                        if let Some((drag_id, sx)) = this.dragging_bookmark {
-                                            let mx = f32::from(ev.position.x);
-                                            if (mx - sx).abs() > 8.0 {
-                                                this.drag_bm_moved = true;
-                                            }
-                                            if (mx - sx).abs() > 36.0 {
-                                                if let Some(cur) = this
-                                                    .state
-                                                    .bookmarks
-                                                    .iter()
-                                                    .position(|b| b.id == drag_id)
-                                                {
-                                                    let dir: isize =
-                                                        if mx > sx { 1 } else { -1 };
-                                                    let tgt = (cur as isize + dir).max(0) as usize;
-                                                    if tgt < this.state.bookmarks.len()
-                                                        && tgt != cur
-                                                    {
-                                                        this.state.bookmarks.swap(cur, tgt);
-                                                        this.dragging_bookmark = Some((drag_id, mx));
-                                                        cx.notify();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                                ))
                                 .on_mouse_up(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, window, cx| {
@@ -9677,7 +10187,7 @@ fn collect_popup_ops(
                 to_spawn.push((kind, plan));
             }
         } else if let Some(hwnd) = hwnd {
-            if was_visible {
+            if was_visible || zynkn_engine::is_window_visible(hwnd) {
                 win32_ops.push((kind, hwnd, PopupPlan::default(), false));
             }
         }
@@ -9700,7 +10210,7 @@ fn spawn_popup_by_kind(
         window_bounds: Some(WindowBounds::Windowed(pop_bounds)),
         titlebar: None,
         focus: matches!(kind, PopupKind::Cmd | PopupKind::Find),
-        show: true,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -9770,7 +10280,7 @@ fn spawn_popup_window<V: 'static + Render>(
                 let slot = slot_mut(s, kind);
                 slot.handle = Some(handle.into());
                 slot.opening = false;
-                slot.visible = true;
+                slot.visible = false;
             });
         }
     })
