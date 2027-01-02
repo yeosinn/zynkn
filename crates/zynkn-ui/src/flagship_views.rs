@@ -442,7 +442,74 @@ pub(crate) fn render_downloads_full_view(
         }))
 }
 
-/// Full native `zynkn://historial` view with instant search, copy, open, and clear actions.
+#[cfg(target_os = "windows")]
+fn local_offset_secs() -> i64 {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToLocalFileTime(src: *const FileTime, dst: *mut FileTime) -> i32;
+    }
+    let now_u = crate::shell_types::now_unix_secs();
+    let ticks = (now_u.saturating_add(11_644_473_600)).saturating_mul(10_000_000);
+    let src = FileTime {
+        low: ticks as u32,
+        high: (ticks >> 32) as u32,
+    };
+    let mut dst = FileTime { low: 0, high: 0 };
+    if unsafe { FileTimeToLocalFileTime(&src, &mut dst) } != 0 {
+        let local_ticks = ((dst.high as u64) << 32) | (dst.low as u64);
+        let local_secs = (local_ticks / 10_000_000).saturating_sub(11_644_473_600);
+        local_secs as i64 - now_u as i64
+    } else {
+        0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn local_offset_secs() -> i64 {
+    0
+}
+
+/// Converts Unix day number to Gregorian `(year, month 1..=12, day 1..=31)` (Howard Hinnant).
+fn civil_from_days(z_in: i64) -> (i64, u32, u32) {
+    let z = z_in + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+fn day_header_label(day_num: i64, today_day: i64) -> String {
+    if day_num < 0 {
+        return "Anteriores (sin fecha)".to_string();
+    }
+    const WEEKDAYS: &[&str] = &["jueves", "viernes", "sábado", "domingo", "lunes", "martes", "miércoles"];
+    const MONTHS: &[&str] = &[
+        "enero", "febrero", "marzo", "abril", "mayo", "junio",
+        "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+    ];
+    let (y, m, d) = civil_from_days(day_num);
+    let wd = WEEKDAYS[day_num.rem_euclid(7) as usize];
+    let mo = MONTHS[(m.saturating_sub(1) as usize).min(11)];
+    if day_num == today_day {
+        format!("Hoy — {wd}, {d} de {mo} de {y}")
+    } else if day_num == today_day - 1 {
+        format!("Ayer — {wd}, {d} de {mo} de {y}")
+    } else {
+        format!("{wd}, {d} de {mo} de {y}")
+    }
+}
+
+/// Full native `zynkn://historial` v2 grouped by day with checkboxes, `HH:MM`, favicons, and batch delete.
 pub(crate) fn render_history_full_view(
     shell: &ZynknShell,
     accent: u32,
@@ -450,25 +517,45 @@ pub(crate) fn render_history_full_view(
 ) -> impl IntoElement {
     let q = shell.history_search.trim().to_ascii_lowercase();
     let total = shell.history_items.len();
-    let filtered: Vec<(usize, String, String)> = shell
-        .history_items
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, item)| {
-            q.is_empty()
-                || item.title.to_ascii_lowercase().contains(&q)
-                || item.url.to_ascii_lowercase().contains(&q)
-        })
-        .take(150)
-        .map(|(i, item)| (i, item.title.clone(), item.url.clone()))
-        .collect();
     let search_focused = shell.active_sys_field == 21;
+    let tz_off = local_offset_secs();
+    let now_local = crate::shell_types::now_unix_secs() as i64 + tz_off;
+    let today_day = now_local.div_euclid(86_400);
+    let sel_count = shell.history_selected.len();
+
+    // Group matching entries by local day (newest first)
+    let mut groups: Vec<(i64, Vec<(usize, String, String, u64)>)> = Vec::new();
+    for (orig_idx, item) in shell.history_items.iter().enumerate().rev() {
+        if !q.is_empty()
+            && !item.title.to_ascii_lowercase().contains(&q)
+            && !item.url.to_ascii_lowercase().contains(&q)
+        {
+            continue;
+        }
+        let day_key = if item.visited_at == 0 {
+            -1
+        } else {
+            (item.visited_at as i64 + tz_off).div_euclid(86_400)
+        };
+        if let Some(last) = groups.last_mut()
+            && last.0 == day_key
+        {
+            last.1.push((orig_idx, item.title.clone(), item.url.clone(), item.visited_at));
+        } else {
+            groups.push((day_key, vec![(orig_idx, item.title.clone(), item.url.clone(), item.visited_at)]));
+        }
+        if groups.iter().map(|g| g.1.len()).sum::<usize>() >= 200 {
+            break;
+        }
+    }
+
+    let favicons = &shell.favicon_cache;
 
     div()
         .flex()
         .flex_col()
         .gap(px(12.0))
+        // Search + Clear toolbar
         .child(
             div()
                 .flex()
@@ -479,12 +566,16 @@ pub(crate) fn render_history_full_view(
                         .id("hist-search-box")
                         .flex_1()
                         .min_w_0()
-                        .h(px(34.0))
-                        .px(px(11.0))
-                        .rounded(px(9.0))
+                        .h(px(36.0))
+                        .px(px(12.0))
+                        .rounded(px(10.0))
                         .bg(rgb(crate::theme_rt::bg_panel()))
                         .border_1()
-                        .border_color(rgb(if search_focused { accent } else { crate::theme_rt::border_subtle() }))
+                        .border_color(rgb(if search_focused {
+                            accent
+                        } else {
+                            crate::theme_rt::border_subtle()
+                        }))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -518,53 +609,103 @@ pub(crate) fn render_history_full_view(
                 )
                 .child(
                     div()
-                        .id("hist-clear-20")
-                        .px(px(10.0))
-                        .h(px(34.0))
-                        .rounded(px(9.0))
+                        .id("hist-open-clear")
+                        .px(px(12.0))
+                        .h(px(36.0))
+                        .rounded(px(10.0))
                         .bg(rgb(crate::theme_rt::bg_pill()))
                         .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
+                        .border_1()
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
                         .flex()
                         .items_center()
-                        .text_xs()
-                        .text_color(rgb(crate::theme_rt::text_muted()))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            let drop_n = 20.min(s.history_items.len());
-                            let keep = s.history_items.len() - drop_n;
-                            s.history_items.truncate(keep);
-                            s.session_dirty = true;
-                            cx.notify();
-                        }))
-                        .child("Borrar últimas 20"),
-                )
-                .child(
-                    div()
-                        .id("hist-clear-all")
-                        .px(px(10.0))
-                        .h(px(34.0))
-                        .rounded(px(9.0))
-                        .bg(rgba(0xEF444424))
-                        .hover(|s| s.bg(rgba(0xEF444440)))
-                        .flex()
-                        .items_center()
+                        .gap(px(6.0))
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0xFCA5A5))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.history_items.clear();
-                            s.session_dirty = true;
+                            s.settings_page = Some(crate::settings_view::SettingsSection::Privacy);
                             cx.notify();
                         }))
-                        .child("Borrar todo"),
+                        .child(icons::icon(icons::TRASH, 12.5, crate::theme_rt::text_muted()))
+                        .child("Borrar datos"),
                 ),
         )
-        .when(filtered.is_empty(), |el| {
+        // Multi-select action bar (visible when >= 1 checkbox selected)
+        .when(sel_count > 0, |el| {
+            el.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(rgba((accent << 8) | 0x20))
+                    .border_1()
+                    .border_color(rgba((accent << 8) | 0x66))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(crate::theme_rt::text_primary()))
+                            .child(format!("{sel_count} seleccionado(s)")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("hist-sel-cancel")
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
+                                    .text_xs()
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.history_selected.clear();
+                                        cx.notify();
+                                    }))
+                                    .child("Cancelar"),
+                            )
+                            .child(
+                                div()
+                                    .id("hist-sel-delete")
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(0xEF4444))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        let to_rm = std::mem::take(&mut s.history_selected);
+                                        let mut idx = 0usize;
+                                        s.history_items.retain(|_| {
+                                            let keep = !to_rm.contains(&idx);
+                                            idx += 1;
+                                            keep
+                                        });
+                                        s.session_dirty = true;
+                                        cx.notify();
+                                    }))
+                                    .child("Eliminar"),
+                            ),
+                    ),
+            )
+        })
+        .when(groups.is_empty(), |el| {
             el.child(
                 div()
                     .p(px(28.0))
-                    .rounded(px(12.0))
+                    .rounded(px(13.0))
                     .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
                     .border_color(rgb(crate::theme_rt::border_subtle()))
@@ -576,98 +717,196 @@ pub(crate) fn render_history_full_view(
                     .child("Sin entradas en el historial para esta búsqueda."),
             )
         })
-        .children(filtered.into_iter().map(|(orig_idx, title, url)| {
-            let url_open = url.clone();
-            let url_copy = url.clone();
-            let disp_title = if title.trim().is_empty() {
-                url.clone()
-            } else {
-                title
-            };
+        // Day-grouped cards matching clean Chrome-style history UX
+        .children(groups.into_iter().map(|(day_key, entries)| {
+            let header = day_header_label(day_key, today_day);
+            let mut prev_ts: Option<u64> = None;
+            let mut rows_el: Vec<gpui::AnyElement> = Vec::with_capacity(entries.len() * 2);
+            for (orig_idx, title, url, ts) in entries {
+                if let Some(p) = prev_ts
+                    && ts > 0
+                    && p > ts
+                    && (p - ts) >= 600
+                {
+                    rows_el.push(
+                        div()
+                            .ml(px(48.0))
+                            .w(px(1.5))
+                            .h(px(10.0))
+                            .bg(rgb(crate::theme_rt::border_strong()))
+                            .into_any_element(),
+                    );
+                }
+                prev_ts = Some(ts);
+                let time_txt = if ts == 0 {
+                    "--:--".to_string()
+                } else {
+                    let loc = (ts as i64 + tz_off).rem_euclid(86_400);
+                    format!("{}:{:02}", loc / 3600, (loc % 3600) / 60)
+                };
+                let is_sel = shell.history_selected.contains(&orig_idx);
+                let dom = crate::extract_domain(&url);
+                let fav = favicons.get(&dom.to_ascii_lowercase()).cloned();
+                let url_open = url.clone();
+                let url_copy = url.clone();
+                let disp_title = if title.trim().is_empty() {
+                    dom.clone()
+                } else {
+                    title
+                };
+                rows_el.push(
+                    div()
+                        .id(SharedString::from(format!("hist-row-{orig_idx}")))
+                        .h(px(34.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.open_url_in_new_tab(&url_open, cx);
+                        }))
+                        // Checkbox
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("hist-chk-{orig_idx}")))
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .flex_shrink_0()
+                                .rounded(px(4.0))
+                                .bg(if is_sel {
+                                    rgb(accent)
+                                } else {
+                                    rgba(0x00000000)
+                                })
+                                .border_1()
+                                .border_color(rgb(if is_sel {
+                                    accent
+                                } else {
+                                    crate::theme_rt::border_strong()
+                                }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !s.history_selected.remove(&orig_idx) {
+                                        s.history_selected.insert(orig_idx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .when(is_sel, |c| {
+                                    c.child(icons::icon(icons::CHECK, 11.0, 0x0E0F12))
+                                }),
+                        )
+                        // HH:MM timestamp
+                        .child(
+                            div()
+                                .w(px(40.0))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(rgb(crate::theme_rt::text_dim()))
+                                .child(time_txt),
+                        )
+                        // Favicon
+                        .child(crate::favicon_element(fav, 14.0, accent))
+                        // Title + Domain inline
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .max_w(gpui::relative(0.66))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
+                                        .child(disp_title),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
+                                        .child(dom),
+                                ),
+                        )
+                        // Quick copy / remove
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("hist-copy-{orig_idx}")))
+                                        .p(px(4.0))
+                                        .rounded(px(5.0))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                url_copy.clone(),
+                                            ));
+                                        })
+                                        .child(icons::icon(icons::COPY, 11.5, crate::theme_rt::text_dim())),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("hist-del-{orig_idx}")))
+                                        .p(px(4.0))
+                                        .rounded(px(5.0))
+                                        .hover(|s| s.bg(rgba(0xEF444433)))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if orig_idx < s.history_items.len() {
+                                                s.history_items.remove(orig_idx);
+                                                s.history_selected.clear();
+                                                s.session_dirty = true;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(icons::icon(icons::CLOSE_X, 11.5, crate::theme_rt::text_dim())),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+
             div()
-                .id(SharedString::from(format!("hist-row-{orig_idx}")))
-                .px(px(11.0))
-                .py(px(8.0))
-                .rounded(px(10.0))
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(14.0))
                 .bg(rgb(crate::theme_rt::bg_panel()))
                 .border_1()
                 .border_color(rgb(crate::theme_rt::border_subtle()))
-                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.open_url_in_new_tab(&url_open, cx);
-                }))
+                .flex_col()
+                .gap(px(4.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(crate::theme_rt::text_primary()))
-                                .child(disp_title),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(rgb(crate::theme_rt::text_dim()))
-                                .child(url),
-                        ),
+                        .px(px(6.0))
+                        .pb(px(8.0))
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(crate::theme_rt::text_primary()))
+                        .child(header),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("hist-copy-{orig_idx}")))
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(rgb(crate::theme_rt::bg_pill_hover()))
-                                .text_xs()
-                                .text_color(rgb(crate::theme_rt::text_muted()))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        url_copy.clone(),
-                                    ));
-                                })
-                                .child("Copiar"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("hist-del-{orig_idx}")))
-                                .px(px(6.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .hover(|s| s.bg(rgba(0xEF444433)))
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if orig_idx < s.history_items.len() {
-                                        s.history_items.remove(orig_idx);
-                                        s.session_dirty = true;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(icons::icon(icons::CLOSE_X, 11.0, crate::theme_rt::text_dim())),
-                        ),
-                )
+                .children(rows_el)
         }))
 }
 

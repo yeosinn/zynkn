@@ -308,10 +308,16 @@ pub(crate) struct ZynknShell {
     pub(crate) site_permissions: zynkn_engine::shared::SitePermissionsConfig,
     pub(crate) seen_permissions: Vec<(String, String)>,
     pub(crate) clear_hours: u32,
+    pub(crate) clear_mins: u32,
+    pub(crate) clear_ranges_expanded: bool,
+    pub(crate) clear_more_expanded: bool,
     pub(crate) clear_mask_cookies: bool,
     pub(crate) clear_mask_cache: bool,
     pub(crate) clear_mask_storage: bool,
     pub(crate) clear_mask_history: bool,
+    pub(crate) clear_mask_downloads: bool,
+    pub(crate) clear_mask_perms: bool,
+    pub(crate) history_selected: HashSet<usize>,
     pub(crate) session_snapshots: Vec<SessionSnapshot>,
     pub(crate) snapshot_name_input: String,
     pub(crate) active_sys_field: u8,
@@ -879,10 +885,16 @@ impl ZynknShell {
             site_permissions,
             seen_permissions: Vec::new(),
             clear_hours: 1,
-            clear_mask_cookies: false,
+            clear_mins: 60,
+            clear_ranges_expanded: false,
+            clear_more_expanded: false,
+            clear_mask_cookies: true,
             clear_mask_cache: true,
             clear_mask_storage: false,
-            clear_mask_history: false,
+            clear_mask_history: true,
+            clear_mask_downloads: true,
+            clear_mask_perms: false,
+            history_selected: HashSet::new(),
             session_snapshots,
             snapshot_name_input: String::new(),
             active_sys_field: 0,
@@ -2243,16 +2255,59 @@ impl ZynknShell {
         if self.clear_mask_cookies { mask |= 1 << 6; } // COOKIES
         if self.clear_mask_cache { mask |= 1 << 4; }   // DISK_CACHE
         if self.clear_mask_storage { mask |= 1 << 1; } // ALL_DOM_STORAGE
+        let mut local_cleared = false;
         if self.clear_mask_history {
             mask |= 1 << 7; // BROWSING_HISTORY
-            self.history_items.clear();
+            if self.clear_mins == 0 {
+                self.history_items.clear();
+            } else {
+                let cutoff = crate::shell_types::now_unix_secs()
+                    .saturating_sub((self.clear_mins as u64) * 60);
+                self.history_items.retain(|h| h.visited_at > 0 && h.visited_at < cutoff);
+            }
+            self.history_selected.clear();
             self.session_dirty = true;
+            local_cleared = true;
         }
-        if mask == 0 {
-            self.push_toast(ToastSeverity::Warning, "Selecciona qué borrar", "Marca al menos Cookies, Caché, localStorage o Historial.", None, Some(Duration::from_secs(4)), cx);
+        if self.clear_mask_downloads {
+            let before = self.downloads.len();
+            self.downloads.retain(|d| d.is_in_progress);
+            if self.downloads.len() != before {
+                self.session_dirty = true;
+                local_cleared = true;
+            }
+        }
+        if self.clear_mask_perms {
+            self.site_permissions.rules.clear();
+            self.seen_permissions.clear();
+            self.site_permissions.save(&resolve_profile_dir());
+            self.engine.set_site_permissions(self.site_permissions.clone());
+            local_cleared = true;
+        }
+        if mask == 0 && !local_cleared {
+            self.push_toast(
+                ToastSeverity::Warning,
+                "Selecciona qué borrar",
+                "Marca al menos una categoría.",
+                None,
+                Some(Duration::from_secs(4)),
+                cx,
+            );
             return;
         }
-        self.engine.clear_browsing_data(mask, self.clear_hours);
+        if mask != 0 {
+            self.clear_hours = self.clear_mins / 60;
+            self.engine.clear_browsing_data_minutes(mask, self.clear_mins);
+        } else {
+            self.push_toast(
+                ToastSeverity::Info,
+                "Datos eliminados",
+                "Elementos locales eliminados de este dispositivo.",
+                None,
+                Some(Duration::from_secs(4)),
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -3642,6 +3697,7 @@ impl ZynknShell {
         self.history_items.push(SavedHistoryItem {
             url: url.to_string(),
             title: title.to_string(),
+            visited_at: crate::shell_types::now_unix_secs(),
         });
         if self.history_items.len() > 1000 {
             let drop_n = self.history_items.len() - 1000;
@@ -3747,6 +3803,7 @@ impl ZynknShell {
             self.history_items.push(SavedHistoryItem {
                 url: item.url,
                 title: item.title,
+                visited_at: 0,
             });
             added += 1;
         }

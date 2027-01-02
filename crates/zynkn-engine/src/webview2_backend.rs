@@ -756,6 +756,10 @@ impl WebView2Engine {
     /// Clears WebView2 browsing data (`kind_mask` matches `COREWEBVIEW2_BROWSING_DATA_KINDS`).
     /// `hours_back == 0` clears everything.
     pub fn clear_browsing_data(&self, kind_mask: u32, hours_back: u32) {
+        self.clear_browsing_data_minutes(kind_mask, hours_back.saturating_mul(60));
+    }
+
+    pub fn clear_browsing_data_minutes(&self, kind_mask: u32, mins_back: u32) {
         let wv_opt = self
             .shared
             .lock()
@@ -789,14 +793,14 @@ impl WebView2Engine {
             Ok(())
         }));
         unsafe {
-            if hours_back == 0 {
+            if mins_back == 0 {
                 let _ = prof2.ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS(kind_mask as i32), &h);
             } else {
                 let now_secs = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0);
-                let start = (now_secs - (hours_back as f64) * 3600.0).max(0.0);
+                let start = (now_secs - (mins_back as f64) * 60.0).max(0.0);
                 let _ = prof2.ClearBrowsingDataInTimeRange(
                     COREWEBVIEW2_BROWSING_DATA_KINDS(kind_mask as i32),
                     start,
@@ -1469,10 +1473,45 @@ impl DetachedBrowser {
     }
 }
 
+/// Persists ZynkN's DoH configuration directly inside `<user_data_dir>/EBWebView/Local State`
+/// because Edge WebView2 ignores `--dns-over-https-mode` / `--dns-over-https-templates` CLI flags.
+/// Scoped strictly to ZynkN's own `UserDataFolder` (never touches system Edge policies).
+fn apply_doh_to_local_state(user_data_dir: &Path, provider: zynkn_core::DohProvider) {
+    let eb_dir = user_data_dir.join("EBWebView");
+    let _ = std::fs::create_dir_all(&eb_dir);
+    let ls_path = eb_dir.join("Local State");
+    let mut root: serde_json::Value = std::fs::read_to_string(&ls_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(|v: &serde_json::Value| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let doh_obj = match provider.template() {
+        Some(tpl) => serde_json::json!({
+            "mode": "secure",
+            "templates": tpl
+        }),
+        None => serde_json::json!({
+            "mode": "automatic",
+            "templates": ""
+        }),
+    };
+    if let Some(map) = root.as_object_mut() {
+        map.insert("dns_over_https".to_string(), doh_obj);
+    }
+    if let Ok(serialized) = serde_json::to_string(&root) {
+        let tmp = eb_dir.join("Local State.zynkn.tmp");
+        if std::fs::write(&tmp, serialized).is_ok() {
+            let _ = std::fs::rename(&tmp, &ls_path);
+        }
+    }
+}
+
 fn create_shared_environment(
     user_data_dir: &Path,
     net_cfg: &crate::NetworkPrivacyConfig,
 ) -> Result<ICoreWebView2Environment> {
+    apply_doh_to_local_state(user_data_dir, net_cfg.doh_provider);
     let options = webview2_com::CoreWebView2EnvironmentOptions::default();
     let mut features = vec!["HighEfficiencyModeAvailable"];
     if net_cfg.block_third_party_cookies {
@@ -1487,10 +1526,6 @@ fn create_shared_environment(
     if !net_cfg.hardware_acceleration {
         args.push("--disable-gpu".to_string());
         args.push("--disable-gpu-compositing".to_string());
-    }
-    if let Some(tpl) = net_cfg.doh_provider.template() {
-        args.push("--dns-over-https-mode=secure".to_string());
-        args.push(format!("--dns-over-https-templates={tpl}"));
     }
     if let Some(valid_proxy) = zynkn_core::validate_proxy_url(&net_cfg.proxy_url) {
         args.push(format!("--proxy-server={valid_proxy}"));
@@ -3102,4 +3137,36 @@ fn url_encode(raw: &str) -> String {
             _ => format!("%{b:02X}").chars().collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod doh_tests {
+    use super::*;
+
+    #[test]
+    fn apply_doh_local_state_writes_and_preserves_keys() {
+        let dir = std::env::temp_dir().join(format!("zynkn-doh-ls-{}", std::process::id()));
+        let eb = dir.join("EBWebView");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&eb).unwrap();
+        std::fs::write(eb.join("Local State"), r#"{"existing_key":42}"#).unwrap();
+
+        apply_doh_to_local_state(&dir, zynkn_core::DohProvider::Cloudflare);
+        let raw = std::fs::read_to_string(eb.join("Local State")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["existing_key"], 42);
+        assert_eq!(v["dns_over_https"]["mode"], "secure");
+        assert_eq!(
+            v["dns_over_https"]["templates"],
+            "https://cloudflare-dns.com/dns-query"
+        );
+
+        apply_doh_to_local_state(&dir, zynkn_core::DohProvider::Auto);
+        let raw2 = std::fs::read_to_string(eb.join("Local State")).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        assert_eq!(v2["existing_key"], 42);
+        assert_eq!(v2["dns_over_https"]["mode"], "automatic");
+        assert_eq!(v2["dns_over_https"]["templates"], "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

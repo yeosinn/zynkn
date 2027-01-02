@@ -892,6 +892,8 @@ impl CefEngine {
 
     pub fn clear_browsing_data(&self, _kind_mask: u32, _hours_back: u32) {}
 
+    pub fn clear_browsing_data_minutes(&self, _kind_mask: u32, _mins_back: u32) {}
+
     pub fn set_site_permissions(&self, _cfg: crate::shared::SitePermissionsConfig) {}
 
     pub fn reply_userscript_xhr(&self, _tab_id: TabId, _req_id: u64, _status: u32, _body: &str, _error: Option<&str>) {}

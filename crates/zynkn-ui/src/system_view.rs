@@ -822,16 +822,118 @@ pub(crate) fn render_ai_sidecar(
 }
 
 /// Clear Browsing Data + Per-Domain Site Permissions card injected into `Ajustes → Privacidad`.
+fn clear_check_row(
+    id: &'static str,
+    title: &'static str,
+    subtitle: String,
+    checked: bool,
+    accent: u32,
+    cx: &mut Context<ZynknShell>,
+    on_toggle: impl Fn(&mut ZynknShell, &mut Context<ZynknShell>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(9.0))
+        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .cursor_pointer()
+        .on_click(cx.listener(move |s, _, _, cx| on_toggle(s, cx)))
+        .child(
+            div()
+                .w(px(18.0))
+                .h(px(18.0))
+                .flex_shrink_0()
+                .rounded(px(5.0))
+                .bg(if checked {
+                    rgb(accent)
+                } else {
+                    rgba(0x00000000)
+                })
+                .border_1()
+                .border_color(rgb(if checked {
+                    accent
+                } else {
+                    crate::theme_rt::border_strong()
+                }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(checked, |c| c.child(icons::icon(icons::CHECK, 12.0, 0x0E0F12))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(crate::theme_rt::text_primary()))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(crate::theme_rt::text_dim()))
+                        .child(subtitle),
+                ),
+        )
+}
+
 pub(crate) fn render_privacy_tools_card(
     shell: &ZynknShell,
     accent: u32,
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
-    let hours = shell.clear_hours;
+    let mins = shell.clear_mins;
     let ck = shell.clear_mask_cookies;
     let ch = shell.clear_mask_cache;
     let st = shell.clear_mask_storage;
     let hi = shell.clear_mask_history;
+    let dl = shell.clear_mask_downloads;
+    let pr = shell.clear_mask_perms;
+    let show_more_ranges = shell.clear_ranges_expanded;
+    let show_more_items = shell.clear_more_expanded;
+
+    // Real counts within the selected time range (zero fake numbers!)
+    let now_u = crate::shell_types::now_unix_secs();
+    let hist_in_range: Vec<&crate::shell_types::SavedHistoryItem> = shell
+        .history_items
+        .iter()
+        .filter(|h| {
+            mins == 0 || h.visited_at == 0 || now_u.saturating_sub(h.visited_at) <= (mins as u64) * 60
+        })
+        .collect();
+    let hist_count = hist_in_range.len();
+    let mut uniq_domains = std::collections::HashSet::new();
+    for h in &hist_in_range {
+        let d = extract_domain(&h.url);
+        if !d.is_empty() {
+            uniq_domains.insert(d.to_ascii_lowercase());
+        }
+    }
+    let hist_sub = if hist_count == 0 {
+        "Sin entradas en este rango".to_string()
+    } else if uniq_domains.len() <= 1 {
+        format!("{hist_count} entrada(s) · {} sitio", uniq_domains.len())
+    } else {
+        let sample = uniq_domains.iter().next().cloned().unwrap_or_default();
+        format!("{hist_count} entradas · {sample} + {} sitios", uniq_domains.len() - 1)
+    };
+    let done_dl_count = shell.downloads.iter().filter(|d| !d.is_in_progress).count();
+    let dl_sub = if done_dl_count == 0 {
+        "Sin descargas completadas en lista".to_string()
+    } else {
+        format!("{done_dl_count} elemento(s)")
+    };
+
     let mut perm_rows: Vec<(String, String, Option<PermissionDecision>)> = shell
         .seen_permissions
         .iter()
@@ -844,79 +946,328 @@ pub(crate) fn render_privacy_tools_card(
             }
         }
     }
+    let perm_count = perm_rows.len();
+
+    let primary_ranges: &[(u32, &str)] = &[
+        (15, "Últimos 15 min"),
+        (60, "Última hora"),
+        (1440, "Últimas 24 horas"),
+    ];
+    let extra_ranges: &[(u32, &str)] = &[
+        (10_080, "7 días"),
+        (40_320, "4 semanas"),
+        (0, "Desde siempre"),
+    ];
 
     div()
         .flex()
         .flex_col()
         .gap(px(12.0))
+        // Clean Chrome-style Clear Browsing Data card
         .child(
-            panel_card()
+            div()
+                .w_full()
+                .p(px(18.0))
+                .rounded(px(16.0))
+                .bg(rgb(crate::theme_rt::bg_panel()))
+                .border_1()
+                .border_color(rgb(crate::theme_rt::border_strong()))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
                 .child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(crate::theme_rt::text_primary()))
-                        .child("Limpieza rápida de datos (Ctrl+Shift+Del)"),
+                        .child("Borrar datos de navegación"),
                 )
+                // Time range pills
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(px(6.0))
-                        .children([(1u32, "Última hora"), (24, "24 horas"), (0, "Todo")].into_iter().map(|(h, lbl)| {
-                            let on = hours == h;
+                        .children(primary_ranges.iter().copied().map(|(m, lbl)| {
+                            let on = mins == m;
                             div()
-                                .id(("clr-rng", h as usize))
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(7.0))
-                                .bg(rgba(if on { (accent << 8) | 0x2E } else { (crate::theme_rt::bg_pill() << 8) | 0xFF }))
+                                .id(("clr-rng", m as usize))
+                                .px(px(11.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(rgba(if on { (accent << 8) | 0x26 } else { 0x00000000 }))
                                 .border_1()
-                                .border_color(rgb(if on { accent } else { crate::theme_rt::border_subtle() }))
+                                .border_color(rgb(if on {
+                                    accent
+                                } else {
+                                    crate::theme_rt::border_strong()
+                                }))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
                                 .text_xs()
-                                .text_color(rgb(if on { accent } else { crate::theme_rt::text_muted() }))
+                                .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(rgb(if on {
+                                    accent
+                                } else {
+                                    crate::theme_rt::text_muted()
+                                }))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.clear_hours = h;
+                                    s.clear_mins = m;
                                     cx.notify();
                                 }))
+                                .when(on, |el| el.child(icons::icon(icons::CHECK, 12.0, accent)))
                                 .child(lbl)
-                        })),
+                        }))
+                        .when(show_more_ranges, |row| {
+                            row.children(extra_ranges.iter().copied().map(|(m, lbl)| {
+                                let on = mins == m;
+                                div()
+                                    .id(("clr-rng-x", m as usize))
+                                    .px(px(11.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba(if on { (accent << 8) | 0x26 } else { 0x00000000 }))
+                                    .border_1()
+                                    .border_color(rgb(if on {
+                                        accent
+                                    } else {
+                                        crate::theme_rt::border_strong()
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_xs()
+                                    .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                    .text_color(rgb(if on {
+                                        accent
+                                    } else {
+                                        crate::theme_rt::text_muted()
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.clear_mins = m;
+                                        cx.notify();
+                                    }))
+                                    .when(on, |el| el.child(icons::icon(icons::CHECK, 12.0, accent)))
+                                    .child(lbl)
+                            }))
+                        })
+                        .child(
+                            div()
+                                .id("clr-rng-more")
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(rgb(crate::theme_rt::border_strong()))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_xs()
+                                .text_color(rgb(crate::theme_rt::text_muted()))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.clear_ranges_expanded = !s.clear_ranges_expanded;
+                                    cx.notify();
+                                }))
+                                .child(if show_more_ranges { "Menos" } else { "Más" })
+                                .child(icons::icon(icons::CHEVRON_DOWN, 11.5, crate::theme_rt::text_muted())),
+                        ),
                 )
+                // Inner grouped checkboxes container
                 .child(
                     div()
+                        .w_full()
+                        .p(px(6.0))
+                        .rounded(px(12.0))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
+                        .border_1()
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
                         .flex()
-                        .flex_wrap()
-                        .gap(px(8.0))
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(clear_check_row(
+                            "clr-hi",
+                            "Historial de navegación",
+                            hist_sub,
+                            hi,
+                            accent,
+                            cx,
+                            |s, cx| {
+                                s.clear_mask_history = !s.clear_mask_history;
+                                cx.notify();
+                            },
+                        ))
+                        .child(clear_check_row(
+                            "clr-ck",
+                            "Cookies y otros datos de sitios",
+                            "Sesiones iniciadas y preferencias guardadas en WebView2".to_string(),
+                            ck,
+                            accent,
+                            cx,
+                            |s, cx| {
+                                s.clear_mask_cookies = !s.clear_mask_cookies;
+                                cx.notify();
+                            },
+                        ))
+                        .child(clear_check_row(
+                            "clr-ch",
+                            "Archivos e imágenes en caché",
+                            "Caché temporal de páginas y multimedia".to_string(),
+                            ch,
+                            accent,
+                            cx,
+                            |s, cx| {
+                                s.clear_mask_cache = !s.clear_mask_cache;
+                                cx.notify();
+                            },
+                        ))
+                        .child(clear_check_row(
+                            "clr-dl",
+                            "Historial de descargas",
+                            dl_sub,
+                            dl,
+                            accent,
+                            cx,
+                            |s, cx| {
+                                s.clear_mask_downloads = !s.clear_mask_downloads;
+                                cx.notify();
+                            },
+                        ))
+                        .when(show_more_items, |el| {
+                            el.child(clear_check_row(
+                                "clr-st",
+                                "Almacenamiento local (localStorage / IndexedDB)",
+                                "Datos guardados localmente por aplicaciones web".to_string(),
+                                st,
+                                accent,
+                                cx,
+                                |s, cx| {
+                                    s.clear_mask_storage = !s.clear_mask_storage;
+                                    cx.notify();
+                                },
+                            ))
+                            .child(clear_check_row(
+                                "clr-pr",
+                                "Permisos por sitio",
+                                format!("{perm_count} regla(s) registradas"),
+                                pr,
+                                accent,
+                                cx,
+                                |s, cx| {
+                                    s.clear_mask_perms = !s.clear_mask_perms;
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                )
+                // Expandable "Mostrar más" button
+                .child(
+                    div()
+                        .id("clr-more-toggle")
+                        .w_full()
+                        .h(px(34.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
+                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(crate::theme_rt::text_primary()))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.clear_more_expanded = !s.clear_more_expanded;
+                            cx.notify();
+                        }))
+                        .child(if show_more_items { "Mostrar menos" } else { "Mostrar más" })
+                        .child(icons::icon(icons::CHEVRON_DOWN, 12.0, crate::theme_rt::text_muted())),
+                )
+                // Manage passwords vault link row
+                .child(
+                    div()
+                        .id("clr-open-vault")
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .rounded(px(11.0))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
+                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
+                        .border_1()
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.settings_page = Some(crate::settings_view::SettingsSection::Passwords);
+                            cx.notify();
+                        }))
                         .child(
-                            div().id("clr-ck").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if ck { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if ck { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
-                                .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_cookies = !s.clear_mask_cookies; cx.notify(); })).child("Cookies"),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
+                                        .child("Gestionar contraseñas en tu bóveda"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
+                                        .child("Las claves cifradas en vault.dpapi nunca se borran desde aquí."),
+                                ),
                         )
+                        .child(icons::icon(icons::CHEVRON_RIGHT, 14.0, crate::theme_rt::text_muted())),
+                )
+                // Footer actions
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(10.0))
                         .child(
-                            div().id("clr-ch").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if ch { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if ch { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
-                                .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_cache = !s.clear_mask_cache; cx.notify(); })).child("Caché"),
-                        )
-                        .child(
-                            div().id("clr-st").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if st { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if st { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
-                                .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_storage = !s.clear_mask_storage; cx.notify(); })).child("localStorage"),
-                        )
-                        .child(
-                            div().id("clr-hi").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if hi { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if hi { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
-                                .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_history = !s.clear_mask_history; cx.notify(); })).child("Historial"),
+                            div()
+                                .id("clr-cancel")
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(crate::theme_rt::text_primary()))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.settings_page = None;
+                                    cx.notify();
+                                }))
+                                .child("Cancelar"),
                         )
                         .child(
                             div()
                                 .id("clr-exec")
-                                .px(px(12.0))
-                                .py(px(5.0))
-                                .rounded(px(7.0))
-                                .bg(rgb(0xEF4444))
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(accent))
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xFFFFFF))
+                                .text_color(rgb(0x0E0F12))
                                 .cursor_pointer()
+                                .hover(|s| s.opacity(0.92))
                                 .on_click(cx.listener(|s, _, _, cx| s.execute_clear_browsing_data(cx)))
-                                .child("Borrar ahora"),
+                                .child("Eliminar de este dispositivo"),
                         ),
                 ),
         )

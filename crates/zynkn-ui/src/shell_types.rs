@@ -230,6 +230,12 @@ pub(crate) fn default_dock_apps() -> Vec<DockApp> {
 pub(crate) struct SavedHistoryItem {
     pub(crate) url: String,
     pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) visited_at: u64,
+}
+
+pub(crate) fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[derive(Serialize, Deserialize)]
