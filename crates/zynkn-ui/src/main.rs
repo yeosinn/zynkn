@@ -599,6 +599,7 @@ impl ZynknShell {
             state.active_tab = Some(tid);
             initial_tab_id = Some(tid);
         }
+        let mut onboarding_version = onboarding_version;
         if let Some(opt_url) = secondary_initial {
             state.tabs.clear();
             state.groups.clear();
@@ -614,6 +615,9 @@ impl ZynknShell {
             state.active_tab = Some(tid);
             initial_tab_id = Some(tid);
         } else if onboarding_version < ONBOARDING_VERSION {
+            // Show onboarding at most ONCE per version — never trap the user in a startup loop
+            // if they close the tab or exit without clicking "Saltar".
+            onboarding_version = ONBOARDING_VERSION;
             let init_onb_url = format_onboarding_url(
                 &onboarding_url,
                 theme_preset,
@@ -7502,8 +7506,12 @@ impl ZynknShell {
             return;
         }
         let closed_title = if let Some(t) = self.state.tabs.iter().find(|t| t.id == tab_id) {
+            if is_onboarding_url(&t.url) {
+                self.onboarding_version = ONBOARDING_VERSION;
+                self.session_dirty = true;
+            }
             let ws_incog = self.state.workspaces.iter().any(|w| w.id == t.workspace_id && w.incognito);
-            if !ws_incog {
+            if !ws_incog && !is_onboarding_url(&t.url) {
                 self.closed_tabs_stack
                     .push((t.workspace_id, t.title.clone(), t.url.clone()));
                 if self.closed_tabs_stack.len() > 25 {

@@ -353,10 +353,22 @@ pub fn check_server_health(base_url: &str) -> Result<ServerHealth> {
 }
 
 /// Fetches `GET <base_url>/v1/updates/latest.json` from a ZynkN Sync server.
+const GITHUB_LATEST_MANIFEST_URL: &str =
+    "https://github.com/yeosinn/zynkn/releases/latest/download/latest.json";
+
+/// Checks `<base_url>/v1/updates/latest.json`, automatically falling back to the
+/// `latest.json` asset attached to GitHub Releases (so auto-updates keep working even when
+/// Cloudflare IPs are ISP-blocked during live match hours).
 pub fn check_for_updates(base_url: &str) -> Result<UpdateManifest> {
     let target = format!("{}/v1/updates/latest.json", clean_base(base_url));
-    let body = http_request("GET", &target, None, None)?;
-    serde_json::from_slice(&body).context("invalid JSON from /v1/updates/latest.json")
+    if let Ok(body) = http_request("GET", &target, None, None)
+        && let Ok(m) = serde_json::from_slice::<UpdateManifest>(&body)
+    {
+        return Ok(m);
+    }
+    let gh_body = http_request_extra_opts(GITHUB_LATEST_MANIFEST_URL, "GET", &[], None, true, 64 * 1024)?;
+    serde_json::from_slice(&gh_body)
+        .context("invalid JSON from GitHub Releases fallback latest.json")
 }
 
 /// Registers a new ZynkN account (`POST /v1/auth/register`).
