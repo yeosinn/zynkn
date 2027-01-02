@@ -29,13 +29,13 @@ pub const MEDIA_CARD_HEIGHT: f32 = 132.0;
 pub const MEDIA_EMPTY_HEIGHT: f32 = 84.0;
 pub const MEDIA_PADDING: f32 = 16.0;
 pub const PREVIEW_POPUP_WIDTH: f32 = 276.0;
-pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 248.0;
-pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 90.0;
+pub const PREVIEW_POPUP_HEIGHT_WITH_THUMB: f32 = 242.0;
+pub const PREVIEW_POPUP_HEIGHT_COMPACT: f32 = 88.0;
 pub const SETTINGS_POPUP_WIDTH: f32 = 296.0;
 pub const SETTINGS_SUBMENU_WIDTH: f32 = 256.0;
 pub const SETTINGS_POPUP_HEIGHT: f32 = 536.0;
 pub const RAM_POPUP_WIDTH: f32 = 358.0;
-pub const WORKSPACES_POPUP_WIDTH: f32 = 282.0;
+pub const WORKSPACES_POPUP_WIDTH: f32 = 312.0;
 pub const TRANSLATE_POPUP_WIDTH: f32 = 316.0;
 pub const TRANSLATE_POPUP_HEIGHT: f32 = 322.0;
 pub const CONTEXT_MENU_WIDTH: f32 = 264.0;
@@ -49,9 +49,10 @@ pub const EXT_POPUP_WIDTH: f32 = 328.0;
 pub const EXT_POPUP_HEIGHT: f32 = 430.0;
 pub const TOOLTIP_WIDTH: f32 = 280.0;
 pub const TOOLTIP_HEIGHT: f32 = 32.0;
-pub const TOAST_POPUP_WIDTH: f32 = 376.0;
-pub const TOAST_CARD_HEIGHT: f32 = 96.0;
-pub const TOAST_GAP: f32 = 10.0;
+pub const TOAST_POPUP_WIDTH: f32 = 336.0;
+pub const TOAST_COMPACT_HEIGHT: f32 = 58.0;
+pub const TOAST_ACTION_HEIGHT: f32 = 86.0;
+pub const TOAST_GAP: f32 = 8.0;
 
 pub const TRANSLATE_LANG_OPTIONS: &[(&str, &str)] = &[
     ("es", "Español"),
@@ -734,8 +735,9 @@ impl Render for TabPreviewPopup {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT_PRIMARY))
-                                    .max_h(px(34.0))
                                     .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
                                     .child(tab.title),
                             )
                             .child(
@@ -787,6 +789,7 @@ impl Render for TabPreviewPopup {
                     })
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px(px(12.0))
                             .pt(px(4.0))
                             .pb(px(9.0))
@@ -1124,18 +1127,51 @@ impl Render for RamPopup {
     }
 }
 
-/// Sleek floating Workspaces switcher card.
+/// Sleek floating Workspaces switcher card with inline custom container tag editor.
 pub struct WorkspacesPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
+    tag_focus: gpui::FocusHandle,
 }
 
 impl WorkspacesPopup {
-    pub fn new(shell: WeakEntity<ZynknShell>) -> Self {
+    pub fn new(shell: WeakEntity<ZynknShell>, cx: &mut Context<Self>) -> Self {
         Self {
             shell,
             captured_hwnd: false,
+            tag_focus: cx.focus_handle(),
         }
+    }
+
+    fn handle_tag_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let _ = self.shell.update(cx, |s, cx| match key {
+            "enter" => s.save_ws_container_edit(cx),
+            "escape" => {
+                s.ws_editing_container = None;
+                s.ws_container_input.clear();
+                cx.notify();
+            }
+            "backspace" => {
+                s.ws_container_input.pop();
+                cx.notify();
+            }
+            _ if !ctrl && !event.keystroke.modifiers.alt => {
+                if let Some(ch) = event.keystroke.key_char.as_deref() {
+                    if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                        s.ws_container_input.push_str(ch);
+                        cx.notify();
+                    }
+                }
+            }
+            _ => {}
+        });
     }
 }
 
@@ -1145,27 +1181,35 @@ impl Render for WorkspacesPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
-        let (workspaces, active_ws, tabs) = shell_entity.read_with(cx, |s, _| {
-            (
-                s.state.workspaces.clone(),
-                s.state.active_workspace,
-                s.state.tabs.clone(),
-            )
-        });
+        let (workspaces, active_ws, tabs, editing_ws, tag_input, pal) =
+            shell_entity.read_with(cx, |s, _| {
+                (
+                    s.state.workspaces.clone(),
+                    s.state.active_workspace,
+                    s.state.tabs.clone(),
+                    s.ws_editing_container,
+                    s.ws_container_input.clone(),
+                    s.effective_palette(),
+                )
+            });
         let can_delete = workspaces.len() > 1;
         let sh_close = self.shell.clone();
         let sh_new = self.shell.clone();
+        let sh_save = self.shell.clone();
+        let tf_focus = self.tag_focus.clone();
 
         div()
             .size_full()
             .bg(rgba(0x00000000))
+            .track_focus(&self.tag_focus)
+            .on_key_down(cx.listener(Self::handle_tag_key))
             .child(
                 div()
                     .size_full()
                     .rounded(px(16.0))
-                    .bg(rgba(0x171920FA))
+                    .bg(rgb(pal.bg_panel))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(pal.border_strong))
                     .p(px(12.0))
                     .flex()
                     .flex_col()
@@ -1285,6 +1329,9 @@ impl Render for WorkspacesPopup {
                                     .when(!ws.incognito, |r| {
                                         let sh_c = self.shell.clone();
                                         let cur_c = ws.container.clone();
+                                        let cur_val = cur_c.clone();
+                                        let tf_btn = tf_focus.clone();
+                                        let is_ed = editing_ws == Some(ws_id);
                                         r.child(
                                             div()
                                                 .id(SharedString::from(format!(
@@ -1294,30 +1341,39 @@ impl Render for WorkspacesPopup {
                                                 .flex_shrink_0()
                                                 .on_mouse_down(
                                                     MouseButton::Left,
-                                                    move |_, _, cx| {
+                                                    move |_, window, cx| {
                                                         cx.stop_propagation();
+                                                        window.focus(&tf_btn, cx);
+                                                        let val = cur_val.clone();
                                                         let _ = sh_c.update(cx, |s, cx| {
-                                                            s.cycle_workspace_container(ws_id, cx);
+                                                            if s.ws_editing_container == Some(ws_id) {
+                                                                s.ws_editing_container = None;
+                                                                s.ws_container_input.clear();
+                                                            } else {
+                                                                s.ws_editing_container = Some(ws_id);
+                                                                s.ws_container_input = val;
+                                                            }
+                                                            cx.notify();
                                                         });
                                                     },
                                                 )
                                                 .px(px(6.0))
                                                 .py(px(2.0))
                                                 .rounded(px(6.0))
-                                                .bg(rgb(if cur_c.is_empty() {
-                                                    BG_PILL
+                                                .bg(rgb(if cur_c.is_empty() && !is_ed {
+                                                    pal.bg_pill
                                                 } else {
                                                     c
                                                 }))
                                                 .text_xs()
-                                                .text_color(rgb(if cur_c.is_empty() {
-                                                    TEXT_DIM
+                                                .text_color(rgb(if cur_c.is_empty() && !is_ed {
+                                                    pal.text_muted
                                                 } else {
                                                     0x0E0F12
                                                 }))
                                                 .cursor_pointer()
                                                 .child(if cur_c.is_empty() {
-                                                    "Aislar".to_string()
+                                                    "Etiqueta".to_string()
                                                 } else {
                                                     cur_c
                                                 }),
@@ -1361,6 +1417,104 @@ impl Render for WorkspacesPopup {
                                     })
                             })),
                     )
+                    .when_some(editing_ws, |el, ed_id| {
+                        let sh_presets = self.shell.clone();
+                        let tf_in = tf_focus.clone();
+                        let sh_save2 = sh_save.clone();
+                        el.child(
+                            div()
+                                .p(px(8.0))
+                                .rounded(px(10.0))
+                                .bg(rgb(pal.bg_root))
+                                .border_1()
+                                .border_color(rgb(pal.border_subtle))
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .id("wsp-ctr-input")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(26.0))
+                                                .px(px(8.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgb(pal.bg_pill))
+                                                .border_1()
+                                                .border_color(rgb(pal.border_strong))
+                                                .flex()
+                                                .items_center()
+                                                .text_xs()
+                                                .text_color(rgb(if tag_input.is_empty() {
+                                                    pal.text_dim
+                                                } else {
+                                                    pal.text_primary
+                                                }))
+                                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                                    window.focus(&tf_in, cx);
+                                                })
+                                                .child(if tag_input.is_empty() {
+                                                    "Ej: gaming, estudios…".to_string()
+                                                } else {
+                                                    format!("{tag_input}|")
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("wsp-ctr-save")
+                                                .h(px(26.0))
+                                                .px(px(9.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgb(0x34D399))
+                                                .flex()
+                                                .items_center()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(0x0E0F12))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    let _ = sh_save2.update(cx, |s, cx| {
+                                                        s.save_ws_container_edit(cx);
+                                                    });
+                                                })
+                                                .child("OK"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(4.0))
+                                        .children(
+                                            [("", "Estándar"), ("trabajo", "trabajo"), ("personal", "personal"), ("gaming", "gaming")]
+                                                .into_iter()
+                                                .map(|(slug, lbl)| {
+                                                    let sh_p = sh_presets.clone();
+                                                    div()
+                                                        .id(SharedString::from(format!("wsp-pre-{lbl}")))
+                                                        .px(px(7.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(rgb(pal.bg_pill))
+                                                        .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
+                                                        .text_xs()
+                                                        .text_color(rgb(pal.text_muted))
+                                                        .cursor_pointer()
+                                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                            let _ = sh_p.update(cx, |s, cx| {
+                                                                s.set_workspace_container_label(ed_id, slug, cx);
+                                                            });
+                                                        })
+                                                        .child(lbl)
+                                                }),
+                                        ),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("ws-pop-create")
@@ -3072,10 +3226,15 @@ impl Render for ToastPopup {
                     });
                 let bar_w = progress.map(|p| (TOAST_POPUP_WIDTH - 2.0) * p);
 
+                let card_h = if act_label.is_some() {
+                    TOAST_ACTION_HEIGHT
+                } else {
+                    TOAST_COMPACT_HEIGHT
+                };
                 div()
                     .w_full()
-                    .h(px(TOAST_CARD_HEIGHT))
-                    .rounded(px(12.0))
+                    .h(px(card_h))
+                    .rounded(px(11.0))
                     .bg(rgb(card_bg))
                     .border_1()
                     .border_color(rgb(border_col))
@@ -3087,9 +3246,9 @@ impl Render for ToastPopup {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .px(px(13.0))
-                            .pt(px(11.0))
-                            .pb(px(8.0))
+                            .px(px(11.0))
+                            .pt(px(8.0))
+                            .pb(px(6.0))
                             .flex()
                             .flex_col()
                             .justify_between()

@@ -588,13 +588,15 @@ fn normalize_cmp_path(p: &Path) -> String {
     stripped.trim_end_matches('\\').to_ascii_lowercase()
 }
 
-/// Returns true ONLY when `source_url` points strictly to `<profile_dir>/welcome.html`.
+/// Returns true ONLY when `source_url` points strictly to `<profile_dir>/welcome.html` or
+/// `<profile_dir>/onboarding.html`.
 pub fn is_trusted_welcome_source(source_url: &str, profile_dir: &Path) -> bool {
     let Some(src_path) = file_url_to_path(source_url) else {
         return false;
     };
-    let expected = profile_dir.join("welcome.html");
-    normalize_cmp_path(&src_path) == normalize_cmp_path(&expected)
+    let cmp = normalize_cmp_path(&src_path);
+    cmp == normalize_cmp_path(&profile_dir.join("welcome.html"))
+        || cmp == normalize_cmp_path(&profile_dir.join("onboarding.html"))
 }
 
 /// If `source_url` points strictly inside `<extensions_dir>/<ext_id>/`, returns `<ext_id>`.
@@ -966,6 +968,14 @@ mod security_tests {
         let exts = prof.join("extensions");
         assert!(is_trusted_welcome_source(
             "file:///C:/Users/Test/ZynkN/.zynkn-profile/welcome.html?step=2",
+            prof
+        ));
+        assert!(is_trusted_welcome_source(
+            "file:///C:/Users/Test/ZynkN/.zynkn-profile/onboarding.html?engine=WebView2",
+            prof
+        ));
+        assert!(!is_trusted_welcome_source(
+            "file:///C:/Users/Test/Downloads/onboarding.html",
             prof
         ));
         assert!(!is_trusted_welcome_source("https://evil.example/welcome.html", prof));

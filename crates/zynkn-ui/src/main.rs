@@ -27,7 +27,7 @@ mod win_dialogs;
 use bookmarks_popup::{BOOKMARKS_POPUP_WIDTH, BookmarksPopup};
 use shell_helpers::{char_to_byte_idx, ensure_welcome_page, error_log_path, extract_domain, favicon_element, format_onboarding_url, format_welcome_url, is_onboarding_url, is_welcome_url, load_cached_favicons, resolve_profile_dir, svg_icon_btn, window_control_btn, word_bounds_around};
 use shell_types::{AllPopupPlans, DockApp, KNOWN_SITES, KNOWN_TRANSLATE_CODES, PopupKind, PopupPlan, PopupSlot, SavedHistoryItem, SavedSession, SessionSnapshot, SuggestionAction, SuggestionItem, ToastAction, ToastItem, ToastSeverity, TooltipState, default_dock_apps, default_essentials, default_sync_url, load_saved_session, write_saved_session};
-use site_info_popup::{SITE_INFO_POPUP_HEIGHT, SITE_INFO_POPUP_WIDTH, SiteInfoPopup};
+use site_info_popup::{SITE_INFO_POPUP_WIDTH, SiteInfoPopup, site_info_popup_height};
 
 use command_palette::{
     CMD_PALETTE_HEIGHT, CMD_PALETTE_WIDTH, CommandPalettePopup, FIND_POPUP_HEIGHT,
@@ -50,7 +50,7 @@ CONTEXT_MENU_WIDTH, ContextMenuPopup,
     RAM_POPUP_WIDTH, RamPopup, SETTINGS_POPUP_HEIGHT, SETTINGS_POPUP_WIDTH,
     SETTINGS_SUBMENU_WIDTH, SIDE_PANEL_HEADER_H,
     SIDE_PANEL_WIDTH, SUG_CHROME_PAD, SUG_ROW_HEIGHT, SettingsPopup, SidePanelHeaderPopup,
-    SuggestionsPopup, TOAST_CARD_HEIGHT, TOAST_GAP, TOAST_POPUP_WIDTH, TOOLTIP_HEIGHT,
+    SuggestionsPopup, TOAST_ACTION_HEIGHT, TOAST_COMPACT_HEIGHT, TOAST_GAP, TOAST_POPUP_WIDTH, TOOLTIP_HEIGHT,
     TOOLTIP_WIDTH, TRANSLATE_POPUP_HEIGHT, TRANSLATE_POPUP_WIDTH, TabPreviewPopup, ToastPopup,
     TooltipPopup, TranslatePopup, WORKSPACES_POPUP_WIDTH, WorkspacesPopup,
 };
@@ -279,6 +279,11 @@ pub(crate) struct ZynknShell {
     pub(crate) site_info_popup_open: bool,
     popup_plans: AllPopupPlans,
     boot_hardware_accel: bool,
+    pub(crate) boot_doh_provider: zynkn_core::DohProvider,
+    pub(crate) boot_proxy_url: String,
+    pub(crate) site_info_show_qr: bool,
+    pub(crate) ws_editing_container: Option<WorkspaceId>,
+    pub(crate) ws_container_input: String,
     pending_restart: bool,
     pub(crate) toasts: Vec<ToastItem>,
     next_toast_id: u64,
@@ -408,6 +413,8 @@ impl ZynknShell {
     ) -> Self {
         let is_secondary_window = secondary_initial.is_some();
         let boot_hardware_accel = engine.boot_hardware_acceleration();
+        let boot_doh_provider = engine.boot_doh_provider();
+        let boot_proxy_url = engine.boot_proxy_url();
         let prof_for_v05 = resolve_profile_dir();
         let site_permissions = zynkn_engine::shared::SitePermissionsConfig::load(&prof_for_v05);
         engine.set_site_permissions(site_permissions.clone());
@@ -843,6 +850,11 @@ impl ZynknShell {
             site_info_popup_open: false,
             popup_plans: AllPopupPlans::default(),
             boot_hardware_accel,
+            boot_doh_provider,
+            boot_proxy_url,
+            site_info_show_qr: false,
+            ws_editing_container: None,
+            ws_container_input: String::new(),
             pending_restart: false,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -2616,8 +2628,78 @@ impl ZynknShell {
         cx.notify();
     }
 
+    pub(crate) fn set_workspace_container_label(
+        &mut self,
+        ws_id: WorkspaceId,
+        raw_label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let slug = zynkn_core::sanitize_container_slug(raw_label);
+        self.state.set_workspace_container(ws_id, &slug);
+        self.ws_editing_container = None;
+        self.ws_container_input.clear();
+        let ids: Vec<TabId> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws_id && !self.engine.has_live_browser(t.id))
+            .map(|t| t.id)
+            .collect();
+        for tid in ids {
+            self.engine.set_tab_container(tid, &slug);
+        }
+        self.session_dirty = true;
+        let msg = if slug.is_empty() {
+            "Perfil compartido (estándar)".to_string()
+        } else {
+            format!("Etiqueta aislada '{slug}' guardada (aplica a pestañas nuevas).")
+        };
+        self.push_toast(
+            ToastSeverity::Info,
+            "Contenedor actualizado",
+            msg,
+            None,
+            Some(Duration::from_secs(4)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn save_ws_container_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws_id) = self.ws_editing_container {
+            let raw = self.ws_container_input.clone();
+            self.set_workspace_container_label(ws_id, &raw, cx);
+        }
+    }
+
     pub(crate) fn needs_gpu_restart(&self) -> bool {
         self.network_cfg.hardware_acceleration != self.boot_hardware_accel
+    }
+
+    pub(crate) fn needs_doh_restart(&self) -> bool {
+        self.network_cfg.doh_provider != self.boot_doh_provider
+    }
+
+    pub(crate) fn needs_proxy_restart(&self) -> bool {
+        self.network_cfg.proxy_url.trim() != self.boot_proxy_url.trim()
+    }
+
+    pub(crate) fn pending_restart_reasons(&self) -> Vec<&'static str> {
+        let mut r = Vec::new();
+        if self.needs_gpu_restart() {
+            r.push("Aceleración GPU");
+        }
+        if self.needs_doh_restart() {
+            r.push("DNS sobre HTTPS");
+        }
+        if self.needs_proxy_restart() {
+            r.push("Proxy");
+        }
+        r
+    }
+
+    pub(crate) fn needs_engine_restart(&self) -> bool {
+        self.needs_gpu_restart() || self.needs_doh_restart() || self.needs_proxy_restart()
     }
 
     pub(crate) fn push_toast(
@@ -6718,7 +6800,8 @@ impl ZynknShell {
 
         // Floating Workspaces Switcher Card — anchored under the Workspace button!
         let ws = if self.workspaces_popup_open && !minimized {
-            let lh = 104.0 + self.state.workspaces.len().min(6) as f32 * 52.0;
+            let ed_extra = if self.ws_editing_container.is_some() { 76.0 } else { 0.0 };
+            let lh = 104.0 + self.state.workspaces.len().min(6) as f32 * 52.0 + ed_extra;
             make_plan(8.0, TAB_STRIP_HEIGHT + 4.0, WORKSPACES_POPUP_WIDTH, lh)
         } else {
             PopupPlan::default()
@@ -6883,8 +6966,12 @@ impl ZynknShell {
         // Smart top-right Toast positioning: shifts neatly left when any right-side popup is open
         // so notifications NEVER cover Ajustes, Marcadores, Descargas, Extensiones, or Ctrl+F!
         let toast = if !minimized && !self.toasts.is_empty() {
-            let n = self.toasts.len().min(3) as f32;
-            let th = n * TOAST_CARD_HEIGHT + (n - 1.0).max(0.0) * TOAST_GAP;
+            let visible: Vec<_> = self.toasts.iter().take(3).collect();
+            let th: f32 = visible
+                .iter()
+                .map(|t| if t.action.is_some() { TOAST_ACTION_HEIGHT } else { TOAST_COMPACT_HEIGHT })
+                .sum::<f32>()
+                + (visible.len().saturating_sub(1) as f32) * TOAST_GAP;
             let right_occupied = if self.settings_popup_open {
                 let sw = if self.settings_submenu_open {
                     SETTINGS_POPUP_WIDTH + SETTINGS_SUBMENU_WIDTH + 8.0
@@ -6934,9 +7021,28 @@ impl ZynknShell {
         };
 
         let site_info = if !minimized && self.site_info_popup_open {
+            let (af_cnt, has_perms) = self
+                .state
+                .active_tab()
+                .map(|t| {
+                    let dom = extract_domain(&t.url).to_ascii_lowercase();
+                    let locked = self.vault_master_enabled && !self.vault_unlocked;
+                    let cnt = if locked {
+                        0
+                    } else {
+                        zynkn_engine::vault::matching_vault_entries(&self.vault_entries, &t.url).len()
+                    };
+                    let hp = self
+                        .seen_permissions
+                        .iter()
+                        .any(|(d, _)| d.eq_ignore_ascii_case(&dom));
+                    (cnt, hp)
+                })
+                .unwrap_or((0, false));
+            let sh = site_info_popup_height(af_cnt, self.site_info_show_qr, has_perms);
             let lx = 118.0_f32.min((vp_w - SITE_INFO_POPUP_WIDTH - 12.0).max(12.0));
             let ly = (chrome_h + 4.0).max(8.0);
-            make_plan(lx, ly, SITE_INFO_POPUP_WIDTH, SITE_INFO_POPUP_HEIGHT)
+            make_plan(lx, ly, SITE_INFO_POPUP_WIDTH, sh)
         } else {
             PopupPlan::default()
         };
@@ -9584,7 +9690,7 @@ fn spawn_popup_by_kind(
         PopupKind::Set => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| SettingsPopup::new(w))),
         PopupKind::Bm => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|cx| BookmarksPopup::new(w, cx))),
         PopupKind::Ram => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| RamPopup::new(w))),
-        PopupKind::Ws => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| WorkspacesPopup::new(w))),
+        PopupKind::Ws => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|cx| WorkspacesPopup::new(w, cx))),
         PopupKind::Tr => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| TranslatePopup::new(w))),
         PopupKind::Ctx => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| ContextMenuPopup::new(w))),
         PopupKind::Dl => spawn_popup_window(weak.clone(), opts, kind, cx, |w, c| c.new(|_| DownloadsPopup::new(w))),

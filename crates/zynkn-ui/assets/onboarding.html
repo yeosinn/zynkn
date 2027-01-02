@@ -113,7 +113,7 @@
   .panel {
     width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center;
     transition: opacity 0.36s cubic-bezier(.22,1,.36,1), transform 0.36s cubic-bezier(.22,1,.36,1);
-    max-height: 100%;
+    max-height: 100%; overflow-y: auto; padding: 6px 4px;
   }
   .panel.hidden {
     opacity: 0; transform: translateY(18px) scale(0.985);
@@ -473,7 +473,7 @@
           <path d="M51 6L52.8 11.2L58 13L52.8 14.8L51 20L49.2 14.8L44 13L49.2 11.2L51 6Z" fill="#FFF5DC"/>
         </svg>
       </div>
-      <span>ZynkN <span style="color:var(--dim);font-weight:500;">v0.3.7</span></span>
+      <span>ZynkN <span style="color:var(--dim);font-weight:500;">v0.8.1</span></span>
     </div>
     <nav class="nav-pills" id="navPills" aria-label="Pasos del tutorial"></nav>
     <button class="skip-btn" id="btnSkip" type="button">Saltar</button>
@@ -490,17 +490,17 @@
         <div class="video-badge"><span class="live-dot"></span><span>Tráiler oficial</span></div>
         <button class="mute-btn" id="btnMute" type="button">Activar sonido</button>
         <div class="video-fallback" id="videoFallback">
-          <strong style="font-size:17px;">ZynkN v0.3.3</strong>
+          <strong style="font-size:17px;">ZynkN v0.8.1</strong>
           <span style="font-size:13px;color:#cbd5e1;">Tráiler local no encontrado. Puedes verlo online.</span>
           <button class="btn btn-ghost btn-sm" id="btnOpenOnlineTrailer" type="button" style="color:#fff;">Abrir tráiler online</button>
         </div>
       </div>
       <div class="ticker">
-        <span class="tchip"><strong>~19 MB</strong> UI nativa Rust</span>
-        <span class="tchip"><strong>12 MB</strong> instalador ligero</span>
-        <span class="tchip"><strong>11</strong> extensiones con popup</span>
+        <span class="tchip"><strong>~20 MB</strong> UI nativa Rust</span>
+        <span class="tchip"><strong>13.9 MB</strong> instalador ligero</span>
+        <span class="tchip"><strong>20</strong> extensiones + .user.js</span>
         <span class="tchip"><strong>6</strong> temas en vivo</span>
-        <span class="tchip"><strong>H.264 · AAC · DRM</strong> nativo</span>
+        <span class="tchip"><strong>Anti-Phishing</strong> 3 capas local</span>
       </div>
     </section>
 
@@ -684,13 +684,14 @@
         </div>
         <div class="fcard wide">
           <h3>DNS sobre HTTPS (DoH · aplica al reiniciar)</h3>
-          <p>Cifra tus consultas DNS. En <strong>Ajustes → Privacidad y Red</strong> también tienes Proxy y detector de Cloudflare WARP.</p>
+          <p>Cifra tus consultas DNS. Tras cambiarlo, pulsa <strong>Reiniciar ahora</strong> en <strong>Ajustes → Privacidad y Red</strong> y verifícalo con <code>1.1.1.1/help</code>.</p>
           <div class="doh-row" id="dohList">
             <button class="doh-btn" data-doh="auto">Automático</button>
             <button class="doh-btn" data-doh="cloudflare">Cloudflare (1.1.1.1)</button>
+            <button class="doh-btn" data-doh="cloudflare_security">Cloudflare Seguridad (1.1.1.2)</button>
             <button class="doh-btn" data-doh="quad9">Quad9 (Seguridad)</button>
             <button class="doh-btn" data-doh="adguard">AdGuard DNS</button>
-            <span class="radar-pill" id="radarPill">● Escudo activo · 0 simulados</span>
+            <span class="radar-pill" id="radarPill">● Escudo activo · 100 % local</span>
           </div>
         </div>
       </div>
@@ -708,8 +709,8 @@
       <div class="try-grid">
         <div class="try-card" id="tryExt">
           <div>
-            <div class="try-top"><h3>🧩 11 Extensiones con popup</h3><span class="try-badge" id="bExt">Probar</span></div>
-            <p>Abre el menú Puzzle junto a la estrella: <em>YouTube Zen</em>, <em>Audio Booster 200%</em>, <em>Pomodoro</em>, <em>Notas</em> y más.</p>
+            <div class="try-top"><h3>🧩 20 Extensiones + .user.js</h3><span class="try-badge" id="bExt">Probar</span></div>
+            <p>Abre el menú Puzzle junto a la estrella: <em>YouTube Zen</em>, <em>Audio Booster 200%</em>, <em>Tienda integrada</em> y soporte Userscripts.</p>
           </div>
           <button class="try-action" id="btnTryExt" type="button">Abrir Extensiones reales</button>
         </div>
@@ -744,13 +745,13 @@
       <p class="lead">Funciona 100 % local sin cuenta, o sincroniza tus marcadores y espacios con <strong>Account Hub</strong>.</p>
       <div class="ready-card">
         <div class="kbd-grid">
-          <div class="kitem"><span class="kbd">Ctrl+L</span>Buscar / URL</div>
-          <div class="kitem"><span class="kbd">Ctrl+T / W</span>Abrir / cerrar</div>
-          <div class="kitem"><span class="kbd">Ctrl+N</span>Nueva ventana</div>
+          <div class="kitem"><span class="kbd">Ctrl+K</span>Paleta de comandos</div>
+          <div class="kitem"><span class="kbd">Ctrl+Alt+R</span>Modo Lectura</div>
+          <div class="kitem"><span class="kbd">Ctrl+H</span>Historial</div>
           <div class="kitem"><span class="kbd">Ctrl+Shift+C</span>Modo compacto</div>
           <div class="kitem"><span class="kbd">Ctrl+Ruleta</span>Zoom por sitio</div>
           <div class="kitem"><span class="kbd">Alt+Clic</span>Peek / Glance</div>
-          <div class="kitem"><span class="kbd">F12</span>DevTools</div>
+          <div class="kitem"><span class="kbd">Ctrl+N</span>Nueva ventana</div>
           <div class="kitem"><span class="kbd">Esc</span>Cerrar panel</div>
         </div>
         <div class="btn-group">
@@ -991,17 +992,15 @@
   bindSwitch(swHttps, 'https', 'https_only');
   bindSwitch(swSleep, 'sleep', 'auto_sleep');
 
-  // Subtle radar ticker on Act 6
-  let simBlocked = 14;
+  // Clear status indicator on Act 6 (no fake random counter)
   const radarPill = document.getElementById('radarPill');
-  setInterval(() => {
-    if (step === 5 && state.shield) {
-      simBlocked += 1 + (Math.random() > 0.6 ? 1 : 0);
-      radarPill.textContent = `● Escudo activo · ${simBlocked} bloqueos demo`;
-    } else if (!state.shield) {
-      radarPill.textContent = '○ Escudo pausado';
-    }
-  }, 1600);
+  function syncRadarPill() {
+    radarPill.textContent = state.shield
+      ? '● Escudo activo · 100 % local (sin telemetría)'
+      : '○ Escudo pausado';
+  }
+  syncRadarPill();
+  swShield.addEventListener('click', syncRadarPill);
 
   // Act 4 Import
   document.getElementById('btnOpenImport').addEventListener('click', () => sendToHost({ type: 'open_import' }));

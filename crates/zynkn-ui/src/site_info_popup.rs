@@ -11,13 +11,24 @@ use raw_window_handle::HasWindowHandle;
 use zynkn_engine::NativeParentHandle;
 
 pub const SITE_INFO_POPUP_WIDTH: f32 = 316.0;
-pub const SITE_INFO_POPUP_HEIGHT: f32 = 432.0;
+
+pub fn site_info_popup_height(matches: usize, show_qr: bool, has_perms: bool) -> f32 {
+    let mut h = 326.0_f32;
+    if show_qr {
+        h += 136.0;
+    } else if matches > 0 {
+        h += (matches.min(2) as f32) * 38.0;
+    }
+    if has_perms {
+        h += 22.0;
+    }
+    h
+}
 
 pub struct SiteInfoPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
     confirm_allow_phish: bool,
-    show_qr: bool,
 }
 
 impl SiteInfoPopup {
@@ -26,7 +37,6 @@ impl SiteInfoPopup {
             shell,
             captured_hwnd: false,
             confirm_allow_phish: false,
-            show_qr: false,
         }
     }
 }
@@ -61,6 +71,7 @@ impl Render for SiteInfoPopup {
             perms,
             vault_matches,
             vault_locked,
+            show_qr,
         ) = shell_entity.read_with(cx, |s, _| {
             let tab_url = s
                 .state
@@ -90,7 +101,7 @@ impl Render for SiteInfoPopup {
                     .map(|e| (e.id, e.username.clone()))
                     .collect()
             };
-            (tab_url, dom, pal, accent, blk, pru, ul, tr, ps, matches, locked)
+            (tab_url, dom, pal, accent, blk, pru, ul, tr, ps, matches, locked, s.site_info_show_qr)
         });
 
         let lower = url.to_ascii_lowercase();
@@ -134,8 +145,8 @@ impl Render for SiteInfoPopup {
         let sh_allow = self.shell.clone();
         let sh_priv = self.shell.clone();
         let confirming = self.confirm_allow_phish;
-        let show_qr = self.show_qr;
         let can_site_actions = !is_internal && !domain.is_empty();
+        let sh_qr_toggle = self.shell.clone();
         let sh_qr_export = self.shell.clone();
         let qr_url_export = url.clone();
         let sh_autofill = self.shell.clone();
@@ -149,7 +160,7 @@ impl Render for SiteInfoPopup {
             .p(px(14.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .overflow_hidden()
             // Header
             .child(
@@ -444,10 +455,12 @@ impl Render for SiteInfoPopup {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(if show_qr { 0x0E0F12 } else { text_main }))
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_qr = !this.show_qr;
-                                    cx.notify();
-                                }))
+                                .on_click(move |_, _, cx| {
+                                    let _ = sh_qr_toggle.update(cx, |s, cx| {
+                                        s.site_info_show_qr = !s.site_info_show_qr;
+                                        cx.notify();
+                                    });
+                                })
                                 .child(if show_qr { "Ocultar QR" } else { "QR offline" }),
                         )
                         .when(show_qr, |row| {
@@ -535,7 +548,6 @@ impl Render for SiteInfoPopup {
             // Bottom action button
             .child(
                 div()
-                    .mt_auto()
                     .id("si-open-priv")
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         let _ = sh_priv.update(cx, |s, cx| {

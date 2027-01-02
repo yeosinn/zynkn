@@ -866,6 +866,14 @@ impl CefEngine {
         true
     }
 
+    pub fn boot_doh_provider(&self) -> zynkn_core::DohProvider {
+        zynkn_core::DohProvider::Auto
+    }
+
+    pub fn boot_proxy_url(&self) -> String {
+        String::new()
+    }
+
     pub fn suspend_tab(&self, _tab_id: TabId) {}
 
     pub fn resume_tab(&self, _tab_id: TabId) {}

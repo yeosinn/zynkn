@@ -580,6 +580,20 @@ impl WebView2Engine {
             .unwrap_or(true)
     }
 
+    pub fn boot_doh_provider(&self) -> zynkn_core::DohProvider {
+        self.shared
+            .lock()
+            .map(|s| s.net_cfg_snapshot.doh_provider)
+            .unwrap_or_default()
+    }
+
+    pub fn boot_proxy_url(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.net_cfg_snapshot.proxy_url.clone())
+            .unwrap_or_default()
+    }
+
     /// Suspends a hidden tab via `ICoreWebView2_3::TrySuspend()` so JS timers freeze and memory
     /// can be paged out without losing DOM/scroll state or requiring a reload on switch.
     pub fn suspend_tab(&self, tab_id: TabId) {

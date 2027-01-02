@@ -1158,7 +1158,91 @@ fn render_privacy(
                                         .cursor_pointer()
                                         .child(prov.label())
                                 })),
-                        ),
+                        )
+                        .child({
+                            let pending = shell.needs_doh_restart();
+                            let check_url = match shell.boot_doh_provider {
+                                zynkn_core::DohProvider::Quad9 => "https://on.quad9.net/",
+                                _ => "https://1.1.1.1/help",
+                            };
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .pt(px(4.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if pending { 0xFBBF24 } else { TEXT_DIM }))
+                                                .child(if pending {
+                                                    format!(
+                                                        "Activo ahora: {} → Pendiente: {} (reinicia para aplicar)",
+                                                        shell.boot_doh_provider.label(),
+                                                        shell.network_cfg.doh_provider.label()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Activo en esta sesión: {}",
+                                                        shell.boot_doh_provider.label()
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .when(pending, |r| {
+                                                    r.child(
+                                                        div()
+                                                            .id("doh-restart-now")
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(rgb(0xF59E0B))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(0x111318))
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                                s.request_restart(cx);
+                                                            }))
+                                                            .child("Reiniciar ahora"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id("doh-verify-btn")
+                                                        .px(px(10.0))
+                                                        .py(px(5.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(rgb(BG_PILL))
+                                                        .border_1()
+                                                        .border_color(rgb(BORDER_SUBTLE))
+                                                        .text_xs()
+                                                        .text_color(rgb(TEXT_PRIMARY))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                                            s.open_url_in_new_tab(check_url, cx);
+                                                        }))
+                                                        .child("Comprobar DoH"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_DIM))
+                                        .child("Nota: En modo Automático se usa el DNS de Windows. Una VPN o firewall puede imponerse al DoH del navegador."),
+                                )
+                        }),
                 )
                 .child(
                     div()
