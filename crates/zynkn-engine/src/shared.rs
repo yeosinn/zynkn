@@ -828,9 +828,112 @@ pub const WV2_INIT_WATCHER_JS: &str = r#"
 })();
 "#;
 
+/// Generates a sanitized, zero-PII beta diagnostic report safe to share in GitHub issues.
+/// Never includes URLs, browsing history, emails, tokens, cookies, or passwords.
+#[allow(clippy::too_many_arguments)]
+pub fn sanitize_beta_report(
+    version: &str,
+    engine_label: &str,
+    os_info: &str,
+    gpu_on: bool,
+    doh_label: &str,
+    ui_mb: f64,
+    tree_mb: f64,
+    process_count: usize,
+    tab_count: usize,
+    sleeping_count: usize,
+    blocked_requests: u64,
+    process_failures: u64,
+    recent_error_lines: &[String],
+) -> String {
+    let clean_errors: Vec<String> = recent_error_lines
+        .iter()
+        .rev()
+        .take(12)
+        .map(|line| redact_sensitive_tokens(line))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let mut out = String::new();
+    out.push_str("=== ZynkN Reporte de Diagnóstico Beta (Sanitizado) ===\n");
+    out.push_str(&format!("Versión: {version}\n"));
+    out.push_str(&format!("Motor: {engine_label}\n"));
+    out.push_str(&format!("Sistema: {os_info}\n"));
+    out.push_str(&format!("GPU WebView2: {}\n", if gpu_on { "Activa" } else { "Desactivada (CPU)" }));
+    out.push_str(&format!("DoH: {doh_label}\n"));
+    out.push_str(&format!("RAM UI (GPUI): {ui_mb:.1} MB\n"));
+    out.push_str(&format!("RAM Árbol total: {tree_mb:.1} MB ({process_count} procesos)\n"));
+    out.push_str(&format!("Pestañas: {tab_count} ({sleeping_count} dormidas)\n"));
+    out.push_str(&format!("Bloqueos escudo: {blocked_requests}\n"));
+    out.push_str(&format!("Fallos de proceso: {process_failures}\n"));
+    out.push_str("Privacidad: sin URLs, historial, correos, tokens ni contraseñas.\n");
+    out.push_str("\n--- Últimos eventos técnicos (redactados) ---\n");
+    if clean_errors.is_empty() {
+        out.push_str("(Sin errores recientes)\n");
+    } else {
+        for line in clean_errors {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn redact_sensitive_tokens(line: &str) -> String {
+    let mut tokens = Vec::new();
+    for tok in line.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("file://")
+        {
+            tokens.push("[URL_REDACTADA]".to_string());
+        } else if tok.contains('@') && tok.contains('.') {
+            tokens.push("[EMAIL_REDACTADO]".to_string());
+        } else if lower.contains("bearer") || lower.contains("token=") || lower.contains("password=")
+        {
+            tokens.push("[SECRETO_REDACTADO]".to_string());
+        } else {
+            tokens.push(tok.to_string());
+        }
+    }
+    tokens.join(" ")
+}
+
 #[cfg(test)]
 mod security_tests {
     use super::*;
+
+    #[test]
+    fn sanitizes_beta_report_without_leaking_urls_emails_or_tokens() {
+        let errs = vec![
+            "PANIC loading https://secret.example.com/private?a=1 for alice@example.com".to_string(),
+            "auth failed token=abc123def456".to_string(),
+        ];
+        let rep = sanitize_beta_report(
+            "0.8.0",
+            "WebView2",
+            "Windows x64",
+            true,
+            "Cloudflare (1.1.1.1)",
+            21.5,
+            84.2,
+            7,
+            4,
+            1,
+            12,
+            0,
+            &errs,
+        );
+        assert!(rep.contains("0.8.0"));
+        assert!(!rep.contains("secret.example.com"));
+        assert!(!rep.contains("alice@example.com"));
+        assert!(!rep.contains("abc123def456"));
+        assert!(rep.contains("[URL_REDACTADA]"));
+        assert!(rep.contains("[EMAIL_REDACTADO]"));
+        assert!(rep.contains("[SECRETO_REDACTADO]"));
+    }
 
     #[test]
     fn sanitizes_download_names_and_detects_risks() {

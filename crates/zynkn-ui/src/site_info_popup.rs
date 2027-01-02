@@ -11,12 +11,13 @@ use raw_window_handle::HasWindowHandle;
 use zynkn_engine::NativeParentHandle;
 
 pub const SITE_INFO_POPUP_WIDTH: f32 = 316.0;
-pub const SITE_INFO_POPUP_HEIGHT: f32 = 352.0;
+pub const SITE_INFO_POPUP_HEIGHT: f32 = 432.0;
 
 pub struct SiteInfoPopup {
     shell: WeakEntity<ZynknShell>,
     captured_hwnd: bool,
     confirm_allow_phish: bool,
+    show_qr: bool,
 }
 
 impl SiteInfoPopup {
@@ -25,6 +26,7 @@ impl SiteInfoPopup {
             shell,
             captured_hwnd: false,
             confirm_allow_phish: false,
+            show_qr: false,
         }
     }
 }
@@ -57,6 +59,8 @@ impl Render for SiteInfoPopup {
             ultra_lite,
             auto_tr,
             perms,
+            vault_matches,
+            vault_locked,
         ) = shell_entity.read_with(cx, |s, _| {
             let tab_url = s
                 .state
@@ -76,7 +80,17 @@ impl Render for SiteInfoPopup {
                 .filter(|(d, _)| d.eq_ignore_ascii_case(&dom_key))
                 .map(|(_, k)| k.clone())
                 .collect();
-            (tab_url, dom, pal, accent, blk, pru, ul, tr, ps)
+            let locked = s.vault_master_enabled && !s.vault_unlocked;
+            let matches: Vec<(u64, String)> = if locked {
+                Vec::new()
+            } else {
+                zynkn_engine::vault::matching_vault_entries(&s.vault_entries, &tab_url)
+                    .into_iter()
+                    .take(2)
+                    .map(|e| (e.id, e.username.clone()))
+                    .collect()
+            };
+            (tab_url, dom, pal, accent, blk, pru, ul, tr, ps, matches, locked)
         });
 
         let lower = url.to_ascii_lowercase();
@@ -120,7 +134,11 @@ impl Render for SiteInfoPopup {
         let sh_allow = self.shell.clone();
         let sh_priv = self.shell.clone();
         let confirming = self.confirm_allow_phish;
+        let show_qr = self.show_qr;
         let can_site_actions = !is_internal && !domain.is_empty();
+        let sh_qr_export = self.shell.clone();
+        let qr_url_export = url.clone();
+        let sh_autofill = self.shell.clone();
 
         div()
             .size_full()
@@ -402,6 +420,107 @@ impl Render for SiteInfoPopup {
                                 }),
                         ),
                 )
+            })
+            // Safe HTTPS exact-origin vault autofill + Offline QR code row
+            .when(can_site_actions, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("si-toggle-qr")
+                                .flex_1()
+                                .h(px(28.0))
+                                .px(px(8.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(if show_qr { accent } else { bg_sub }))
+                                .border_1()
+                                .border_color(rgb(if show_qr { accent } else { pal.border_subtle }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if show_qr { 0x0E0F12 } else { text_main }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_qr = !this.show_qr;
+                                    cx.notify();
+                                }))
+                                .child(if show_qr { "Ocultar QR" } else { "QR offline" }),
+                        )
+                        .when(show_qr, |row| {
+                            row.child(
+                                div()
+                                    .id("si-save-qr-svg")
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(bg_sub))
+                                    .border_1()
+                                    .border_color(rgb(pal.border_subtle))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(rgb(text_muted))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let u = qr_url_export.clone();
+                                        let _ = sh_qr_export.update(cx, |s, cx| {
+                                            s.export_qr_svg(&u, cx);
+                                        });
+                                    })
+                                    .child("Guardar SVG"),
+                            )
+                        }),
+                )
+            })
+            .when(show_qr && can_site_actions, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .child(crate::flagship_views::render_qr_matrix_card(&url, 3.0)),
+                )
+            })
+            .when(!show_qr && is_https && !vault_locked && !vault_matches.is_empty(), |el| {
+                el.children(vault_matches.into_iter().map(|(eid, uname)| {
+                    let sh_af = sh_autofill.clone();
+                    div()
+                        .id(SharedString::from(format!("si-af-{eid}")))
+                        .h(px(30.0))
+                        .px(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(rgba((0x34D399 << 8) | 0x1E))
+                        .border_1()
+                        .border_color(rgba((0x34D399 << 8) | 0x77))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let _ = sh_af.update(cx, |s, cx| {
+                                s.autofill_active_tab(eid, cx);
+                                s.site_info_popup_open = false;
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(text_main))
+                                .truncate()
+                                .child(SharedString::from(format!("Rellenar: {uname}"))),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x34D399))
+                                .child("HTTPS ✓"),
+                        )
+                }))
             })
             // Permissions seen on this domain
             .when(!perms.is_empty(), |el| {

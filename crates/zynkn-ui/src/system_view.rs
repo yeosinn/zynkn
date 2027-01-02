@@ -124,6 +124,82 @@ pub(crate) fn render_system_dashboard(
                 ))
                 .child(stat_tile("Bloqueos escudo", format!("{blocked}"), 0xA78BFA)),
         )
+        // Live 60-point RAM Sparkline (UI + WebView2)
+        .child({
+            let hist = &shell.ram_history;
+            let peak = hist
+                .iter()
+                .map(|(u, e)| u + e)
+                .fold(120.0_f32, f32::max);
+            let latest_txt = hist
+                .last()
+                .map(|(u, e)| format!("UI {:.0} MB · WebView2 {:.0} MB (máx {:.0} MB)", u, e, peak))
+                .unwrap_or_else(|| "Recogiendo muestras…".to_string());
+            panel_card()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child("Histórico de RAM (últimos 60 s)"),
+                        )
+                        .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(latest_txt)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(64.0))
+                        .px(px(6.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(BG_PILL))
+                        .flex()
+                        .items_end()
+                        .gap(px(2.0))
+                        .children((0..hist.len()).map(|i| {
+                            let (u, e) = hist[i];
+                            let total = (u + e).max(1.0);
+                            let h_total = ((total / peak) * 50.0).clamp(3.0, 52.0);
+                            let h_ui = ((u / total) * h_total).clamp(2.0, h_total);
+                            let h_eng = (h_total - h_ui).max(0.0);
+                            div()
+                                .flex_1()
+                                .min_w(px(2.0))
+                                .flex()
+                                .flex_col()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(h_eng))
+                                        .rounded_t(px(1.5))
+                                        .bg(rgb(0x38BDF8)),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(h_ui))
+                                        .bg(rgb(0x34D399)),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .text_xs()
+                        .text_color(rgb(TEXT_DIM))
+                        .child("■ Verde: UI nativa (GPUI)")
+                        .child("■ Azul: Motor WebView2"),
+                )
+        })
         // Exclusive ZynkN v0.6.0 Power Suite: RAM Budget, Auto Game Mode, Audio Ducking, X-Ray, Tab Router
         .child(crate::power_features::render_power_controls(shell, accent, cx))
         // Eco Mode + Copy Diagnostic
@@ -187,6 +263,20 @@ pub(crate) fn render_system_dashboard(
                                 .cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| s.copy_system_diagnostic(cx)))
                                 .child("Copiar diagnóstico completo"),
+                        )
+                        .child(
+                            div()
+                                .id("sys-export-beta")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(BG_PILL))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|s, _, _, cx| s.export_beta_report(cx)))
+                                .child("Exportar reporte beta"),
                         )
                         .child(
                             div()

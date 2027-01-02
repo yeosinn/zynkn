@@ -247,6 +247,8 @@ impl CefEngine {
         }
     }
 
+    pub fn set_tab_container(&mut self, _tab_id: TabId, _container: &str) {}
+
     pub fn set_active_bounds(&mut self, bounds: SurfaceBounds) {
         if self.last_bounds == bounds {
             return;

@@ -1268,7 +1268,12 @@ impl Render for WorkspacesPopup {
                                                 div()
                                                     .text_xs()
                                                     .text_color(rgb(TEXT_DIM))
-                                                    .child(if ws_sleep > 0 {
+                                                    .child(if !ws.container.is_empty() {
+                                                        format!(
+                                                            "{} · {ws_tabs} pestañas",
+                                                            ws.container.to_ascii_uppercase()
+                                                        )
+                                                    } else if ws_sleep > 0 {
                                                         format!(
                                                             "{ws_tabs} pestañas · {ws_sleep} reposo"
                                                         )
@@ -1277,6 +1282,47 @@ impl Render for WorkspacesPopup {
                                                     }),
                                             ),
                                     )
+                                    .when(!ws.incognito, |r| {
+                                        let sh_c = self.shell.clone();
+                                        let cur_c = ws.container.clone();
+                                        r.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "wsp-ctr-{}",
+                                                    ws_id.0
+                                                )))
+                                                .flex_shrink_0()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let _ = sh_c.update(cx, |s, cx| {
+                                                            s.cycle_workspace_container(ws_id, cx);
+                                                        });
+                                                    },
+                                                )
+                                                .px(px(6.0))
+                                                .py(px(2.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgb(if cur_c.is_empty() {
+                                                    BG_PILL
+                                                } else {
+                                                    c
+                                                }))
+                                                .text_xs()
+                                                .text_color(rgb(if cur_c.is_empty() {
+                                                    TEXT_DIM
+                                                } else {
+                                                    0x0E0F12
+                                                }))
+                                                .cursor_pointer()
+                                                .child(if cur_c.is_empty() {
+                                                    "Aislar".to_string()
+                                                } else {
+                                                    cur_c
+                                                }),
+                                        )
+                                    })
                                     .when(is_active, |r| {
                                         r.child(icons::icon(icons::CHECK, 14.0, c))
                                     })

@@ -17,6 +17,7 @@ pub(crate) enum SettingsSection {
     Privacy,
     Passwords,
     Bookmarks,
+    History,
     Extensions,
     Downloads,
     Dock,
@@ -37,6 +38,7 @@ impl SettingsSection {
         Self::Passwords,
         Self::Import,
         Self::Bookmarks,
+        Self::History,
         Self::Extensions,
         Self::Downloads,
         Self::System,
@@ -53,6 +55,7 @@ impl SettingsSection {
             Self::Passwords => "Contraseñas",
             Self::Import => "Importar datos",
             Self::Bookmarks => "Marcadores",
+            Self::History => "Historial",
             Self::Extensions => "Extensiones",
             Self::Downloads => "Descargas",
             Self::Sync => "Account Hub",
@@ -71,6 +74,7 @@ impl SettingsSection {
             Self::Passwords => icons::KEY,
             Self::Import => icons::EXTERNAL_LINK,
             Self::Bookmarks => icons::BOOKMARK,
+            Self::History => icons::ROTATE_CCW,
             Self::Extensions => icons::PUZZLE,
             Self::Downloads => icons::DOWNLOAD,
             Self::Sync => icons::USER,
@@ -249,8 +253,9 @@ pub(crate) fn render_settings_page(
         SettingsSection::Passwords => render_passwords(shell, accent, cx).into_any_element(),
         SettingsSection::Import => render_import(shell, accent, cx).into_any_element(),
         SettingsSection::Bookmarks => crate::system_view::render_bookmarks_manager(shell, accent, cx).into_any_element(),
+        SettingsSection::History => crate::flagship_views::render_history_full_view(shell, accent, cx).into_any_element(),
         SettingsSection::Extensions => render_extensions(shell, accent, cx).into_any_element(),
-        SettingsSection::Downloads => render_downloads(shell, accent, cx).into_any_element(),
+        SettingsSection::Downloads => crate::flagship_views::render_downloads_full_view(shell, accent, cx).into_any_element(),
         SettingsSection::Sync => render_sync(shell, accent, cx).into_any_element(),
         SettingsSection::System => crate::system_view::render_system_dashboard(shell, accent, cx).into_any_element(),
         SettingsSection::Ai => crate::system_view::render_ai_sidecar(shell, accent, cx).into_any_element(),
@@ -2507,241 +2512,6 @@ fn render_extensions(
                     ),
             )
         })
-}
-
-fn render_downloads(
-    shell: &ZynknShell,
-    accent: u32,
-    cx: &mut Context<ZynknShell>,
-) -> impl IntoElement {
-    let dl_dir = shell.downloads_dir.clone();
-    let dl_dir_open = dl_dir.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            card().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(format!("Carpeta: {dl_dir}")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id("sdl-pick-dir")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.pick_downloads_folder(cx);
-                                    }))
-                                    .h(px(28.0))
-                                    .px(px(10.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgba((accent << 8) | 0x2A))
-                                    .hover(|s| s.bg(rgba((accent << 8) | 0x44)))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .cursor_pointer()
-                                    .child(icons::icon(icons::FOLDER, 12.5, accent))
-                                    .child("Cambiar"),
-                            )
-                            .child(
-                                div()
-                                    .id("sdl-open-dir")
-                                    .on_click(cx.listener(move |_, _, _, _| {
-                                        open_path_in_shell(&dl_dir_open);
-                                    }))
-                                    .h(px(28.0))
-                                    .px(px(10.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .cursor_pointer()
-                                    .child(icons::icon(icons::FOLDER_OPEN, 12.5, TEXT_MUTED))
-                                    .child("Abrir"),
-                            )
-                            .child(
-                                div()
-                                    .id("sdl-clear")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.downloads.retain(|d| d.is_in_progress);
-                                        cx.notify();
-                                    }))
-                                    .h(px(28.0))
-                                    .px(px(10.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .cursor_pointer()
-                                    .child("Limpiar completadas"),
-                            ),
-                    ),
-            ),
-        )
-        .when(shell.downloads.is_empty(), |el| {
-            el.child(
-                card().child(
-                    div()
-                        .py(px(18.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(8.0))
-                        .text_xs()
-                        .text_color(rgb(TEXT_DIM))
-                        .child(icons::icon(icons::DOWNLOAD, 15.0, TEXT_DIM))
-                        .child("Todavía no hay descargas en esta sesión."),
-                ),
-            )
-        })
-        .children(shell.downloads.iter().rev().take(12).map(|dl| {
-            let id = dl.id;
-            let pct = if dl.total_bytes > 0 {
-                (dl.received_bytes as f32 / dl.total_bytes as f32).clamp(0.0, 1.0)
-            } else if dl.is_complete {
-                1.0
-            } else {
-                0.0
-            };
-            let full_path = dl.full_path.clone();
-            let folder = std::path::Path::new(&dl.full_path)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            card().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(dl.file_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(6.0))
-                                    .when(dl.is_in_progress, |r| {
-                                        r.child(
-                                            div()
-                                                .id(SharedString::from(format!("sdl-c-{id}")))
-                                                .on_click(cx.listener(move |s, _, _, cx| {
-                                                    s.cancel_download_now(id, cx);
-                                                }))
-                                                .px(px(8.0))
-                                                .py(px(3.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xF8717133))
-                                                .text_xs()
-                                                .text_color(rgb(0xF87171))
-                                                .cursor_pointer()
-                                                .child("Cancelar"),
-                                        )
-                                    })
-                                    .when(dl.is_complete, |r| {
-                                        r.child(
-                                            div()
-                                                .id(SharedString::from(format!("sdl-o-{id}")))
-                                                .on_click(cx.listener(move |_, _, _, _| {
-                                                    open_path_in_shell(&full_path);
-                                                }))
-                                                .px(px(8.0))
-                                                .py(px(3.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba((accent << 8) | 0x33))
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .cursor_pointer()
-                                                .child("Abrir"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!("sdl-f-{id}")))
-                                                .on_click(cx.listener(move |_, _, _, _| {
-                                                    open_path_in_shell(&folder);
-                                                }))
-                                                .px(px(8.0))
-                                                .py(px(3.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgb(BG_PILL))
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_MUTED))
-                                                .cursor_pointer()
-                                                .child("Carpeta"),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(if dl.is_canceled {
-                                0xF87171
-                            } else if dl.is_complete {
-                                0x34D399
-                            } else {
-                                TEXT_MUTED
-                            }))
-                            .child(format_download_status(dl)),
-                    )
-                    .when(dl.is_in_progress, |c| {
-                        c.child(
-                            div()
-                                .w_full()
-                                .h(px(4.0))
-                                .rounded_full()
-                                .bg(rgba(0xFFFFFF18))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(pct))
-                                        .bg(rgb(accent)),
-                                ),
-                        )
-                    }),
-            )
-        }))
 }
 
 fn render_passwords(

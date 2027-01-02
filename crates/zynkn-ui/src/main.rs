@@ -15,6 +15,7 @@ mod command_palette;
 mod shell_helpers;
 mod shell_types;
 mod detached_window;
+mod flagship_views;
 mod icons;
 mod popups;
 mod power_features;
@@ -333,6 +334,11 @@ pub(crate) struct ZynknShell {
     pub(crate) auto_audio_ducking: bool,
     pub(crate) ducked_tabs: HashMap<TabId, f32>,
     pub(crate) tab_routes: Vec<power_features::TabRouteRule>,
+    // v0.8.0 flagship state
+    pub(crate) downloads_search: String,
+    pub(crate) downloads_filter: flagship_views::DownloadFilter,
+    pub(crate) history_search: String,
+    pub(crate) ram_history: Vec<(f32, f32)>,
     pub(crate) ultra_lite_domains: HashSet<String>,
     last_budget_action: Instant,
     pub(crate) last_vp_w: f32,
@@ -890,6 +896,10 @@ impl ZynknShell {
             auto_audio_ducking: true,
             ducked_tabs: HashMap::new(),
             tab_routes,
+            downloads_search: String::new(),
+            downloads_filter: flagship_views::DownloadFilter::All,
+            history_search: String::new(),
+            ram_history: Vec::with_capacity(60),
             ultra_lite_domains,
             last_budget_action: Instant::now(),
             last_vp_w: 1360.0,
@@ -1703,6 +1713,11 @@ impl ZynknShell {
                         shell.state.perf.ui_process_ram_mb = mem.ui_process_ram_mb;
                         shell.state.perf.total_process_tree_ram_mb = mem.total_tree_ram_mb;
                         shell.state.perf.process_count = mem.process_count;
+                        let eng_mb = (mem.total_tree_ram_mb - mem.ui_process_ram_mb).max(0.0) as f32;
+                        if shell.ram_history.len() >= 60 {
+                            shell.ram_history.remove(0);
+                        }
+                        shell.ram_history.push((mem.ui_process_ram_mb as f32, eng_mb));
                         let (prev_ui, prev_tree, prev_procs) = shell.last_mem_snap;
                         let changed = (mem.ui_process_ram_mb - prev_ui).abs() >= 1.0
                             || (mem.total_tree_ram_mb - prev_tree).abs() >= 1.0
@@ -1863,6 +1878,9 @@ impl ZynknShell {
                 "open_system" => self.open_settings_section(SettingsSection::System, cx),
                 "open_store" => self.open_extensions_store(cx),
                 "open_game" => self.open_url_in_new_tab("zynkn://juego", cx),
+                "reader_mode" => self.toggle_reader_mode(cx),
+                "open_history" => self.open_settings_section(SettingsSection::History, cx),
+                "open_downloads_page" => self.open_settings_section(SettingsSection::Downloads, cx),
                 "open_appearance" => self.open_settings_section(SettingsSection::Appearance, cx),
                 "sleep_inactive" => self.sleep_all_inactive_tabs(cx),
                 "toggle_pin" => {
@@ -2361,6 +2379,8 @@ impl ZynknShell {
     fn handle_sys_ai_theme_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let target: Option<&mut String> = match self.settings_page {
             Some(SettingsSection::System) if self.active_sys_field == 1 => Some(&mut self.snapshot_name_input),
+            Some(SettingsSection::Downloads) if self.active_sys_field == 20 => Some(&mut self.downloads_search),
+            Some(SettingsSection::History) if self.active_sys_field == 21 => Some(&mut self.history_search),
             Some(SettingsSection::Ai) => match self.active_sys_field {
                 2 => Some(&mut self.ai_model),
                 3 => Some(&mut self.ai_endpoint),
@@ -2404,6 +2424,196 @@ impl ZynknShell {
             }
         }
         false
+    }
+
+    pub(crate) fn toggle_reader_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.state.active_tab else {
+            return;
+        };
+        let url = self
+            .state
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        if url.starts_with("file://") || url.starts_with("zynkn://") {
+            self.push_toast(
+                ToastSeverity::Info,
+                "Modo Lectura",
+                "Ábrelo sobre cualquier artículo web http(s).",
+                None,
+                Some(Duration::from_secs(3)),
+                cx,
+            );
+            return;
+        }
+        self.engine
+            .execute_js(tab_id, zynkn_engine::reader_mode::build_reader_mode_toggle_js());
+        cx.notify();
+    }
+
+    pub(crate) fn autofill_active_tab(&mut self, entry_id: u64, cx: &mut Context<Self>) {
+        if self.vault_master_enabled && !self.vault_unlocked {
+            self.push_toast(
+                ToastSeverity::Warning,
+                "Bóveda bloqueada",
+                "Desbloquea la bóveda con tu contraseña maestra primero.",
+                None,
+                Some(Duration::from_secs(4)),
+                cx,
+            );
+            return;
+        }
+        let Some(tab) = self.state.active_tab() else {
+            return;
+        };
+        let tab_id = tab.id;
+        let url = tab.url.clone();
+        let Some(entry) = self.vault_entries.iter().find(|e| e.id == entry_id).cloned() else {
+            return;
+        };
+        if !zynkn_engine::vault::exact_https_origin_matches(&url, &entry.site) {
+            self.push_toast(
+                ToastSeverity::Warning,
+                "Autocompletado bloqueado",
+                "Solo permitido en HTTPS con coincidencia exacta de dominio.",
+                None,
+                Some(Duration::from_secs(4)),
+                cx,
+            );
+            return;
+        }
+        self.vault_last_activity = Instant::now();
+        let js = zynkn_engine::vault::build_autofill_js(&entry.username, &entry.password);
+        self.engine.execute_js(tab_id, &js);
+        self.push_toast(
+            ToastSeverity::Info,
+            "Credencial rellenada",
+            format!("Usuario: {}", entry.username),
+            None,
+            Some(Duration::from_secs(3)),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn export_qr_svg(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some(qr) = zynkn_core::qr::QrCode::encode_bytes(url.as_bytes()) else {
+            self.push_toast(
+                ToastSeverity::Warning,
+                "QR no disponible",
+                "URL demasiado larga para QR compacto (máx. 134 bytes).",
+                None,
+                Some(Duration::from_secs(4)),
+                cx,
+            );
+            return;
+        };
+        let svg = qr.to_svg("#0E0F12", "#FFFFFF");
+        let dir = resolve_profile_dir().join("exports");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("zynkn-qr.svg");
+        if std::fs::write(&path, svg).is_ok() {
+            let p_str = path.to_string_lossy().to_string();
+            crate::settings_view::open_path_in_shell(&p_str);
+            self.push_toast(
+                ToastSeverity::Info,
+                "QR SVG guardado",
+                "Guardado offline en exports/zynkn-qr.svg",
+                None,
+                Some(Duration::from_secs(4)),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn export_beta_report(&mut self, cx: &mut Context<Self>) {
+        let log_lines: Vec<String> = std::fs::read_to_string(error_log_path())
+            .unwrap_or_default()
+            .lines()
+            .map(|s| s.to_string())
+            .collect();
+        let sleeping = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.status == TabStatus::Sleeping)
+            .count();
+        let report = zynkn_engine::shared::sanitize_beta_report(
+            env!("CARGO_PKG_VERSION"),
+            zynkn_engine::active_engine_label(),
+            std::env::consts::OS,
+            self.boot_hardware_accel,
+            self.network_cfg.doh_provider.label(),
+            self.state.perf.ui_process_ram_mb,
+            self.state.perf.total_process_tree_ram_mb,
+            self.state.perf.process_count,
+            self.state.tabs.len(),
+            sleeping,
+            self.blocked_requests,
+            self.process_failed_count,
+            &log_lines,
+        );
+        let dir = resolve_profile_dir().join("logs");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("zynkn-beta-report.txt");
+        if std::fs::write(&path, report).is_ok() {
+            let p_str = path.to_string_lossy().to_string();
+            crate::settings_view::open_path_in_shell(&p_str);
+            self.push_toast(
+                ToastSeverity::Info,
+                "Reporte beta exportado",
+                "Sin URLs, historial, correos, tokens ni contraseñas.",
+                None,
+                Some(Duration::from_secs(5)),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_workspace_container(
+        &mut self,
+        ws_id: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        let order = ["", "trabajo", "personal", "gaming"];
+        let cur = self
+            .state
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .map(|w| w.container.clone())
+            .unwrap_or_default();
+        let idx = order.iter().position(|&x| x == cur.as_str()).unwrap_or(0);
+        let next = order[(idx + 1) % order.len()];
+        self.state.set_workspace_container(ws_id, next);
+        // Apply container slug to tabs in this workspace that have not booted a controller yet.
+        let ids: Vec<TabId> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.workspace_id == ws_id && !self.engine.has_live_browser(t.id))
+            .map(|t| t.id)
+            .collect();
+        for tid in ids {
+            self.engine.set_tab_container(tid, next);
+        }
+        self.session_dirty = true;
+        let lbl = if next.is_empty() {
+            "Perfil compartido (estándar)".to_string()
+        } else {
+            format!("Contenedor aislado: {next} (aplica a pestañas nuevas/reinicio)")
+        };
+        self.push_toast(
+            ToastSeverity::Info,
+            "Contenedor de espacio",
+            lbl,
+            None,
+            Some(Duration::from_secs(4)),
+            cx,
+        );
+        cx.notify();
     }
 
     pub(crate) fn needs_gpu_restart(&self) -> bool {
@@ -6320,6 +6530,25 @@ impl ZynknShell {
                 }
             });
 
+        let ws_container_of = |ws_id: WorkspaceId| -> String {
+            self.state
+                .workspaces
+                .iter()
+                .find(|w| w.id == ws_id)
+                .map(|w| w.container.clone())
+                .unwrap_or_default()
+        };
+        self.engine
+            .set_tab_container(primary.id, &ws_container_of(primary.workspace_id));
+        if let Some(ref sec) = secondary_opt {
+            self.engine
+                .set_tab_container(sec.id, &ws_container_of(sec.workspace_id));
+        }
+        if let Some((ref ov_tab, _)) = overlay_opt {
+            self.engine
+                .set_tab_container(ov_tab.id, &ws_container_of(ov_tab.workspace_id));
+        }
+
         if let Some(sec) = secondary_opt {
             let ratio = self.split_ratio.clamp(0.25, 0.75);
             let half = ((vp_w - SPLIT_DIVIDER_PX) * ratio).max(1.0);
@@ -7019,6 +7248,10 @@ impl ZynknShell {
             self.open_settings_section(SettingsSection::Downloads, cx);
             return;
         }
+        if lower == "zynkn://historial" || lower == "zynkn://history" {
+            self.open_settings_section(SettingsSection::History, cx);
+            return;
+        }
         if lower == "zynkn://extensiones" || lower == "zynkn://extensions" {
             self.ext_tab = 0;
             self.open_settings_section(SettingsSection::Extensions, cx);
@@ -7299,6 +7532,8 @@ impl ZynknShell {
                 }
             }
             "focus_omnibox" => self.focus_omnibox_select_all(window, cx),
+            "reader_mode" => self.toggle_reader_mode(cx),
+            "history" => self.open_settings_section(SettingsSection::History, cx),
             "command_palette" => self.open_command_palette(cx),
             "find_in_page" => self.open_find(cx),
             "capture_png" => self.capture_active_png(cx),
@@ -7407,6 +7642,10 @@ impl ZynknShell {
             || (ctrl && shift && key.eq_ignore_ascii_case("i"))
         {
             Some("devtools")
+        } else if ctrl && alt && key.eq_ignore_ascii_case("r") {
+            Some("reader_mode")
+        } else if ctrl && key.eq_ignore_ascii_case("h") {
+            Some("history")
         } else if key.eq_ignore_ascii_case("f5") || (ctrl && key.eq_ignore_ascii_case("r")) {
             Some("reload")
         } else if (ctrl && key.eq_ignore_ascii_case("l")) || (alt && key.eq_ignore_ascii_case("d")) {
@@ -7674,13 +7913,24 @@ impl ZynknShell {
             hide_window(parent);
         }
 
-        if self.network_cfg.forgetful_browsing {
-            self.engine
-                .clear_forgetful_cookies_except(&self.network_cfg.forgetful_allowlist);
+        let run_forgetful = self.network_cfg.forgetful_browsing;
+        let forgetful_allow = self.network_cfg.forgetful_allowlist.clone();
+        if !run_forgetful {
+            self.engine.begin_shutdown();
         }
-        self.engine.begin_shutdown();
 
         cx.spawn(async move |this, cx| {
+            if run_forgetful {
+                // Defer cookie pump outside `window.on_window_should_close` borrow so GPUI never
+                // logs a nested RefCell borrow during visibility change.
+                cx.background_executor()
+                    .timer(Duration::from_millis(12))
+                    .await;
+                let _ = this.update(cx, |shell, _| {
+                    shell.engine.clear_forgetful_cookies_except(&forgetful_allow);
+                    shell.engine.begin_shutdown();
+                });
+            }
             let deadline = Instant::now() + Duration::from_millis(2500);
             let mut timed_out = false;
             loop {

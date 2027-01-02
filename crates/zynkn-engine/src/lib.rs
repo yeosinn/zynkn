@@ -9,6 +9,7 @@ pub mod extensions;
 pub mod importer;
 pub mod metrics;
 pub mod phishing;
+pub mod reader_mode;
 pub mod shared;
 pub mod translate;
 pub mod vault;

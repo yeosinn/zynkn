@@ -105,6 +105,10 @@ unsafe impl Send for TabEntry {}
 
 struct SharedState {
     env: Option<ICoreWebView2Environment>,
+    container_envs: HashMap<String, ICoreWebView2Environment>,
+    tab_containers: HashMap<TabId, String>,
+    user_data_root: PathBuf,
+    net_cfg_snapshot: crate::NetworkPrivacyConfig,
     tabs: HashMap<TabId, TabEntry>,
     creating_tabs: HashSet<TabId>,
     closing_tabs: HashSet<TabId>,
@@ -182,6 +186,10 @@ impl WebView2Engine {
         Ok(Self {
             shared: Arc::new(Mutex::new(SharedState {
                 env: Some(env),
+                container_envs: HashMap::new(),
+                tab_containers: HashMap::new(),
+                user_data_root: user_data_dir,
+                net_cfg_snapshot: net_cfg.clone(),
                 tabs: HashMap::new(),
                 creating_tabs: HashSet::new(),
                 closing_tabs: HashSet::new(),
@@ -294,6 +302,19 @@ impl WebView2Engine {
     pub fn set_app_icon_png(&mut self, png_bytes: Vec<u8>) {
         if let Ok(mut s) = self.shared.lock() {
             s.app_icon_png = Some(png_bytes);
+        }
+    }
+
+    /// Assigns an isolated WebView2 `UserDataFolder` container slug to `tab_id` before its
+    /// controller is created (`""` keeps the default shared environment).
+    pub fn set_tab_container(&mut self, tab_id: TabId, container: &str) {
+        let slug = zynkn_core::sanitize_container_slug(container);
+        if let Ok(mut s) = self.shared.lock() {
+            if slug.is_empty() {
+                s.tab_containers.remove(&tab_id);
+            } else {
+                s.tab_containers.insert(tab_id, slug);
+            }
         }
     }
 
@@ -463,6 +484,10 @@ impl WebView2Engine {
         Some(Self {
             shared: Arc::new(Mutex::new(SharedState {
                 env: Some(env),
+                container_envs: s.container_envs.clone(),
+                tab_containers: HashMap::new(),
+                user_data_root: s.user_data_root.clone(),
+                net_cfg_snapshot: s.net_cfg_snapshot.clone(),
                 tabs: HashMap::new(),
                 creating_tabs: HashSet::new(),
                 closing_tabs: HashSet::new(),
@@ -1492,9 +1517,42 @@ fn create_tab_controller(
     initial_url: &str,
     is_overlay: bool,
 ) {
-    let env = match shared.lock().ok().and_then(|s| s.env.clone()) {
-        Some(e) => e,
-        None => return,
+    let env_lookup = shared.lock().ok().map(|s| {
+        let slug = s.tab_containers.get(&tab_id).cloned().unwrap_or_default();
+        if slug.is_empty() {
+            (slug, s.env.clone(), None, None)
+        } else if let Some(cached) = s.container_envs.get(&slug) {
+            (slug, Some(cached.clone()), None, None)
+        } else {
+            (
+                slug.clone(),
+                None,
+                Some(s.user_data_root.join("containers").join(&slug)),
+                Some(s.net_cfg_snapshot.clone()),
+            )
+        }
+    });
+    let env = match env_lookup {
+        Some((_, Some(e), _, _)) => e,
+        Some((slug, None, Some(dir), Some(cfg))) => {
+            let _ = std::fs::create_dir_all(&dir);
+            match create_shared_environment(&dir, &cfg) {
+                Ok(created) => {
+                    if let Ok(mut s) = shared.lock() {
+                        s.container_envs.insert(slug, created.clone());
+                    }
+                    created
+                }
+                Err(err) => {
+                    tracing::warn!("Container env '{slug}' failed ({err}), falling back to default");
+                    match shared.lock().ok().and_then(|s| s.env.clone()) {
+                        Some(e) => e,
+                        None => return,
+                    }
+                }
+            }
+        }
+        _ => return,
     };
     let parent_hwnd = HWND(parent.0 as *mut _);
     // Overlay tabs (Glance / Dock Side Panel) get a dedicated child HWND so HWND_TOP always works!

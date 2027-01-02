@@ -1,5 +1,7 @@
 //! Core domain types and state transitions for ZynkN.
 
+pub mod qr;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -303,6 +305,24 @@ pub struct Workspace {
     pub name: String,
     pub accent: GroupColor,
     pub incognito: bool,
+    /// Optional isolated container profile slug (e.g. `"trabajo"`, `"personal"`, `"gaming"`).
+    /// Empty string uses the default shared `UserDataFolder`.
+    #[serde(default)]
+    pub container: String,
+}
+
+/// Sanitizes a workspace container slug to `[a-z0-9_-]{1,28}` (empty means default profile).
+pub fn sanitize_container_slug(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+            if out.len() >= 28 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -695,8 +715,15 @@ impl BrowserState {
             name: name.to_string(),
             accent,
             incognito,
+            container: String::new(),
         });
         id
+    }
+
+    pub fn set_workspace_container(&mut self, id: WorkspaceId, container: &str) {
+        if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == id) {
+            ws.container = sanitize_container_slug(container);
+        }
     }
 
     pub fn create_group(&mut self, workspace_id: WorkspaceId, name: &str, color: GroupColor) -> TabGroupId {

@@ -472,9 +472,109 @@ fn dpapi_unprotect(_cipher: &[u8]) -> Result<Vec<u8>> {
     bail!("DPAPI decryption is only available on Windows")
 }
 
+/// Extracts a normalized lowercase hostname strictly from an `https://` URL.
+/// Returns `None` for `http://`, `file://`, `zynkn://`, credentials in URLs, or malformed hosts.
+fn strict_https_host(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = authority.split(':').next()?.trim().to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') && host != "localhost" {
+        return None;
+    }
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
+}
+
+/// Normalizes a saved vault `site` string to a bare lowercase host (stripping scheme/path/`www.`).
+fn normalized_entry_host(site: &str) -> Option<String> {
+    let s = site.trim().to_ascii_lowercase();
+    let without = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(&s);
+    let authority = without.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = authority.split(':').next()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    Some(host.strip_prefix("www.").unwrap_or(host).to_string())
+}
+
+/// Returns true ONLY when `page_url` is strictly `https://` AND its host matches `entry_site`
+/// identically (ignoring a single leading `www.`). Never matches `http://`, `file://`, lookalikes,
+/// or unrelated subdomains.
+pub fn exact_https_origin_matches(page_url: &str, entry_site: &str) -> bool {
+    let Some(page_host) = strict_https_host(page_url) else {
+        return false;
+    };
+    let Some(entry_host) = normalized_entry_host(entry_site) else {
+        return false;
+    };
+    page_host == entry_host
+}
+
+/// Returns all vault entries eligible for strict exact-origin HTTPS autofill on `page_url`.
+pub fn matching_vault_entries<'a>(entries: &'a [VaultEntry], page_url: &str) -> Vec<&'a VaultEntry> {
+    entries
+        .iter()
+        .filter(|e| exact_https_origin_matches(page_url, &e.site))
+        .collect()
+}
+
+/// Builds a safe, JSON-escaped autofill script that fills only visible username/password inputs
+/// in the top-level document (never cross-origin iframes) and dispatches `input`/`change` events.
+pub fn build_autofill_js(username: &str, password: &str) -> String {
+    let u = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
+    let p = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(){{
+  var u = {u}, p = {p};
+  if (location.protocol !== 'https:') return 'blocked_insecure';
+  var passInputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(function(el){{
+    return el.offsetParent !== null && !el.disabled && !el.readOnly;
+  }});
+  if (passInputs.length === 0) return 'no_password_field';
+  var pw = passInputs[0];
+  var form = pw.form || document;
+  var userInputs = Array.from(form.querySelectorAll('input[type="email"], input[type="text"], input[name*="user" i], input[name*="mail" i], input[autocomplete="username"]')).filter(function(el){{
+    return el.offsetParent !== null && !el.disabled && !el.readOnly && el !== pw;
+  }});
+  function setNative(el, val){{
+    var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (desc && desc.set) desc.set.call(el, val); else el.value = val;
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }}
+  if (userInputs.length > 0 && u) setNative(userInputs[0], u);
+  setNative(pw, p);
+  return 'filled';
+}})()"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autofill_matches_only_exact_https_origin() {
+        assert!(exact_https_origin_matches("https://github.com/login", "github.com"));
+        assert!(exact_https_origin_matches("https://www.github.com/login", "https://github.com"));
+        assert!(!exact_https_origin_matches("http://github.com/login", "github.com"));
+        assert!(!exact_https_origin_matches("https://evil-github.com/login", "github.com"));
+        assert!(!exact_https_origin_matches("https://github.com.evil.com/login", "github.com"));
+        assert!(!exact_https_origin_matches("https://sub.github.com/login", "github.com"));
+        assert!(!exact_https_origin_matches("https://user@github.com/login", "github.com"));
+        assert!(!exact_https_origin_matches("file:///C:/login.html", "github.com"));
+        let js = build_autofill_js("alice\"test", "s3cr'et");
+        assert!(js.contains("location.protocol !== 'https:'"));
+        assert!(js.contains("alice\\\"test"));
+    }
 
     #[test]
     fn strength_reuse_and_generator_work() {
