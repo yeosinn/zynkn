@@ -27,7 +27,7 @@ gpui = "0.3.0"
 gpui_platform = "0.3.0"
 cef = "158.1.1"
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
