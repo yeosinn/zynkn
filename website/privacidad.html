@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Política de Privacidad — ZynkN</title>
+  <link rel="icon" href="assets/zynkn-64.png" type="image/png" />
+  <link rel="stylesheet" href="styles.css?v=5" />
+  <style>
+    .policy-wrap { max-width: 820px; margin: 0 auto; padding: 112px 24px 72px; }
+    .policy-card {
+      background: rgba(20, 22, 32, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-radius: 20px;
+      padding: 36px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    .policy-card h1 { font-size: clamp(28px, 4vw, 38px); margin-bottom: 8px; }
+    .policy-meta { color: #94a3b8; font-size: 13px; margin-bottom: 28px; }
+    .policy-card h2 { font-size: 18px; margin: 26px 0 10px; color: #f8fafc; }
+    .policy-card p, .policy-card li { color: #cbd5e1; font-size: 14.5px; line-height: 1.65; }
+    .policy-card ul { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .policy-card a { color: #a5b4fc; text-decoration: none; }
+    .policy-card a:hover { text-decoration: underline; }
+    .policy-card code { background: rgba(255,255,255,0.07); padding: 2px 6px; border-radius: 5px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner container">
+      <a class="brand" href="index.html">
+        <img src="assets/zynkn-64.png" alt="ZynkN" width="26" height="26" />
+        <span>ZynkN</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html">Inicio</a>
+        <a href="index.html#faq">FAQ</a>
+        <a href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="policy-wrap">
+    <article class="policy-card">
+      <h1>Política de Privacidad</h1>
+      <p class="policy-meta">Última actualización: 2 de enero de 2027 · ZynkN v0.9.0 (MIT OR Apache-2.0)</p>
+
+      <p><strong>ZynkN</strong> es un navegador de escritorio de código abierto diseñado con enfoque <em>local-first</em>. Esta página explica qué datos se guardan en tu equipo, qué funciones online opcionales existen y cómo se protegen.</p>
+
+      <h2>1. Cero telemetría</h2>
+      <p>ZynkN <strong>no recopila</strong> analíticas de uso, telemetría de fallos, identificadores publicitarios, historial de navegación ni perfiles de comportamiento. No vendemos ni compartimos datos personales con terceros.</p>
+
+      <h2>2. Datos almacenados localmente en tu equipo</h2>
+      <p>Salvo que actives voluntariamente la sincronización opcional, toda tu información permanece en tu PC (en <code>%LOCALAPPDATA%\ZynkN\profile</code> en la edición Microsoft Store MSIX, o en <code>.zynkn-profile</code> en builds portables):</p>
+      <ul>
+        <li><strong>Datos de navegación:</strong> marcadores, historial, espacios/pestañas, descargas, temas, extensiones/userscripts y permisos por sitio.</li>
+        <li><strong>Bóveda local (<code>vault.dpapi</code>):</strong> cifrada en disco con <strong>Windows DPAPI</strong> (vinculada a tu usuario del SO) y bloqueo opcional con contraseña maestra PBKDF2-HMAC-SHA256.</li>
+        <li><strong>Claves de IA (<code>ai_keys.dpapi</code>):</strong> cifradas con <strong>Windows DPAPI</strong> solo si configuras un proveedor BYOK opcional.</li>
+        <li><strong>Ventanas Incógnito (InPrivate):</strong> excluidas de la sesión persistida, historial, pila de deshacer, miniaturas y AI Sidecar.</li>
+      </ul>
+
+      <h2>3. Sincronización opcional (Account Hub en <code>n.zynkapp.es</code>)</h2>
+      <p>ZynkN funciona <strong>al 100 % sin cuenta</strong>. Si te registras o inicias sesión voluntariamente:</p>
+      <ul>
+        <li>El servidor recibe tu correo electrónico, tu contraseña protegida con <strong>Argon2id</strong> (nunca en texto plano) y los espacios, pestañas y marcadores que decidas sincronizar.</li>
+        <li>Los tokens de sesión aleatorios de 256 bits se almacenan como hash <strong>SHA-256</strong> (caducidad de 30 días).</li>
+        <li>Todo el tráfico viaja por <strong>HTTPS</strong>. Puedes cerrar sesión en cualquier momento o solicitar la eliminación de tu cuenta desde <a href="https://github.com/yeosinn/zynkn/issues" target="_blank" rel="noreferrer">GitHub Issues</a> o mediante un aviso privado en <a href="https://github.com/yeosinn/zynkn/security/advisories" target="_blank" rel="noreferrer">GitHub Security Advisories</a>.</li>
+      </ul>
+
+      <h2>4. Solicitudes de red activadas por funciones</h2>
+      <ul>
+        <li><strong>Navegación web (WebView2 / CEF):</strong> los sitios que visitas reciben peticiones estándar bajo sus propias políticas. ZynkN incluye escudo anti-rastreadores, poda de cookies 3P, Forzar HTTPS, anti-phishing local y DoH/Proxy opcional.</li>
+        <li><strong>Actualizaciones:</strong> en la edición <strong>Microsoft Store (MSIX)</strong>, las actualizaciones se gestionan automáticamente por Microsoft Store (la descarga interna de <code>.exe</code> está desactivada). En los builds de GitHub Releases, se consulta <code>latest.json</code> por HTTPS verificando <strong>SHA-256</strong> antes de ejecutar el instalador.</li>
+        <li><strong>Traducción bajo demanda:</strong> el texto se envía a Google Translate únicamente cuando pulsas traducir o activas auto-traducción en un dominio.</li>
+        <li><strong>AI Sidecar opcional (IA generativa):</strong> desactivado por defecto. Solo envía prompts y contexto de la página cuando lo invocas explícitamente usando tu proveedor elegido (<strong>Ollama</strong> local o tu propia clave API).</li>
+        <li><strong>Extensiones de Chrome desempaquetadas:</strong> las extensiones que cargues localmente (p. ej. <em>uBlock Origin Lite</em> o <em>7TV</em>) operan bajo sus propios permisos y políticas.</li>
+      </ul>
+
+      <h2>5. Distribución, firma e integridad</h2>
+      <ul>
+        <li><strong>Microsoft Store (MSIX):</strong> firmado y actualizado automáticamente por Microsoft.</li>
+        <li><strong>GitHub Releases:</strong> acompañado de <code>SHA256SUMS.txt</code> para verificar la integridad antes de ejecutar.</li>
+      </ul>
+
+      <h2>6. Contacto y seguridad</h2>
+      <p>Para reportar vulnerabilidades en privado usa <a href="https://github.com/yeosinn/zynkn/security/advisories" target="_blank" rel="noreferrer">GitHub Security Advisories</a>. Para dudas de privacidad o borrado de cuenta abre un ticket en <a href="https://github.com/yeosinn/zynkn/issues" target="_blank" rel="noreferrer">github.com/yeosinn/zynkn/issues</a>.</p>
+    </article>
+  </main>
+
+  <footer class="footer container">
+    <div class="brand">
+      <img src="assets/zynkn-64.png" alt="" width="22" height="22" />
+      <span>ZynkN</span>
+    </div>
+    <div class="footer-links">
+      <a href="index.html">Inicio</a>
+      <a href="https://github.com/yeosinn/zynkn" target="_blank" rel="noreferrer">GitHub</a>
+      <a href="https://github.com/yeosinn/zynkn/releases" target="_blank" rel="noreferrer">Releases</a>
+      <a href="privacidad.html">Privacidad</a>
+      <a href="https://github.com/yeosinn/zynkn/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Seguridad</a>
+    </div>
+    <span class="muted">MIT / Apache-2.0 · Hecho en Rust</span>
+  </footer>
+</body>
+</html>
