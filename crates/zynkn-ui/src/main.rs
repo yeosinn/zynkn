@@ -22,6 +22,7 @@ mod power_features;
 mod settings_view;
 mod site_info_popup;
 mod system_view;
+mod theme_rt;
 mod win_dialogs;
 
 use bookmarks_popup::{BOOKMARKS_POPUP_WIDTH, BookmarksPopup};
@@ -343,6 +344,7 @@ pub(crate) struct ZynknShell {
     pub(crate) downloads_search: String,
     pub(crate) downloads_filter: flagship_views::DownloadFilter,
     pub(crate) history_search: String,
+    pub(crate) settings_search: String,
     pub(crate) ram_history: Vec<(f32, f32)>,
     pub(crate) ultra_lite_domains: HashSet<String>,
     last_budget_action: Instant,
@@ -911,6 +913,7 @@ impl ZynknShell {
             downloads_search: String::new(),
             downloads_filter: flagship_views::DownloadFilter::All,
             history_search: String::new(),
+            settings_search: String::new(),
             ram_history: Vec::with_capacity(60),
             ultra_lite_domains,
             last_budget_action: Instant::now(),
@@ -2390,6 +2393,7 @@ impl ZynknShell {
 
     fn handle_sys_ai_theme_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let target: Option<&mut String> = match self.settings_page {
+            Some(_) if self.active_sys_field == 22 => Some(&mut self.settings_search),
             Some(SettingsSection::System) if self.active_sys_field == 1 => Some(&mut self.snapshot_name_input),
             Some(SettingsSection::Downloads) if self.active_sys_field == 20 => Some(&mut self.downloads_search),
             Some(SettingsSection::History) if self.active_sys_field == 21 => Some(&mut self.history_search),
@@ -2581,50 +2585,6 @@ impl ZynknShell {
                 cx,
             );
         }
-        cx.notify();
-    }
-
-    pub(crate) fn cycle_workspace_container(
-        &mut self,
-        ws_id: WorkspaceId,
-        cx: &mut Context<Self>,
-    ) {
-        let order = ["", "trabajo", "personal", "gaming"];
-        let cur = self
-            .state
-            .workspaces
-            .iter()
-            .find(|w| w.id == ws_id)
-            .map(|w| w.container.clone())
-            .unwrap_or_default();
-        let idx = order.iter().position(|&x| x == cur.as_str()).unwrap_or(0);
-        let next = order[(idx + 1) % order.len()];
-        self.state.set_workspace_container(ws_id, next);
-        // Apply container slug to tabs in this workspace that have not booted a controller yet.
-        let ids: Vec<TabId> = self
-            .state
-            .tabs
-            .iter()
-            .filter(|t| t.workspace_id == ws_id && !self.engine.has_live_browser(t.id))
-            .map(|t| t.id)
-            .collect();
-        for tid in ids {
-            self.engine.set_tab_container(tid, next);
-        }
-        self.session_dirty = true;
-        let lbl = if next.is_empty() {
-            "Perfil compartido (estándar)".to_string()
-        } else {
-            format!("Contenedor aislado: {next} (aplica a pestañas nuevas/reinicio)")
-        };
-        self.push_toast(
-            ToastSeverity::Info,
-            "Contenedor de espacio",
-            lbl,
-            None,
-            Some(Duration::from_secs(4)),
-            cx,
-        );
         cx.notify();
     }
 

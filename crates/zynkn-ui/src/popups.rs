@@ -9,10 +9,7 @@
 //! - WorkspacesPopup (sleek workspace switcher card + create new workspace)
 
 use crate::icons;
-use crate::{
-    BG_PANEL, BG_PILL, BG_PILL_HOVER, BORDER_SUBTLE, SuggestionAction, TEXT_DIM, TEXT_MUTED,
-    TEXT_PRIMARY, ZynknShell, extract_domain, favicon_element,
-};
+use crate::{SuggestionAction, ZynknShell, extract_domain, favicon_element};
 use gpui::{
     Context, FontWeight, Image, ImageSource, MouseButton,
     ObjectFit, SharedString, WeakEntity, Window, div, img, prelude::*, px, rgb, rgba,
@@ -63,8 +60,6 @@ pub const TRANSLATE_LANG_OPTIONS: &[(&str, &str)] = &[
     ("it", "Italiano"),
 ];
 
-pub(crate) const BORDER_STRONG: u32 = 0x353948;
-
 macro_rules! register_hwnd {
     ($self:ident, $window:ident, $cx:ident, $method:ident) => {
         if !$self.captured_hwnd {
@@ -101,6 +96,7 @@ impl Render for SuggestionsPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (suggestions, selected_idx, accent, favicons) = shell_entity.read_with(cx, |shell, _| {
             let (_, _, accent, _) = shell.current_workspace();
             (
@@ -120,7 +116,7 @@ impl Render for SuggestionsPopup {
                     .rounded(px(12.0))
                     .bg(rgba(0x16181EF8))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .p(px(5.0))
                     .flex()
                     .flex_col()
@@ -148,11 +144,11 @@ impl Render for SuggestionsPopup {
                             .px(px(10.0))
                             .rounded(px(8.0))
                             .bg(if is_sel {
-                                rgb(BG_PILL_HOVER)
+                                rgb(crate::theme_rt::bg_pill_hover())
                             } else {
                                 rgba(0x00000000)
                             })
-                            .hover(|s| s.bg(rgb(BG_PILL)))
+                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                             .flex()
                             .items_center()
                             .gap(px(10.0))
@@ -190,7 +186,7 @@ impl Render for SuggestionsPopup {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .whitespace_nowrap()
                                     .child(item.label),
                             )
@@ -201,7 +197,7 @@ impl Render for SuggestionsPopup {
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_DIM))
+                                    .text_color(rgb(crate::theme_rt::text_dim()))
                                     .child(item.subtitle),
                             )
                             .child(
@@ -210,9 +206,9 @@ impl Render for SuggestionsPopup {
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(px(5.0))
-                                    .bg(rgb(BG_PILL))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .child(item.badge),
                             )
                     })),
@@ -242,6 +238,7 @@ impl Render for MediaPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (media_tabs, accent, favicons, thumbs) = shell_entity.read_with(cx, |shell, _| {
             let (_, _, accent, _) = shell.current_workspace();
             (
@@ -261,7 +258,7 @@ impl Render for MediaPopup {
                     .rounded(px(16.0))
                     .bg(rgba(0x181A20FA))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .p(px(12.0))
                     .flex()
                     .flex_col()
@@ -280,11 +277,11 @@ impl Render for MediaPopup {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(icons::icon(icons::MEDIA_LIST, 15.0, TEXT_DIM))
+                                        .child(icons::icon(icons::MEDIA_LIST, 15.0, crate::theme_rt::text_dim()))
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_MUTED))
+                                                .text_color(rgb(crate::theme_rt::text_muted()))
                                                 .child("No hay audio reproduciéndose"),
                                         ),
                                 )
@@ -328,9 +325,9 @@ impl Render for MediaPopup {
                         div()
                             .w_full()
                             .rounded(px(12.0))
-                            .bg(rgb(BG_PANEL))
+                            .bg(rgb(crate::theme_rt::bg_panel()))
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(crate::theme_rt::border_subtle()))
                             .p(px(10.0))
                             .flex()
                             .flex_col()
@@ -373,7 +370,7 @@ impl Render for MediaPopup {
                                                 div()
                                                     .text_base()
                                                     .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                                     .child(badge_letter)
                                                     .into_any_element()
                                             }),
@@ -394,7 +391,7 @@ impl Render for MediaPopup {
                                                     .child(
                                                         div()
                                                             .text_xs()
-                                                            .text_color(rgb(TEXT_MUTED))
+                                                            .text_color(rgb(crate::theme_rt::text_muted()))
                                                             .whitespace_nowrap()
                                                             .child(domain),
                                                     ),
@@ -406,14 +403,14 @@ impl Render for MediaPopup {
                                                     .whitespace_nowrap()
                                                     .text_xs()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                                     .child(tab.title),
                                             )
                                             .when(!is_live && tab.media.duration_secs > 0.0, |c| {
                                                 c.child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(rgb(TEXT_DIM))
+                                                        .text_color(rgb(crate::theme_rt::text_dim()))
                                                         .child(format!(
                                                             "{} / {}",
                                                             format_time(tab.media.current_secs),
@@ -438,7 +435,7 @@ impl Render for MediaPopup {
                                             .bg(if is_playing {
                                                 rgba((accent << 8) | 0x45)
                                             } else {
-                                                rgb(BG_PILL_HOVER)
+                                                rgb(crate::theme_rt::bg_pill_hover())
                                             })
                                             .hover(|s| s.bg(rgba((accent << 8) | 0x6A)))
                                             .flex()
@@ -452,7 +449,7 @@ impl Render for MediaPopup {
                                                     icons::PLAY
                                                 },
                                                 14.0,
-                                                TEXT_PRIMARY,
+                                                crate::theme_rt::text_primary(),
                                             )),
                                     ),
                             )
@@ -470,7 +467,7 @@ impl Render for MediaPopup {
                                             .bg(rgba((accent << 8) | 0x45))
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child("EN DIRECTO"),
                                     )
                                     .child(div().flex_1().h(px(1.5)).bg(rgba(0xFFFFFF20)))
@@ -511,7 +508,7 @@ impl Render for MediaPopup {
                                                 .w(px(22.0))
                                                 .h(px(22.0))
                                                 .rounded(px(6.0))
-                                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -519,7 +516,7 @@ impl Render for MediaPopup {
                                                 .child(icons::icon(
                                                     icons::REWIND_10,
                                                     12.0,
-                                                    TEXT_MUTED,
+                                                    crate::theme_rt::text_muted(),
                                                 )),
                                         )
                                         .child(
@@ -539,7 +536,7 @@ impl Render for MediaPopup {
                                                 .w(px(22.0))
                                                 .h(px(22.0))
                                                 .rounded(px(6.0))
-                                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -547,7 +544,7 @@ impl Render for MediaPopup {
                                                 .child(icons::icon(
                                                     icons::FORWARD_10,
                                                     12.0,
-                                                    TEXT_MUTED,
+                                                    crate::theme_rt::text_muted(),
                                                 )),
                                         )
                                     })
@@ -567,7 +564,7 @@ impl Render for MediaPopup {
                                             .w(px(24.0))
                                             .h(px(24.0))
                                             .rounded(px(6.0))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -592,7 +589,7 @@ impl Render for MediaPopup {
                                             .w(px(24.0))
                                             .h(px(24.0))
                                             .rounded(px(6.0))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -605,9 +602,9 @@ impl Render for MediaPopup {
                                                 },
                                                 13.0,
                                                 if tab.is_muted {
-                                                    TEXT_DIM
+                                                    crate::theme_rt::text_dim()
                                                 } else {
-                                                    TEXT_PRIMARY
+                                                    crate::theme_rt::text_primary()
                                                 },
                                             )),
                                     )
@@ -664,7 +661,7 @@ impl Render for MediaPopup {
                                             .flex_shrink_0()
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(crate::theme_rt::text_muted()))
                                             .child(format!("{vol_pct}%")),
                                     ),
                             )
@@ -695,6 +692,7 @@ impl Render for TabPreviewPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (preview, app_icon) = shell_entity.read_with(cx, |shell, _| {
             (shell.hovered_tab_preview_data(), shell.app_icon_image.clone())
         });
@@ -716,9 +714,9 @@ impl Render for TabPreviewPopup {
                 div()
                     .size_full()
                     .rounded(px(14.0))
-                    .bg(rgba(0x1C1E26FA))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
@@ -734,7 +732,7 @@ impl Render for TabPreviewPopup {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
@@ -753,7 +751,7 @@ impl Render for TabPreviewPopup {
                                             .text_ellipsis()
                                             .whitespace_nowrap()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(crate::theme_rt::text_muted()))
                                             .child(domain),
                                     )
                                     .when(is_sleeping, |r| {
@@ -763,8 +761,8 @@ impl Render for TabPreviewPopup {
                                                 .items_center()
                                                 .gap(px(3.0))
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_DIM))
-                                                .child(icons::icon(icons::MOON, 11.0, TEXT_DIM))
+                                                .text_color(rgb(crate::theme_rt::text_dim()))
+                                                .child(icons::icon(icons::MOON, 11.0, crate::theme_rt::text_dim()))
                                                 .child("Reposo"),
                                         )
                                     }),
@@ -775,10 +773,10 @@ impl Render for TabPreviewPopup {
                             div()
                                 .w_full()
                                 .h(px(138.0))
-                                .bg(rgb(0x111216))
+                                .bg(rgb(crate::theme_rt::bg_tab_strip()))
                                 .border_t_1()
                                 .border_b_1()
-                                .border_color(rgb(BORDER_SUBTLE))
+                                .border_color(rgb(crate::theme_rt::border_subtle()))
                                 .overflow_hidden()
                                 .child(
                                     img(ImageSource::Image(img_arc))
@@ -808,7 +806,7 @@ impl Render for TabPreviewPopup {
                                 } else if ram_mb >= 250.0 {
                                     0xFBBF24
                                 } else {
-                                    TEXT_MUTED
+                                    crate::theme_rt::text_muted()
                                 },
                             ))
                             .child(
@@ -817,7 +815,7 @@ impl Render for TabPreviewPopup {
                                     .text_color(rgb(if is_sleeping {
                                         0x34D399
                                     } else {
-                                        TEXT_MUTED
+                                        crate::theme_rt::text_muted()
                                     }))
                                     .child(if is_sleeping {
                                         "En reposo · 0 MB liberada".to_string()
@@ -855,6 +853,7 @@ impl Render for RamPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (rows, sort_desc, ui_mb, total_mb, _procs, accent, favicons) =
             shell_entity.read_with(cx, |s, _| {
                 let (_, _, accent, _) = s.current_workspace();
@@ -890,9 +889,9 @@ impl Render for RamPopup {
                 div()
                     .size_full()
                     .rounded(px(16.0))
-                    .bg(rgba(0x171920FA))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .p(px(12.0))
                     .flex()
                     .flex_col()
@@ -915,7 +914,7 @@ impl Render for RamPopup {
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child("Uso de memoria"),
                                     ),
                             )
@@ -936,13 +935,13 @@ impl Render for RamPopup {
                                             .h(px(22.0))
                                             .px(px(7.0))
                                             .rounded(px(6.0))
-                                            .bg(rgb(BG_PILL))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .bg(rgb(crate::theme_rt::bg_pill()))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                             .flex()
                                             .items_center()
                                             .gap(px(4.0))
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(crate::theme_rt::text_muted()))
                                             .cursor_pointer()
                                             .child(icons::icon(
                                                 if sort_desc {
@@ -951,7 +950,7 @@ impl Render for RamPopup {
                                                     icons::SORT_ASC
                                                 },
                                                 12.0,
-                                                TEXT_MUTED,
+                                                crate::theme_rt::text_muted(),
                                             ))
                                             .child(if sort_desc { "Más → Menos" } else { "Menos → Más" }),
                                     )
@@ -1001,8 +1000,8 @@ impl Render for RamPopup {
                                     .px(px(8.0))
                                     .py(px(6.0))
                                     .rounded(px(9.0))
-                                    .bg(rgb(BG_PANEL))
-                                    .hover(|s| s.bg(rgb(BG_PILL)))
+                                    .bg(rgb(crate::theme_rt::bg_panel()))
+                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                                     .flex()
                                     .flex_col()
                                     .gap(px(4.0))
@@ -1027,9 +1026,9 @@ impl Render for RamPopup {
                                                     .text_xs()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(if is_sleep {
-                                                        TEXT_DIM
+                                                        crate::theme_rt::text_dim()
                                                     } else {
-                                                        TEXT_PRIMARY
+                                                        crate::theme_rt::text_primary()
                                                     }))
                                                     .child(tab.title),
                                             )
@@ -1041,7 +1040,7 @@ impl Render for RamPopup {
                                                     .text_color(rgb(if is_sleep {
                                                         0x34D399
                                                     } else {
-                                                        TEXT_MUTED
+                                                        crate::theme_rt::text_muted()
                                                     }))
                                                     .child(if is_sleep {
                                                         "0 MB".to_string()
@@ -1078,7 +1077,7 @@ impl Render for RamPopup {
                                                         .child(icons::icon(
                                                             icons::MOON,
                                                             11.5,
-                                                            TEXT_MUTED,
+                                                            crate::theme_rt::text_muted(),
                                                         )),
                                                 )
                                             }),
@@ -1105,12 +1104,12 @@ impl Render for RamPopup {
                             .flex_shrink_0()
                             .pt(px(8.0))
                             .border_t_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(crate::theme_rt::border_subtle()))
                             .flex()
                             .items_center()
                             .justify_between()
                             .text_xs()
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(crate::theme_rt::text_dim()))
                             .child(format!(
                                 "{live_count} vivas · UI {ui_mb:.0} MB · Motor {engine_mb:.0} MB"
                             ))
@@ -1118,7 +1117,7 @@ impl Render for RamPopup {
                                 div()
                                     .flex_shrink_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .child(format!("Total: {total_mb:.0} MB")),
                             ),
                     ),
@@ -1181,6 +1180,7 @@ impl Render for WorkspacesPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (workspaces, active_ws, tabs, editing_ws, tag_input, pal) =
             shell_entity.read_with(cx, |s, _| {
                 (
@@ -1224,7 +1224,7 @@ impl Render for WorkspacesPopup {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .child("ESPACIOS DE TRABAJO"),
                             )
                             .child(popup_close_btn("ws-pop-close", sh_close, |s| {
@@ -1264,13 +1264,13 @@ impl Render for WorkspacesPopup {
                                     .bg(if is_active {
                                         rgba((c << 8) | 0x26)
                                     } else {
-                                        rgb(BG_PANEL)
+                                        rgb(crate::theme_rt::bg_panel())
                                     })
                                     .border_1()
                                     .border_color(if is_active {
                                         rgba((c << 8) | 0x77)
                                     } else {
-                                        rgb(BORDER_SUBTLE)
+                                        rgb(crate::theme_rt::border_subtle())
                                     })
                                     .hover(|s| s.bg(rgba((c << 8) | 0x30)))
                                     .flex()
@@ -1305,13 +1305,13 @@ impl Render for WorkspacesPopup {
                                                 div()
                                                     .text_xs()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                                     .child(ws.name),
                                             )
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(rgb(TEXT_DIM))
+                                                    .text_color(rgb(crate::theme_rt::text_dim()))
                                                     .child(if !ws.container.is_empty() {
                                                         format!(
                                                             "{} · {ws_tabs} pestañas",
@@ -1411,7 +1411,7 @@ impl Render for WorkspacesPopup {
                                                 .child(icons::icon(
                                                     icons::TRASH,
                                                     12.0,
-                                                    TEXT_DIM,
+                                                    crate::theme_rt::text_dim(),
                                                 )),
                                         )
                                     })
@@ -1526,19 +1526,19 @@ impl Render for WorkspacesPopup {
                             })
                             .h(px(32.0))
                             .rounded(px(9.0))
-                            .bg(rgb(BG_PILL))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .bg(rgb(crate::theme_rt::bg_pill()))
+                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(crate::theme_rt::border_subtle()))
                             .flex()
                             .items_center()
                             .justify_center()
                             .gap(px(6.0))
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(crate::theme_rt::text_primary()))
                             .cursor_pointer()
-                            .child(icons::icon(icons::PLUS, 13.0, TEXT_MUTED))
+                            .child(icons::icon(icons::PLUS, 13.0, crate::theme_rt::text_muted()))
                             .child("Nuevo espacio"),
                     ),
             )
@@ -1568,6 +1568,7 @@ impl Render for SettingsPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (
             accent,
             palette,
@@ -1600,12 +1601,12 @@ impl Render for SettingsPopup {
         });
         let bg = if palette.is_light { 0xFFFFFFFF } else { 0x171920 };
         let sub_bg = if palette.is_light { 0xF8FAFCFF } else { 0x1A1D26FF };
-        let border = if palette.is_light { 0xCBD5E1 } else { BORDER_STRONG };
+        let border = if palette.is_light { 0xCBD5E1 } else { crate::theme_rt::border_strong() };
         let txt = palette.text_primary;
         let muted = palette.text_muted;
         let dim = palette.text_dim;
         let hover_bg = if palette.is_light { 0x0F172A0E } else { 0xFFFFFF12 };
-        let sep_col = if palette.is_light { 0xE2E8F0 } else { BORDER_SUBTLE };
+        let sep_col = if palette.is_light { 0xE2E8F0 } else { crate::theme_rt::border_subtle() };
 
         let sh_base = self.shell.clone();
         let make_row = |id: &'static str,
@@ -2000,12 +2001,12 @@ pub(crate) fn popup_close_btn(
         .w(px(22.0))
         .h(px(22.0))
         .rounded(px(6.0))
-        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .child(icons::icon(icons::CLOSE_X, 12.0, TEXT_DIM))
+        .child(icons::icon(icons::CLOSE_X, 12.0, crate::theme_rt::text_dim()))
 }
 
 /// Redesigned Extensions popup synced with all 6 live themes, unique colored SVG badges,
@@ -2030,6 +2031,7 @@ impl Render for ExtensionsPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (exts, disabled, accent, pal, active_url, theme_slug) =
             shell_entity.read_with(cx, |s, _| {
                 let (_, _, accent, _) = s.current_workspace();
@@ -2412,6 +2414,7 @@ impl Render for DownloadsPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (downloads, accent) = shell_entity.read_with(cx, |s, _| {
             let (_, _, accent, _) = s.current_workspace();
             (s.downloads.clone(), accent)
@@ -2427,9 +2430,9 @@ impl Render for DownloadsPopup {
                 div()
                     .size_full()
                     .rounded(px(16.0))
-                    .bg(rgba(0x171920FA))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .p(px(12.0))
                     .flex()
                     .flex_col()
@@ -2451,7 +2454,7 @@ impl Render for DownloadsPopup {
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child("Descargas"),
                                     ),
                             )
@@ -2472,12 +2475,12 @@ impl Render for DownloadsPopup {
                                             .w(px(22.0))
                                             .h(px(22.0))
                                             .rounded(px(6.0))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .cursor_pointer()
-                                            .child(icons::icon(icons::FOLDER_OPEN, 12.5, TEXT_MUTED)),
+                                            .child(icons::icon(icons::FOLDER_OPEN, 12.5, crate::theme_rt::text_muted())),
                                     )
                                     .child(popup_close_btn("dlp-close", sh_close, |s| {
                                         s.downloads_popup_open = false;
@@ -2493,8 +2496,8 @@ impl Render for DownloadsPopup {
                                 .justify_center()
                                 .gap(px(8.0))
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
-                                .child(icons::icon(icons::DOWNLOAD, 14.0, TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
+                                .child(icons::icon(icons::DOWNLOAD, 14.0, crate::theme_rt::text_dim()))
                                 .child("No hay descargas todavía"),
                         )
                     })
@@ -2522,7 +2525,7 @@ impl Render for DownloadsPopup {
                                     div()
                                         .p(px(8.0))
                                         .rounded(px(9.0))
-                                        .bg(rgb(BG_PANEL))
+                                        .bg(rgb(crate::theme_rt::bg_panel()))
                                         .flex()
                                         .flex_col()
                                         .gap(px(4.0))
@@ -2540,7 +2543,7 @@ impl Render for DownloadsPopup {
                                                         .whitespace_nowrap()
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(rgb(TEXT_PRIMARY))
+                                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                                         .child(dl.file_name.clone()),
                                                 )
                                                 .when(dl.is_in_progress, |r| {
@@ -2594,7 +2597,7 @@ impl Render for DownloadsPopup {
                                                             .rounded(px(5.0))
                                                             .bg(rgba((accent << 8) | 0x33))
                                                             .text_xs()
-                                                            .text_color(rgb(TEXT_PRIMARY))
+                                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                                             .cursor_pointer()
                                                             .child("Abrir"),
                                                     )
@@ -2603,7 +2606,7 @@ impl Render for DownloadsPopup {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_DIM))
+                                                .text_color(rgb(crate::theme_rt::text_dim()))
                                                 .child(crate::settings_view::format_download_status(&dl)),
                                         )
                                         .when(dl.is_in_progress, |c| {
@@ -2640,13 +2643,13 @@ impl Render for DownloadsPopup {
                             })
                             .h(px(28.0))
                             .rounded(px(8.0))
-                            .bg(rgb(BG_PILL))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .bg(rgb(crate::theme_rt::bg_pill()))
+                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
+                            .text_color(rgb(crate::theme_rt::text_muted()))
                             .cursor_pointer()
                             .child("Ver todas las descargas"),
                     ),
@@ -2720,6 +2723,7 @@ impl Render for DockPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (apps, favicons, accent, active_url, side_url) = shell_entity.read_with(cx, |s, _| {
             let (_, _, accent, _) = s.current_workspace();
             let cur = s
@@ -2751,7 +2755,7 @@ impl Render for DockPopup {
                     .rounded(px(15.0))
                     .bg(rgba(0x13141AFA))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .py(px(7.0))
                     .px(px(6.0))
                     .flex()
@@ -2851,10 +2855,10 @@ impl Render for DockPopup {
                             .child(icons::icon(
                                 icons::PLUS,
                                 13.0,
-                                if can_pin { TEXT_PRIMARY } else { TEXT_MUTED },
+                                if can_pin { crate::theme_rt::text_primary() } else { crate::theme_rt::text_muted() },
                             )),
                     )
-                    .child(div().w(px(22.0)).h(px(1.0)).my(px(2.0)).bg(rgb(BORDER_SUBTLE)))
+                    .child(div().w(px(22.0)).h(px(1.0)).my(px(2.0)).bg(rgb(crate::theme_rt::border_subtle())))
                     .child(
                         div()
                             .id("dock-media")
@@ -2872,7 +2876,7 @@ impl Render for DockPopup {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icons::icon(icons::MEDIA_LIST, 14.0, TEXT_MUTED)),
+                            .child(icons::icon(icons::MEDIA_LIST, 14.0, crate::theme_rt::text_muted())),
                     )
                     .child(
                         div()
@@ -2894,7 +2898,7 @@ impl Render for DockPopup {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icons::icon(icons::PUZZLE, 14.0, TEXT_MUTED)),
+                            .child(icons::icon(icons::PUZZLE, 14.0, crate::theme_rt::text_muted())),
                     )
                     .child(
                         div()
@@ -2944,6 +2948,7 @@ impl Render for SidePanelHeaderPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let Some((tid, title, url, fav, accent, is_glance, is_ext)) = shell_entity.read_with(cx, |s, _| {
             let tid = s.side_panel_tab?;
             let tab = s.state.tabs.iter().find(|t| t.id == tid)?;
@@ -2983,7 +2988,7 @@ impl Render for SidePanelHeaderPopup {
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .px(px(10.0))
                     .flex()
                     .items_center()
@@ -3016,7 +3021,7 @@ impl Render for SidePanelHeaderPopup {
                             .whitespace_nowrap()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(crate::theme_rt::text_primary()))
                             .child(title),
                     )
                     .child(
@@ -3028,12 +3033,12 @@ impl Render for SidePanelHeaderPopup {
                             .w(px(22.0))
                             .h(px(22.0))
                             .rounded(px(6.0))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icons::icon(icons::REFRESH, 12.0, TEXT_MUTED)),
+                            .child(icons::icon(icons::REFRESH, 12.0, crate::theme_rt::text_muted())),
                     )
                     .when(!is_glance, |el| {
                         el.child(
@@ -3047,12 +3052,12 @@ impl Render for SidePanelHeaderPopup {
                                 .h(px(22.0))
                                 .px(px(6.0))
                                 .rounded(px(6.0))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(crate::theme_rt::text_muted()))
                                 .cursor_col_resize()
                                 .child("⋮"),
                         )
@@ -3069,12 +3074,12 @@ impl Render for SidePanelHeaderPopup {
                             .w(px(22.0))
                             .h(px(22.0))
                             .rounded(px(6.0))
-                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icons::icon(icons::EXTERNAL_LINK, 12.0, TEXT_MUTED)),
+                            .child(icons::icon(icons::EXTERNAL_LINK, 12.0, crate::theme_rt::text_muted())),
                     )
                     .child(
                         div()
@@ -3092,7 +3097,7 @@ impl Render for SidePanelHeaderPopup {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
+                            .child(icons::icon(icons::CLOSE_X, 11.0, crate::theme_rt::text_dim())),
                     ),
             )
             .into_any_element()
@@ -3120,6 +3125,7 @@ impl Render for TooltipPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let Some((label, align_right, align_left)) = shell_entity.read_with(cx, |s, _| {
             let t = s.tooltip.as_ref()?;
             let right = t.x > s.last_vp_w - TOOLTIP_WIDTH * 0.5 - 8.0;
@@ -3144,12 +3150,12 @@ impl Render for TooltipPopup {
                     .px(px(9.0))
                     .py(px(4.0))
                     .rounded(px(7.0))
-                    .bg(rgba(0x111218F6))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(crate::theme_rt::text_primary()))
                     .whitespace_nowrap()
                     .child(label),
             )
@@ -3181,6 +3187,7 @@ impl Render for ToastPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (items, palette) = shell_entity.read_with(cx, |s, _| {
             (s.toasts.clone(), s.effective_palette())
         });
@@ -3403,6 +3410,7 @@ impl Render for TranslatePopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (accent, selected_lang, status_opt, has_http, domain, is_auto_domain) =
             shell_entity.read_with(cx, |s, _| {
                 let (_, _, accent, _) = s.current_workspace();
@@ -3429,7 +3437,7 @@ impl Render for TranslatePopup {
                 if let Some(e) = err {
                     (format!("Error: {e}"), 0xF87171, 0.0_f32, false)
                 } else if total == 0 {
-                    ("Sin traducción activa".to_string(), TEXT_DIM, 0.0, false)
+                    ("Sin traducción activa".to_string(), crate::theme_rt::text_dim(), 0.0, false)
                 } else if done >= total {
                     (
                         format!("Traducido al {} ({total} bloques)", lang_display_name(&lang)),
@@ -3446,7 +3454,7 @@ impl Render for TranslatePopup {
                     )
                 }
             } else {
-                ("Listo para traducir sin salir de la web".to_string(), TEXT_DIM, 0.0, false)
+                ("Listo para traducir sin salir de la web".to_string(), crate::theme_rt::text_dim(), 0.0, false)
             };
 
         let sh_close = self.shell.clone();
@@ -3461,9 +3469,9 @@ impl Render for TranslatePopup {
                 div()
                     .size_full()
                     .rounded(px(16.0))
-                    .bg(rgba(0x171920FA))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .p(px(13.0))
                     .flex()
                     .flex_col()
@@ -3495,7 +3503,7 @@ impl Render for TranslatePopup {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child("Traductor"),
                                     ),
                             )
@@ -3536,15 +3544,15 @@ impl Render for TranslatePopup {
                                                     .bg(if active {
                                                         rgba((accent << 8) | 0x36)
                                                     } else {
-                                                        rgb(BG_PANEL)
+                                                        rgb(crate::theme_rt::bg_panel())
                                                     })
                                                     .border_1()
                                                     .border_color(if active {
                                                         rgb(accent)
                                                     } else {
-                                                        rgb(BORDER_SUBTLE)
+                                                        rgb(crate::theme_rt::border_subtle())
                                                     })
-                                                    .hover(|s| s.bg(rgb(BG_PILL)))
+                                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -3555,9 +3563,9 @@ impl Render for TranslatePopup {
                                                         FontWeight::NORMAL
                                                     })
                                                     .text_color(rgb(if active {
-                                                        TEXT_PRIMARY
+                                                        crate::theme_rt::text_primary()
                                                     } else {
-                                                        TEXT_MUTED
+                                                        crate::theme_rt::text_muted()
                                                     }))
                                                     .cursor_pointer()
                                                     .child(name)
@@ -3569,9 +3577,9 @@ impl Render for TranslatePopup {
                     .child(
                         div()
                             .rounded(px(9.0))
-                            .bg(rgb(BG_PANEL))
+                            .bg(rgb(crate::theme_rt::bg_panel()))
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(crate::theme_rt::border_subtle()))
                             .px(px(10.0))
                             .py(px(8.0))
                             .flex()
@@ -3644,16 +3652,16 @@ impl Render for TranslatePopup {
                                         .h(px(34.0))
                                         .px(px(11.0))
                                         .rounded(px(9.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .gap(px(4.0))
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
-                                        .child(icons::icon(icons::ROTATE_CCW, 12.0, TEXT_MUTED))
+                                        .child(icons::icon(icons::ROTATE_CCW, 12.0, crate::theme_rt::text_muted()))
                                         .child("Original"),
                                 )
                             }),
@@ -3677,15 +3685,15 @@ impl Render for TranslatePopup {
                                 .bg(if is_auto_domain {
                                     rgba((accent << 8) | 0x24)
                                 } else {
-                                    rgb(BG_PANEL)
+                                    rgb(crate::theme_rt::bg_panel())
                                 })
                                 .border_1()
                                 .border_color(if is_auto_domain {
                                     rgba((accent << 8) | 0x66)
                                 } else {
-                                    rgb(BORDER_SUBTLE)
+                                    rgb(crate::theme_rt::border_subtle())
                                 })
-                                .hover(|s| s.bg(rgb(BG_PILL)))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -3699,7 +3707,7 @@ impl Render for TranslatePopup {
                                         .text_ellipsis()
                                         .whitespace_nowrap()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child(format!("Auto-traducir {dom_label}")),
                                 )
                                 .child(
@@ -3711,7 +3719,7 @@ impl Render for TranslatePopup {
                                         .bg(if is_auto_domain {
                                             rgb(accent)
                                         } else {
-                                            rgb(BG_PILL_HOVER)
+                                            rgb(crate::theme_rt::bg_pill_hover())
                                         })
                                         .p(px(2.0))
                                         .flex()
@@ -3746,9 +3754,9 @@ impl Render for TranslatePopup {
                                 .justify_center()
                                 .gap(px(5.0))
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
                                 .cursor_pointer()
-                                .child(icons::icon(icons::EXTERNAL_LINK, 11.0, TEXT_DIM))
+                                .child(icons::icon(icons::EXTERNAL_LINK, 11.0, crate::theme_rt::text_dim()))
                                 .child("Modo completo con Google Translate"),
                         )
                     }),
@@ -3778,6 +3786,7 @@ impl Render for ContextMenuPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
 
         // Branch A: Tab Context Menu (right-click on any tab pill!)
         let tab_ctx_opt = shell_entity.read_with(cx, |s, _| {
@@ -3818,7 +3827,7 @@ impl Render for ContextMenuPopup {
                     .h(px(29.0))
                     .px(px(9.0))
                     .rounded(px(7.0))
-                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                     .flex()
                     .items_center()
                     .gap(px(9.0))
@@ -3831,17 +3840,17 @@ impl Render for ContextMenuPopup {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(crate::theme_rt::text_primary()))
                             .child(label),
                     )
             };
-            let sep = || div().w_full().h(px(1.0)).my(px(3.0)).bg(rgb(BORDER_SUBTLE));
+            let sep = || div().w_full().h(px(1.0)).my(px(3.0)).bg(rgb(crate::theme_rt::border_subtle()));
             let mut body = div()
                 .size_full()
                 .rounded(px(13.0))
                 .bg(rgba(0x161820FC))
                 .border_1()
-                .border_color(rgb(BORDER_STRONG))
+                .border_color(rgb(crate::theme_rt::border_strong()))
                 .p(px(6.0))
                 .flex()
                 .flex_col()
@@ -3851,14 +3860,14 @@ impl Render for ContextMenuPopup {
                     "tctx-reload".into(),
                     icons::REFRESH,
                     "Recargar pestaña".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, _, _| s.engine.reload(tid)),
                 ))
                 .child(make_trow(
                     "tctx-dup".into(),
                     icons::COPY,
                     "Duplicar pestaña".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, _, cx| {
                         if let Some(url) = s.state.tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone()) {
                             s.open_url_in_new_tab(&url, cx);
@@ -3873,7 +3882,7 @@ impl Render for ContextMenuPopup {
                     } else {
                         "Dormir pestaña (liberar RAM)".into()
                     },
-                    if is_sleeping { 0x34D399 } else { TEXT_MUTED },
+                    if is_sleeping { 0x34D399 } else { crate::theme_rt::text_muted() },
                     Box::new(move |s, win, cx| {
                         if is_sleeping {
                             s.select_tab(tid, win, cx);
@@ -3921,7 +3930,7 @@ impl Render for ContextMenuPopup {
                     "tctx-ungroup".into(),
                     icons::FOLDER_OPEN,
                     "Sacar de la carpeta".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, _, cx| {
                         s.move_tab_to_group(tid, None, cx);
                     }),
@@ -3942,7 +3951,7 @@ impl Render for ContextMenuPopup {
                     "tctx-pin".into(),
                     icons::STAR,
                     "Fijar / Desfijar pestaña".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, _, cx| {
                         s.toggle_pin_tab(tid, cx);
                     }),
@@ -3951,7 +3960,7 @@ impl Render for ContextMenuPopup {
                     "tctx-mute".into(),
                     icons::VOLUME_OFF,
                     "Silenciar / Activar sonido".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, _, cx| {
                         s.toggle_mute_tab(tid, cx);
                     }),
@@ -3960,7 +3969,7 @@ impl Render for ContextMenuPopup {
                     "tctx-close-dup".into(),
                     icons::COPY,
                     "Cerrar duplicadas".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, win, cx| {
                         s.close_duplicate_tabs(win, cx);
                     }),
@@ -3969,7 +3978,7 @@ impl Render for ContextMenuPopup {
                     "tctx-sleep-all".into(),
                     icons::MOON,
                     "Dormir todas las inactivas".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, _, cx| {
                         s.sleep_all_inactive_tabs(cx);
                     }),
@@ -3979,7 +3988,7 @@ impl Render for ContextMenuPopup {
                     "tctx-close-others".into(),
                     icons::CLOSE_X,
                     "Cerrar otras pestañas".into(),
-                    TEXT_MUTED,
+                    crate::theme_rt::text_muted(),
                     Box::new(move |s, win, cx| {
                         s.close_other_tabs(tid, win, cx);
                     }),
@@ -4047,7 +4056,7 @@ impl Render for ContextMenuPopup {
                 .h(px(29.0))
                 .px(px(9.0))
                 .rounded(px(7.0))
-                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                 .flex()
                 .items_center()
                 .gap(px(9.0))
@@ -4061,12 +4070,12 @@ impl Render for ContextMenuPopup {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child(label),
                 )
         };
 
-        let sep = || div().my(px(3.0)).mx(px(6.0)).h(px(1.0)).bg(rgb(BORDER_SUBTLE));
+        let sep = || div().my(px(3.0)).mx(px(6.0)).h(px(1.0)).bg(rgb(crate::theme_rt::border_subtle()));
 
         let nav_icon = |id: &'static str,
                         ico: &'static [u8],
@@ -4079,7 +4088,7 @@ impl Render for ContextMenuPopup {
                 .flex_1()
                 .h(px(28.0))
                 .rounded(px(7.0))
-                .when(enabled, |el| el.hover(|s| s.bg(rgb(BG_PILL_HOVER))).cursor_pointer())
+                .when(enabled, |el| el.hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover()))).cursor_pointer())
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     if enabled {
                         if let Some(f) = cb.borrow_mut().take() {
@@ -4096,7 +4105,7 @@ impl Render for ContextMenuPopup {
                 .child(icons::icon(
                     ico,
                     14.0,
-                    if enabled { TEXT_PRIMARY } else { TEXT_DIM },
+                    if enabled { crate::theme_rt::text_primary() } else { crate::theme_rt::text_dim() },
                 ))
         };
 
@@ -4109,7 +4118,7 @@ impl Render for ContextMenuPopup {
                     .rounded(px(13.0))
                     .bg(rgba(0x171920FC))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .p(px(5.0))
                     .flex()
                     .flex_col()
@@ -4122,7 +4131,7 @@ impl Render for ContextMenuPopup {
                             .gap(px(3.0))
                             .p(px(2.0))
                             .rounded(px(9.0))
-                            .bg(rgb(BG_PANEL))
+                            .bg(rgb(crate::theme_rt::bg_panel()))
                             .child(nav_icon(
                                 "ctx-back",
                                 icons::CHEVRON_LEFT,
@@ -4164,14 +4173,14 @@ impl Render for ContextMenuPopup {
                                 "ctx-link-split".into(),
                                 icons::SPLIT_VIEW,
                                 "Abrir en pantalla dividida".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, cx| s.open_url_in_split(&u2, cx)),
                             ))
                             .child(make_row(
                                 "ctx-link-copy".into(),
                                 icons::LINK,
                                 "Copiar dirección del enlace".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |_, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(u3));
                                 }),
@@ -4185,14 +4194,14 @@ impl Render for ContextMenuPopup {
                                 "ctx-img-open".into(),
                                 icons::IMAGE,
                                 "Abrir imagen en pestaña nueva".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, cx| s.open_url_in_new_tab(&i1, cx)),
                             ))
                             .child(make_row(
                                 "ctx-img-copy".into(),
                                 icons::COPY,
                                 "Copiar dirección de imagen".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |_, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(i2));
                                 }),
@@ -4205,7 +4214,7 @@ impl Render for ContextMenuPopup {
                                 "ctx-sel-copy".into(),
                                 icons::COPY,
                                 "Copiar".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "copy")),
                             ))
                             .child(make_row(
@@ -4225,42 +4234,42 @@ impl Render for ContextMenuPopup {
                                 "ctx-undo".into(),
                                 icons::UNDO,
                                 "Deshacer".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "undo")),
                             ))
                             .child(make_row(
                                 "ctx-redo".into(),
                                 icons::REDO,
                                 "Rehacer".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "redo")),
                             ))
                             .child(make_row(
                                 "ctx-cut".into(),
                                 icons::SCISSORS,
                                 "Cortar".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "cut")),
                             ))
                             .child(make_row(
                                 "ctx-copy-e".into(),
                                 icons::COPY,
                                 "Copiar".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "copy")),
                             ))
                             .child(make_row(
                                 "ctx-paste".into(),
                                 icons::CLIPBOARD,
                                 "Pegar".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "paste")),
                             ))
                             .child(make_row(
                                 "ctx-selall".into(),
                                 icons::CHECK,
                                 "Seleccionar todo".into(),
-                                TEXT_MUTED,
+                                crate::theme_rt::text_muted(),
                                 Box::new(move |s, _| s.engine.edit_command(tid, "select_all")),
                             ))
                     })
@@ -4283,21 +4292,21 @@ impl Render for ContextMenuPopup {
                             PageThemeMode::Light => icons::SUN,
                         },
                         format!("Tema web: {} → {}", theme_mode.label(), theme_mode.next().label()),
-                        TEXT_MUTED,
+                        crate::theme_rt::text_muted(),
                         Box::new(|s, cx| s.cycle_active_page_theme(cx)),
                     ))
                     .child(make_row(
                         "ctx-bm".into(),
                         icons::BOOKMARK,
                         "Guardar en marcadores".into(),
-                        TEXT_MUTED,
+                        crate::theme_rt::text_muted(),
                         Box::new(|s, cx| s.bookmark_active_tab(None, cx)),
                     ))
                     .child(make_row(
                         "ctx-devtools".into(),
                         icons::CODE_DEVTOOLS,
                         "Inspeccionar elemento".into(),
-                        TEXT_MUTED,
+                        crate::theme_rt::text_muted(),
                         Box::new(move |s, _| s.engine.inspect_element_at(tid, cx_pt, cy_pt)),
                     )),
             )

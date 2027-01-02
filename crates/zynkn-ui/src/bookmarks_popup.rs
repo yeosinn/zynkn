@@ -1,10 +1,9 @@
 //! Floating right-side Bookmarks drawer popup (BookmarksPopup).
 
 use crate::icons;
-use crate::popups::{BORDER_STRONG, popup_close_btn};
+use crate::popups::popup_close_btn;
 use crate::{
-    BG_PANEL, BG_PILL, BG_PILL_HOVER, BORDER_SUBTLE, SuggestionAction, TEXT_DIM, TEXT_MUTED,
-    TEXT_PRIMARY, ZynknShell, extract_domain, favicon_element,
+    SuggestionAction, ZynknShell, extract_domain, favicon_element,
 };
 use gpui::{
     Context, FocusHandle, FontWeight, Image, KeyDownEvent, MouseButton, SharedString, WeakEntity,
@@ -84,6 +83,7 @@ impl Render for BookmarksPopup {
         let Some(shell_entity) = self.shell.upgrade() else {
             return div().size_full().bg(rgba(0x00000000)).into_any_element();
         };
+        crate::theme_rt::set_active_palette(shell_entity.read_with(cx, |s, _| s.effective_palette()));
         let (folders, all_bms, favicons, accent, selected_folder, creating, folder_name) =
             shell_entity.read_with(cx, |s, _| {
                 let (_, _, accent, _) = s.current_workspace();
@@ -121,9 +121,9 @@ impl Render for BookmarksPopup {
                 div()
                     .size_full()
                     .rounded(px(16.0))
-                    .bg(rgba(0x14161CFA))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_STRONG))
+                    .border_color(rgb(crate::theme_rt::border_strong()))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
@@ -134,7 +134,7 @@ impl Render for BookmarksPopup {
                             .h(px(44.0))
                             .px(px(13.0))
                             .border_b_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(crate::theme_rt::border_subtle()))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -158,7 +158,7 @@ impl Render for BookmarksPopup {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child("Marcadores"),
                                     )
                                     .child(
@@ -166,9 +166,9 @@ impl Render for BookmarksPopup {
                                             .px(px(6.0))
                                             .py(px(1.0))
                                             .rounded_full()
-                                            .bg(rgb(BG_PILL))
+                                            .bg(rgb(crate::theme_rt::bg_pill()))
                                             .text_xs()
-                                            .text_color(rgb(TEXT_DIM))
+                                            .text_color(rgb(crate::theme_rt::text_dim()))
                                             .child(format!("{total_count}")),
                                     ),
                             )
@@ -227,16 +227,16 @@ impl Render for BookmarksPopup {
                                     .h(px(30.0))
                                     .px(px(10.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
+                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .whitespace_nowrap()
                                     .cursor_pointer()
-                                    .child(icons::icon(icons::FOLDER_PLUS, 13.0, TEXT_MUTED))
+                                    .child(icons::icon(icons::FOLDER_PLUS, 13.0, crate::theme_rt::text_muted()))
                                     .child("Carpeta"),
                             ),
                     )
@@ -260,16 +260,16 @@ impl Render for BookmarksPopup {
                                         .h(px(30.0))
                                         .px(px(9.0))
                                         .rounded(px(8.0))
-                                        .bg(rgb(BG_PANEL))
+                                        .bg(rgb(crate::theme_rt::bg_panel()))
                                         .border_1()
                                         .border_color(rgb(accent))
                                         .flex()
                                         .items_center()
                                         .text_xs()
                                         .text_color(if folder_name.is_empty() {
-                                            rgb(TEXT_DIM)
+                                            rgb(crate::theme_rt::text_dim())
                                         } else {
-                                            rgb(TEXT_PRIMARY)
+                                            rgb(crate::theme_rt::text_primary())
                                         })
                                         .child(if folder_name.is_empty() {
                                             SharedString::from("Nombre de la carpeta…")
@@ -329,12 +329,12 @@ impl Render for BookmarksPopup {
 
                                 div()
                                     .rounded(px(10.0))
-                                    .bg(rgb(BG_PANEL))
+                                    .bg(rgb(crate::theme_rt::bg_panel()))
                                     .border_1()
                                     .border_color(if is_sel {
                                         rgba((fc << 8) | 0x66)
                                     } else {
-                                        rgb(BORDER_SUBTLE)
+                                        rgb(crate::theme_rt::border_subtle())
                                     })
                                     .p(px(4.0))
                                     .flex()
@@ -353,7 +353,7 @@ impl Render for BookmarksPopup {
                                             .h(px(30.0))
                                             .px(px(7.0))
                                             .rounded(px(7.0))
-                                            .hover(|s| s.bg(rgb(BG_PILL)))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
@@ -365,7 +365,7 @@ impl Render for BookmarksPopup {
                                                     icons::CHEVRON_RIGHT
                                                 },
                                                 12.0,
-                                                TEXT_DIM,
+                                                crate::theme_rt::text_dim(),
                                             ))
                                             .child(icons::icon(
                                                 if expanded {
@@ -385,7 +385,7 @@ impl Render for BookmarksPopup {
                                                     .whitespace_nowrap()
                                                     .text_xs()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                                     .child(folder.name),
                                             )
                                             .child(
@@ -394,7 +394,7 @@ impl Render for BookmarksPopup {
                                                     .rounded_full()
                                                     .bg(rgba(0xFFFFFF0E))
                                                     .text_xs()
-                                                    .text_color(rgb(TEXT_DIM))
+                                                    .text_color(rgb(crate::theme_rt::text_dim()))
                                                     .child(format!("{count}")),
                                             )
                                             .child(
@@ -426,7 +426,7 @@ impl Render for BookmarksPopup {
                                                     .child(icons::icon(
                                                         icons::PLUS,
                                                         11.0,
-                                                        TEXT_MUTED,
+                                                        crate::theme_rt::text_muted(),
                                                     )),
                                             )
                                             .child(
@@ -462,7 +462,7 @@ impl Render for BookmarksPopup {
                                                     .child(icons::icon(
                                                         icons::TRASH,
                                                         11.0,
-                                                        TEXT_DIM,
+                                                        crate::theme_rt::text_dim(),
                                                     )),
                                             ),
                                     )
@@ -490,15 +490,15 @@ impl Render for BookmarksPopup {
                                         .px(px(6.0))
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
                                         .child("Sin carpeta"),
                                 )
                                 .child(
                                     div()
                                         .rounded(px(10.0))
-                                        .bg(rgb(BG_PANEL))
+                                        .bg(rgb(crate::theme_rt::bg_panel()))
                                         .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .border_color(rgb(crate::theme_rt::border_subtle()))
                                         .p(px(4.0))
                                         .flex()
                                         .flex_col()
@@ -557,7 +557,7 @@ fn popup_bookmark_row(
         .pl(px(if indented { 20.0 } else { 8.0 }))
         .pr(px(6.0))
         .rounded(px(7.0))
-        .hover(|s| s.bg(rgb(BG_PILL)))
+        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
         .flex()
         .items_center()
         .gap(px(7.0))
@@ -576,7 +576,7 @@ fn popup_bookmark_row(
                         .whitespace_nowrap()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child(label),
                 )
                 .child(
@@ -585,7 +585,7 @@ fn popup_bookmark_row(
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .text_xs()
-                        .text_color(rgb(TEXT_DIM))
+                        .text_color(rgb(crate::theme_rt::text_dim()))
                         .child(url_disp),
                 ),
         )
@@ -614,7 +614,7 @@ fn popup_bookmark_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icons::icon(icons::COPY, 11.0, TEXT_MUTED)),
+                .child(icons::icon(icons::COPY, 11.0, crate::theme_rt::text_muted())),
         )
         .child(
             div()
@@ -634,6 +634,6 @@ fn popup_bookmark_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icons::icon(icons::CLOSE_X, 10.5, TEXT_DIM)),
+                .child(icons::icon(icons::CLOSE_X, 10.5, crate::theme_rt::text_dim())),
         )
 }

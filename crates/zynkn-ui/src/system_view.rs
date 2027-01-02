@@ -3,7 +3,7 @@
 //! Site Permissions / Clear Browsing Data, and Custom Theme JSON Editor.
 
 use crate::icons;
-use crate::{BG_PANEL, BG_PILL, BORDER_SUBTLE, TEXT_DIM, TEXT_MUTED, TEXT_PRIMARY, ZynknShell, extract_domain};
+use crate::{ZynknShell, extract_domain};
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px, rgb, rgba};
 use zynkn_core::TabStatus;
 use zynkn_engine::shared::PermissionDecision;
@@ -13,9 +13,9 @@ fn panel_card() -> gpui::Div {
         .w_full()
         .p(px(14.0))
         .rounded(px(13.0))
-        .bg(rgb(BG_PANEL))
+        .bg(rgb(crate::theme_rt::bg_panel()))
         .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .border_color(rgb(crate::theme_rt::border_subtle()))
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -27,13 +27,13 @@ fn stat_tile(label: &'static str, value: String, color: u32) -> impl IntoElement
         .min_w(px(110.0))
         .p(px(11.0))
         .rounded(px(10.0))
-        .bg(rgb(BG_PILL))
+        .bg(rgb(crate::theme_rt::bg_pill()))
         .border_1()
         .border_color(rgba((color << 8) | 0x33))
         .flex()
         .flex_col()
         .gap(px(3.0))
-        .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(label))
+        .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child(label))
         .child(
             div()
                 .text_base()
@@ -146,10 +146,10 @@ pub(crate) fn render_system_dashboard(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("Histórico de RAM (últimos 60 s)"),
                         )
-                        .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(latest_txt)),
+                        .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child(latest_txt)),
                 )
                 .child(
                     div()
@@ -158,7 +158,7 @@ pub(crate) fn render_system_dashboard(
                         .px(px(6.0))
                         .py(px(6.0))
                         .rounded(px(8.0))
-                        .bg(rgb(BG_PILL))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
                         .flex()
                         .items_end()
                         .gap(px(2.0))
@@ -195,7 +195,7 @@ pub(crate) fn render_system_dashboard(
                         .items_center()
                         .gap(px(14.0))
                         .text_xs()
-                        .text_color(rgb(TEXT_DIM))
+                        .text_color(rgb(crate::theme_rt::text_dim()))
                         .child("■ Verde: UI nativa (GPUI)")
                         .child("■ Azul: Motor WebView2"),
                 )
@@ -220,13 +220,13 @@ pub(crate) fn render_system_dashboard(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child("Eco Mode (Ahorro agresivo de RAM y batería)"),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(crate::theme_rt::text_muted()))
                                         .child("Suspende pestañas ocultas con TrySuspend() tras 15 s (en vez de 45 s) y reduce el tope en segundo plano a 3."),
                                 ),
                         )
@@ -236,10 +236,10 @@ pub(crate) fn render_system_dashboard(
                                 .px(px(12.0))
                                 .py(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(if eco { 0x34D399 } else { BG_PILL }))
+                                .bg(rgb(if eco { 0x34D399 } else { crate::theme_rt::bg_pill() }))
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(if eco { 0x0F172A } else { TEXT_PRIMARY }))
+                                .text_color(rgb(if eco { 0x0F172A } else { crate::theme_rt::text_primary() }))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| s.toggle_eco_mode(cx)))
                                 .child(if eco { "Activado" } else { "Activar" }),
@@ -270,10 +270,10 @@ pub(crate) fn render_system_dashboard(
                                 .px(px(12.0))
                                 .py(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| s.export_beta_report(cx)))
                                 .child("Exportar reporte beta"),
@@ -284,10 +284,10 @@ pub(crate) fn render_system_dashboard(
                                 .px(px(12.0))
                                 .py(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| s.sleep_inactive_tabs(cx)))
                                 .child("Dormir inactivas ahora"),
@@ -301,7 +301,7 @@ pub(crate) fn render_system_dashboard(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Sesiones guardadas (Snapshots)"),
                 )
                 .child(
@@ -316,11 +316,11 @@ pub(crate) fn render_system_dashboard(
                                 .px(px(10.0))
                                 .py(px(7.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .border_1()
-                                .border_color(rgb(if snap_focused { accent } else { BORDER_SUBTLE }))
+                                .border_color(rgb(if snap_focused { accent } else { crate::theme_rt::border_subtle() }))
                                 .text_xs()
-                                .text_color(rgb(if snap_name.is_empty() { TEXT_DIM } else { TEXT_PRIMARY }))
+                                .text_color(rgb(if snap_name.is_empty() { crate::theme_rt::text_dim() } else { crate::theme_rt::text_primary() }))
                                 .cursor_text()
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.active_sys_field = 1;
@@ -357,7 +357,7 @@ pub(crate) fn render_system_dashboard(
                         .px(px(10.0))
                         .py(px(7.0))
                         .rounded(px(8.0))
-                        .bg(rgb(BG_PILL))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -370,13 +370,13 @@ pub(crate) fn render_system_dashboard(
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child(sn.name),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
                                         .child(format!("{count} pestaña(s) · {}", sn.created_at)),
                                 ),
                         )
@@ -423,7 +423,7 @@ pub(crate) fn render_system_dashboard(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child(format!("Estado real de pestañas ({})", rows.len())),
                 )
                 .children(rows.into_iter().map(
@@ -433,7 +433,7 @@ pub(crate) fn render_system_dashboard(
                             .px(px(10.0))
                             .py(px(7.0))
                             .rounded(px(8.0))
-                            .bg(rgb(BG_PILL))
+                            .bg(rgb(crate::theme_rt::bg_pill()))
                             .flex()
                             .items_center()
                             .gap(px(8.0))
@@ -447,14 +447,14 @@ pub(crate) fn render_system_dashboard(
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .truncate()
                                             .child(title),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_DIM))
+                                            .text_color(rgb(crate::theme_rt::text_dim()))
                                             .truncate()
                                             .child(dom),
                                     ),
@@ -503,7 +503,7 @@ pub(crate) fn render_system_dashboard(
                                     .cursor_pointer()
                                     .hover(|st| st.bg(rgba(0xFFFFFF12)))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.toggle_pin_tab(tid, cx);
                                     }))
@@ -552,7 +552,7 @@ pub(crate) fn render_ai_sidecar(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("AI Sidecar ligero (BYOK / Ollama local)"),
                         )
                         .child(
@@ -569,7 +569,7 @@ pub(crate) fn render_ai_sidecar(
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(crate::theme_rt::text_muted()))
                         .child("ZynkN no descarga ni carga modelos en memoria. Tus claves API se guardan cifradas en ai_keys.dpapi mediante Windows DPAPI."),
                 )
                 .child(
@@ -584,12 +584,12 @@ pub(crate) fn render_ai_sidecar(
                                 .px(px(10.0))
                                 .py(px(5.0))
                                 .rounded(px(7.0))
-                                .bg(rgba(if active { (accent << 8) | 0x30 } else { (BG_PILL << 8) | 0xFF }))
+                                .bg(rgba(if active { (accent << 8) | 0x30 } else { (crate::theme_rt::bg_pill() << 8) | 0xFF }))
                                 .border_1()
-                                .border_color(rgb(if active { accent } else { BORDER_SUBTLE }))
+                                .border_color(rgb(if active { accent } else { crate::theme_rt::border_subtle() }))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if active { accent } else { TEXT_MUTED }))
+                                .text_color(rgb(if active { accent } else { crate::theme_rt::text_muted() }))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.ai_provider = p.to_string();
@@ -622,11 +622,11 @@ pub(crate) fn render_ai_sidecar(
                                 .px(px(10.0))
                                 .py(px(7.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .border_1()
-                                .border_color(rgb(if f_id == 2 { accent } else { BORDER_SUBTLE }))
+                                .border_color(rgb(if f_id == 2 { accent } else { crate::theme_rt::border_subtle() }))
                                 .text_xs()
-                                .text_color(rgb(if model.is_empty() { TEXT_DIM } else { TEXT_PRIMARY }))
+                                .text_color(rgb(if model.is_empty() { crate::theme_rt::text_dim() } else { crate::theme_rt::text_primary() }))
                                 .cursor_text()
                                 .on_click(cx.listener(|s, _, _, cx| { s.active_sys_field = 2; cx.notify(); }))
                                 .child(if model.is_empty() { "Modelo…".into() } else if f_id == 2 { format!("{model}|") } else { model }),
@@ -638,11 +638,11 @@ pub(crate) fn render_ai_sidecar(
                                 .px(px(10.0))
                                 .py(px(7.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .border_1()
-                                .border_color(rgb(if f_id == 3 { accent } else { BORDER_SUBTLE }))
+                                .border_color(rgb(if f_id == 3 { accent } else { crate::theme_rt::border_subtle() }))
                                 .text_xs()
-                                .text_color(rgb(if ep.is_empty() { TEXT_DIM } else { TEXT_PRIMARY }))
+                                .text_color(rgb(if ep.is_empty() { crate::theme_rt::text_dim() } else { crate::theme_rt::text_primary() }))
                                 .cursor_text()
                                 .on_click(cx.listener(|s, _, _, cx| { s.active_sys_field = 3; cx.notify(); }))
                                 .child(if ep.is_empty() { "Endpoint (opcional)…".into() } else if f_id == 3 { format!("{ep}|") } else { ep }),
@@ -660,11 +660,11 @@ pub(crate) fn render_ai_sidecar(
                                     .px(px(10.0))
                                     .py(px(7.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
                                     .border_1()
-                                    .border_color(rgb(if f_id == 4 { accent } else { BORDER_SUBTLE }))
+                                    .border_color(rgb(if f_id == 4 { accent } else { crate::theme_rt::border_subtle() }))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_text()
                                     .on_click(cx.listener(|s, _, _, cx| { s.active_sys_field = 4; cx.notify(); }))
                                     .child(if key_in.is_empty() {
@@ -732,9 +732,9 @@ pub(crate) fn render_ai_sidecar(
                                     .px(px(11.0))
                                     .py(px(6.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|s, _, _, cx| s.run_ai_page_action("explain", cx)))
                                     .child("Explicar puntos clave"),
@@ -745,9 +745,9 @@ pub(crate) fn render_ai_sidecar(
                                     .px(px(11.0))
                                     .py(px(6.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|s, _, _, cx| s.run_ai_compare_workspace(cx)))
                                     .child("Resumir pestañas del espacio"),
@@ -764,11 +764,11 @@ pub(crate) fn render_ai_sidecar(
                                     .px(px(10.0))
                                     .py(px(7.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
                                     .border_1()
-                                    .border_color(rgb(if f_id == 5 { accent } else { BORDER_SUBTLE }))
+                                    .border_color(rgb(if f_id == 5 { accent } else { crate::theme_rt::border_subtle() }))
                                     .text_xs()
-                                    .text_color(rgb(if prompt.is_empty() { TEXT_DIM } else { TEXT_PRIMARY }))
+                                    .text_color(rgb(if prompt.is_empty() { crate::theme_rt::text_dim() } else { crate::theme_rt::text_primary() }))
                                     .cursor_text()
                                     .on_click(cx.listener(|s, _, _, cx| { s.active_sys_field = 5; cx.notify(); }))
                                     .child(if prompt.is_empty() {
@@ -808,12 +808,12 @@ pub(crate) fn render_ai_sidecar(
                                 .w_full()
                                 .p(px(12.0))
                                 .rounded(px(9.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .border_1()
-                                .border_color(rgb(BORDER_SUBTLE))
+                                .border_color(rgb(crate::theme_rt::border_subtle()))
                                 .text_xs()
                                 .line_height(px(18.0))
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child(resp),
                         )
                     }),
@@ -855,7 +855,7 @@ pub(crate) fn render_privacy_tools_card(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Limpieza rápida de datos (Ctrl+Shift+Del)"),
                 )
                 .child(
@@ -870,11 +870,11 @@ pub(crate) fn render_privacy_tools_card(
                                 .px(px(10.0))
                                 .py(px(5.0))
                                 .rounded(px(7.0))
-                                .bg(rgba(if on { (accent << 8) | 0x2E } else { (BG_PILL << 8) | 0xFF }))
+                                .bg(rgba(if on { (accent << 8) | 0x2E } else { (crate::theme_rt::bg_pill() << 8) | 0xFF }))
                                 .border_1()
-                                .border_color(rgb(if on { accent } else { BORDER_SUBTLE }))
+                                .border_color(rgb(if on { accent } else { crate::theme_rt::border_subtle() }))
                                 .text_xs()
-                                .text_color(rgb(if on { accent } else { TEXT_MUTED }))
+                                .text_color(rgb(if on { accent } else { crate::theme_rt::text_muted() }))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.clear_hours = h;
@@ -889,19 +889,19 @@ pub(crate) fn render_privacy_tools_card(
                         .flex_wrap()
                         .gap(px(8.0))
                         .child(
-                            div().id("clr-ck").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if ck { 0x38BDF8 } else { BG_PILL })).text_xs().text_color(rgb(if ck { 0x0F172A } else { TEXT_MUTED })).cursor_pointer()
+                            div().id("clr-ck").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if ck { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if ck { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_cookies = !s.clear_mask_cookies; cx.notify(); })).child("Cookies"),
                         )
                         .child(
-                            div().id("clr-ch").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if ch { 0x38BDF8 } else { BG_PILL })).text_xs().text_color(rgb(if ch { 0x0F172A } else { TEXT_MUTED })).cursor_pointer()
+                            div().id("clr-ch").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if ch { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if ch { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_cache = !s.clear_mask_cache; cx.notify(); })).child("Caché"),
                         )
                         .child(
-                            div().id("clr-st").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if st { 0x38BDF8 } else { BG_PILL })).text_xs().text_color(rgb(if st { 0x0F172A } else { TEXT_MUTED })).cursor_pointer()
+                            div().id("clr-st").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if st { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if st { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_storage = !s.clear_mask_storage; cx.notify(); })).child("localStorage"),
                         )
                         .child(
-                            div().id("clr-hi").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if hi { 0x38BDF8 } else { BG_PILL })).text_xs().text_color(rgb(if hi { 0x0F172A } else { TEXT_MUTED })).cursor_pointer()
+                            div().id("clr-hi").px(px(9.0)).py(px(5.0)).rounded(px(7.0)).bg(rgb(if hi { 0x38BDF8 } else { crate::theme_rt::bg_pill() })).text_xs().text_color(rgb(if hi { 0x0F172A } else { crate::theme_rt::text_muted() })).cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| { s.clear_mask_history = !s.clear_mask_history; cx.notify(); })).child("Historial"),
                         )
                         .child(
@@ -926,14 +926,14 @@ pub(crate) fn render_privacy_tools_card(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Permisos por sitio (cámara, micrófono, notificaciones, ubicación)"),
                 )
                 .when(perm_rows.is_empty(), |el| {
                     el.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(crate::theme_rt::text_dim()))
                             .child("Los sitios que soliciten permisos aparecerán aquí para permitirlos o bloquearlos de forma persistente."),
                     )
                 })
@@ -949,14 +949,14 @@ pub(crate) fn render_privacy_tools_card(
                         .px(px(10.0))
                         .py(px(6.0))
                         .rounded(px(8.0))
-                        .bg(rgb(BG_PILL))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child(format!("{dom} · {kind}")),
                         )
                         .child(
@@ -966,7 +966,7 @@ pub(crate) fn render_privacy_tools_card(
                                 .child(
                                     div().id(("pm-a", i)).px(px(7.0)).py(px(3.0)).rounded(px(5.0))
                                         .bg(rgba(if dec == Some(PermissionDecision::Allow) { 0x34D39944 } else { 0xFFFFFF0D }))
-                                        .text_xs().text_color(rgb(if dec == Some(PermissionDecision::Allow) { 0x34D399 } else { TEXT_MUTED }))
+                                        .text_xs().text_color(rgb(if dec == Some(PermissionDecision::Allow) { 0x34D399 } else { crate::theme_rt::text_muted() }))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |s, _, _, cx| s.set_site_perm(&dom_a, &kind_a, Some(PermissionDecision::Allow), cx)))
                                         .child("Permitir"),
@@ -974,14 +974,14 @@ pub(crate) fn render_privacy_tools_card(
                                 .child(
                                     div().id(("pm-d", i)).px(px(7.0)).py(px(3.0)).rounded(px(5.0))
                                         .bg(rgba(if dec == Some(PermissionDecision::Deny) { 0xF8717144 } else { 0xFFFFFF0D }))
-                                        .text_xs().text_color(rgb(if dec == Some(PermissionDecision::Deny) { 0xF87171 } else { TEXT_MUTED }))
+                                        .text_xs().text_color(rgb(if dec == Some(PermissionDecision::Deny) { 0xF87171 } else { crate::theme_rt::text_muted() }))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |s, _, _, cx| s.set_site_perm(&dom_b, &kind_b, Some(PermissionDecision::Deny), cx)))
                                         .child("Bloquear"),
                                 )
                                 .child(
                                     div().id(("pm-r", i)).px(px(7.0)).py(px(3.0)).rounded(px(5.0))
-                                        .bg(rgba(0xFFFFFF0D)).text_xs().text_color(rgb(TEXT_DIM))
+                                        .bg(rgba(0xFFFFFF0D)).text_xs().text_color(rgb(crate::theme_rt::text_dim()))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |s, _, _, cx| s.set_site_perm(&dom_c, &kind_c, None, cx)))
                                         .child("Preguntar"),
@@ -1015,13 +1015,13 @@ pub(crate) fn render_bookmarks_manager(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child(format!("Todos los marcadores ({})", bms.len())),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
                                 .child(format!("{} carpeta(s) · clic en copiar para llevar el enlace", folders.len())),
                         ),
                 )
@@ -1029,7 +1029,7 @@ pub(crate) fn render_bookmarks_manager(
                     el.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(crate::theme_rt::text_dim()))
                             .child("No hay marcadores guardados todavía. Pulsa la estrella o Ctrl+D para guardar páginas."),
                     )
                 })
@@ -1047,7 +1047,7 @@ pub(crate) fn render_bookmarks_manager(
                         .px(px(11.0))
                         .py(px(9.0))
                         .rounded(px(9.0))
-                        .bg(rgb(BG_PILL))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -1067,7 +1067,7 @@ pub(crate) fn render_bookmarks_manager(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .text_color(rgb(crate::theme_rt::text_primary()))
                                                 .child(bm.label),
                                         )
                                         .child(
@@ -1077,14 +1077,14 @@ pub(crate) fn render_bookmarks_manager(
                                                 .rounded(px(5.0))
                                                 .bg(rgba((accent << 8) | 0x20))
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_MUTED))
+                                                .text_color(rgb(crate::theme_rt::text_muted()))
                                                 .child(folder_name),
                                         ),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
                                         .child(bm.url),
                                 ),
                         )
@@ -1103,7 +1103,7 @@ pub(crate) fn render_bookmarks_manager(
                                         .bg(rgba((accent << 8) | 0x26))
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(url_copy.clone()));
@@ -1126,7 +1126,7 @@ pub(crate) fn render_bookmarks_manager(
                                         .rounded(px(6.0))
                                         .bg(rgba(0xFFFFFF12))
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             s.settings_page = None;
@@ -1176,7 +1176,7 @@ pub(crate) fn render_custom_theme_card(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Editor de tema personalizado (JSON)"),
                 )
                 .when(shell.custom_theme.is_some(), |el| {
@@ -1206,9 +1206,9 @@ pub(crate) fn render_custom_theme_card(
                         .px(px(9.0))
                         .py(px(6.0))
                         .rounded(px(8.0))
-                        .bg(rgb(BG_PILL))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
                         .border_1()
-                        .border_color(rgb(if f == id { accent } else { BORDER_SUBTLE }))
+                        .border_color(rgb(if f == id { accent } else { crate::theme_rt::border_subtle() }))
                         .flex()
                         .items_center()
                         .gap(px(7.0))
@@ -1222,11 +1222,11 @@ pub(crate) fn render_custom_theme_card(
                             div()
                                 .flex()
                                 .flex_col()
-                                .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(lbl))
+                                .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child(lbl))
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child(if f == id { format!("{val}|") } else { val }),
                                 ),
                         )
@@ -1244,20 +1244,20 @@ pub(crate) fn render_custom_theme_card(
                         .child("Aplicar en vivo"),
                 )
                 .child(
-                    div().id("ct-exp").px(px(11.0)).py(px(6.0)).rounded(px(8.0)).bg(rgb(BG_PILL))
-                        .text_xs().text_color(rgb(TEXT_PRIMARY)).cursor_pointer()
+                    div().id("ct-exp").px(px(11.0)).py(px(6.0)).rounded(px(8.0)).bg(rgb(crate::theme_rt::bg_pill()))
+                        .text_xs().text_color(rgb(crate::theme_rt::text_primary())).cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| s.export_custom_theme_json(cx)))
                         .child("Exportar JSON"),
                 )
                 .child(
-                    div().id("ct-imp").px(px(11.0)).py(px(6.0)).rounded(px(8.0)).bg(rgb(BG_PILL))
-                        .text_xs().text_color(rgb(TEXT_PRIMARY)).cursor_pointer()
+                    div().id("ct-imp").px(px(11.0)).py(px(6.0)).rounded(px(8.0)).bg(rgb(crate::theme_rt::bg_pill()))
+                        .text_xs().text_color(rgb(crate::theme_rt::text_primary())).cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| s.import_custom_theme_json(cx)))
                         .child("Importar JSON"),
                 )
                 .child(
-                    div().id("ct-reset").px(px(11.0)).py(px(6.0)).rounded(px(8.0)).bg(rgb(BG_PILL))
-                        .text_xs().text_color(rgb(TEXT_MUTED)).cursor_pointer()
+                    div().id("ct-reset").px(px(11.0)).py(px(6.0)).rounded(px(8.0)).bg(rgb(crate::theme_rt::bg_pill()))
+                        .text_xs().text_color(rgb(crate::theme_rt::text_muted())).cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| s.reset_custom_theme(cx)))
                         .child("Restablecer"),
                 ),

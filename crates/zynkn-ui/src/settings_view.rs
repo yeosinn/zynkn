@@ -3,10 +3,7 @@
 
 use crate::icons;
 use crate::popups::{TRANSLATE_LANG_OPTIONS, lang_display_name};
-use crate::{
-    BG_PANEL, BG_PILL, BG_PILL_HOVER, BG_ROOT, BORDER_SUBTLE, TEXT_DIM, TEXT_MUTED, TEXT_PRIMARY,
-    ZynknShell,
-};
+use crate::ZynknShell;
 use gpui::{Context, FontWeight, SharedString, div, img, prelude::*, px, rgb, rgba};
 use zynkn_core::GroupColor;
 
@@ -29,23 +26,6 @@ pub(crate) enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: &[Self] = &[
-        Self::Sync,
-        Self::General,
-        Self::Appearance,
-        Self::Dock,
-        Self::Privacy,
-        Self::Passwords,
-        Self::Import,
-        Self::Bookmarks,
-        Self::History,
-        Self::Extensions,
-        Self::Downloads,
-        Self::System,
-        Self::Ai,
-        Self::Updates,
-    ];
-
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
@@ -64,6 +44,37 @@ impl SettingsSection {
             Self::Updates => "Actualizaciones",
         }
     }
+
+    fn matches_query(self, q: &str) -> bool {
+        if q.is_empty() {
+            return true;
+        }
+        let kw = match self {
+            Self::General => "general inicio buscador motor aceleracion hardware gpu tutorial onboarding compacto",
+            Self::Appearance => "apariencia tema oscuro claro daylight oled nord catppuccin cyber acento json",
+            Self::Dock => "panel lateral dock apps flotante ancho izquierda",
+            Self::Privacy => "privacidad red escudo adblock phishing cookie 3p forgetful dns doh proxy warp https",
+            Self::Passwords => "contrasenas boveda vault dpapi maestra pbkdf2 clave autofill",
+            Self::Import => "importar datos chrome edge firefox brave opera comet marcadores csv",
+            Self::Bookmarks => "marcadores favoritos carpetas barra",
+            Self::History => "historial paginas visitadas borrar buscar",
+            Self::Extensions => "extensiones tienda userscript css js plugin",
+            Self::Downloads => "descargas archivos carpeta pdf zip",
+            Self::Sync => "cuenta account hub sync sincronizar sesion",
+            Self::System => "sistema eco ram memoria sparkline diagnostico reporte beta snapshot",
+            Self::Ai => "ia ai sidecar ollama gemini openai claude api key",
+            Self::Updates => "actualizaciones update version sha256 instalador",
+        };
+        self.label().to_ascii_lowercase().contains(q) || kw.contains(q)
+    }
+
+    const GROUPS: &[(&str, &[Self])] = &[
+        ("CUENTA & INICIO", &[Self::Sync, Self::General]),
+        ("INTERFAZ", &[Self::Appearance, Self::Dock, Self::Bookmarks]),
+        ("SEGURIDAD & RED", &[Self::Privacy, Self::Passwords]),
+        ("CONTENIDO & APPS", &[Self::Extensions, Self::Import, Self::Downloads, Self::History]),
+        ("SISTEMA", &[Self::System, Self::Ai, Self::Updates]),
+    ];
 
     fn icon_data(self) -> &'static [u8] {
         match self {
@@ -91,7 +102,12 @@ pub(crate) fn render_settings_page(
     accent: u32,
     cx: &mut Context<ZynknShell>,
 ) -> impl IntoElement {
+    let pal = shell.effective_palette();
+    crate::theme_rt::set_active_palette(pal);
     let app_icon = shell.app_icon_image.clone();
+    let q_raw = shell.settings_search.clone();
+    let q = q_raw.trim().to_ascii_lowercase();
+    let q_focused = shell.active_sys_field == 22;
     let active_downloads = shell
         .downloads
         .iter()
@@ -102,24 +118,25 @@ pub(crate) fn render_settings_page(
         .iter()
         .filter(|e| !shell.disabled_extensions.contains(&e.manifest.id))
         .count();
+    let restart_reasons = shell.pending_restart_reasons();
+    let needs_restart = shell.needs_engine_restart();
 
     let sidebar = div()
-        .w(px(236.0))
+        .w(px(244.0))
         .flex_shrink_0()
         .h_full()
-        .bg(rgb(0x111216))
+        .bg(rgb(pal.bg_tab_strip))
         .border_r_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .border_color(rgb(pal.border_subtle))
         .p(px(14.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(6.0))
         .child(
             div()
-                .pb(px(12.0))
-                .mb(px(6.0))
+                .pb(px(10.0))
                 .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(pal.border_subtle))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -136,17 +153,71 @@ pub(crate) fn render_settings_page(
                         .child(
                             div()
                                 .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(pal.text_primary))
                                 .child("ZynkN"),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
-                                .child("Panel de control"),
+                                .text_color(rgb(pal.text_dim))
+                                .child(format!("Ajustes · {}", shell.theme_preset.label())),
                         ),
                 ),
+        )
+        // Instant Settings Search Bar
+        .child(
+            div()
+                .id("settings-search-box")
+                .h(px(32.0))
+                .px(px(9.0))
+                .rounded(px(8.0))
+                .bg(rgb(pal.bg_pill))
+                .border_1()
+                .border_color(rgb(if q_focused { accent } else { pal.border_subtle }))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_text()
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.active_sys_field = 22;
+                    s.settings_input_focus = true;
+                    cx.notify();
+                }))
+                .child(icons::icon(icons::SEARCH, 12.5, pal.text_dim))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(rgb(if q_raw.is_empty() {
+                            pal.text_dim
+                        } else {
+                            pal.text_primary
+                        }))
+                        .child(if q_raw.is_empty() {
+                            "Buscar ajustes…".to_string()
+                        } else if q_focused {
+                            format!("{q_raw}|")
+                        } else {
+                            q_raw.clone()
+                        }),
+                )
+                .when(!q_raw.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id("settings-search-clear")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.settings_search.clear();
+                                cx.notify();
+                            }))
+                            .child(icons::icon(icons::CLOSE_X, 11.0, pal.text_dim)),
+                    )
+                }),
         )
         .child(
             div()
@@ -156,70 +227,102 @@ pub(crate) fn render_settings_page(
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
-                .children(SettingsSection::ALL.iter().copied().map(|sec| {
-            let active = sec == section;
-            let badge = match sec {
-                SettingsSection::Downloads if active_downloads > 0 => {
-                    Some(format!("{active_downloads}"))
-                }
-                SettingsSection::Passwords if !shell.vault_entries.is_empty() => {
-                    Some(format!("{}", shell.vault_entries.len()))
-                }
-                SettingsSection::Extensions if !shell.extensions.is_empty() => {
-                    Some(format!("{enabled_exts}/{}", shell.extensions.len()))
-                }
-                _ => None,
-            };
-            div()
-                .id(SharedString::from(format!("snav-{}", sec.label())))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings_page = Some(sec);
-                    cx.notify();
-                }))
-                .h(px(34.0))
-                .px(px(10.0))
-                .rounded(px(9.0))
-                .bg(if active {
-                    rgba((accent << 8) | 0x26)
-                } else {
-                    rgba(0x00000000)
-                })
-                .hover(|s| s.bg(rgba(0xFFFFFF0D)))
-                .flex()
-                .items_center()
-                .gap(px(9.0))
-                .cursor_pointer()
-                .child(icons::icon(
-                    sec.icon_data(),
-                    14.5,
-                    if active { accent } else { TEXT_MUTED },
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_MUTED }))
-                        .child(sec.label()),
-                )
-                .when_some(badge, |r, b| {
-                    r.child(
+                .gap(px(8.0))
+                .children(SettingsSection::GROUPS.iter().filter_map(|(grp_title, secs)| {
+                    let visible: Vec<SettingsSection> = secs
+                        .iter()
+                        .copied()
+                        .filter(|sec| sec.matches_query(&q))
+                        .collect();
+                    if visible.is_empty() {
+                        return None;
+                    }
+                    Some(
                         div()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded_full()
-                            .bg(rgb(BG_PILL))
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(b),
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .pt(px(2.0))
+                                    .pb(px(1.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(pal.text_dim))
+                                    .child(*grp_title),
+                            )
+                            .children(visible.into_iter().map(|sec| {
+                                let active = sec == section;
+                                let badge = match sec {
+                                    SettingsSection::Downloads if active_downloads > 0 => {
+                                        Some(format!("{active_downloads}"))
+                                    }
+                                    SettingsSection::Passwords if !shell.vault_entries.is_empty() => {
+                                        Some(format!("{}", shell.vault_entries.len()))
+                                    }
+                                    SettingsSection::Extensions if !shell.extensions.is_empty() => {
+                                        Some(format!("{enabled_exts}/{}", shell.extensions.len()))
+                                    }
+                                    _ => None,
+                                };
+                                div()
+                                    .id(SharedString::from(format!("snav-{}", sec.label())))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.settings_page = Some(sec);
+                                        cx.notify();
+                                    }))
+                                    .h(px(32.0))
+                                    .px(px(10.0))
+                                    .rounded(px(8.0))
+                                    .bg(if active {
+                                        rgba((accent << 8) | 0x26)
+                                    } else {
+                                        rgba(0x00000000)
+                                    })
+                                    .hover(move |s| {
+                                        s.bg(rgba(if pal.is_light { 0x0F172A0D } else { 0xFFFFFF0D }))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(9.0))
+                                    .cursor_pointer()
+                                    .child(icons::icon(
+                                        sec.icon_data(),
+                                        14.0,
+                                        if active { accent } else { pal.text_muted },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_xs()
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(rgb(if active {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_muted
+                                            }))
+                                            .child(sec.label()),
+                                    )
+                                    .when_some(badge, |r, b| {
+                                        r.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded_full()
+                                                .bg(rgb(pal.bg_pill))
+                                                .text_xs()
+                                                .text_color(rgb(pal.text_muted))
+                                                .child(b),
+                                        )
+                                    })
+                            })),
                     )
-                })
-        })),
+                })),
         )
         .child(
             div()
@@ -231,17 +334,17 @@ pub(crate) fn render_settings_page(
                 .h(px(34.0))
                 .px(px(10.0))
                 .rounded(px(9.0))
-                .bg(rgb(BG_PILL))
-                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                .bg(rgb(pal.bg_pill))
+                .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(px(7.0))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(TEXT_PRIMARY))
+                .text_color(rgb(pal.text_primary))
                 .cursor_pointer()
-                .child(icons::icon(icons::CHEVRON_LEFT, 13.0, TEXT_PRIMARY))
+                .child(icons::icon(icons::CHEVRON_LEFT, 13.0, pal.text_primary))
                 .child("Volver al navegador"),
         );
 
@@ -264,18 +367,18 @@ pub(crate) fn render_settings_page(
 
     div()
         .size_full()
-        .bg(rgb(BG_ROOT))
+        .bg(rgb(pal.bg_root))
         .flex()
         .child(sidebar)
         .child(
             div()
                 .flex_1()
                 .h_full()
-                .p(px(28.0))
+                .p(px(26.0))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(px(14.0))
                 .child(
                     div()
                         .flex()
@@ -284,8 +387,8 @@ pub(crate) fn render_settings_page(
                         .child(
                             div()
                                 .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(pal.text_primary))
                                 .child(section.label()),
                         )
                         .child(
@@ -298,14 +401,61 @@ pub(crate) fn render_settings_page(
                                 .w(px(30.0))
                                 .h(px(30.0))
                                 .rounded(px(8.0))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .hover(|s| s.bg(rgb(pal.bg_pill_hover)))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .child(icons::icon(icons::CLOSE_X, 15.0, TEXT_MUTED)),
+                                .child(icons::icon(icons::CLOSE_X, 15.0, pal.text_muted)),
                         ),
                 )
+                .when(needs_restart, |el| {
+                    el.child(
+                        div()
+                            .max_w(px(760.0))
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(10.0))
+                            .bg(rgba(0xF59E0B22))
+                            .border_1()
+                            .border_color(rgba(0xF59E0B70))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icons::icon(icons::REFRESH, 13.0, 0xF59E0B))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(pal.text_primary))
+                                            .child(format!(
+                                                "Cambios pendientes de reinicio: {}",
+                                                restart_reasons.join(" · ")
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("global-restart-banner-btn")
+                                    .px(px(11.0))
+                                    .py(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(0xF59E0B))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x111318))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|s, _, _, cx| s.request_restart(cx)))
+                                    .child("Reiniciar ahora"),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .id(SharedString::from(format!("settings-scroll-{}", section.label())))
@@ -332,9 +482,9 @@ fn card() -> gpui::Div {
     div()
         .w_full()
         .rounded(px(13.0))
-        .bg(rgb(BG_PANEL))
+        .bg(rgb(crate::theme_rt::bg_panel()))
         .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .border_color(rgb(crate::theme_rt::border_subtle()))
         .p(px(14.0))
         .flex()
         .flex_col()
@@ -358,7 +508,13 @@ fn toggle_item(
         .p(px(10.0))
         .rounded(px(10.0))
         .overflow_hidden()
-        .hover(|s| s.bg(rgba(0xFFFFFF08)))
+        .hover(|s| {
+            s.bg(rgba(if crate::theme_rt::is_light() {
+                0x0F172A0D
+            } else {
+                0xFFFFFF08
+            }))
+        })
         .flex()
         .items_center()
         .justify_between()
@@ -377,10 +533,10 @@ fn toggle_item(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child(title),
                 )
-                .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(desc)),
+                .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child(desc)),
         )
         .child(
             div()
@@ -388,7 +544,7 @@ fn toggle_item(
                 .h(px(18.0))
                 .flex_shrink_0()
                 .rounded_full()
-                .bg(if on { rgb(accent) } else { rgb(BG_PILL_HOVER) })
+                .bg(if on { rgb(accent) } else { rgb(crate::theme_rt::bg_pill_hover()) })
                 .p(px(2.0))
                 .flex()
                 .items_center()
@@ -459,7 +615,7 @@ fn render_general(
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child("El cambio de aceleración por hardware se aplicará al reiniciar ZynkN."),
                                     ),
                             )
@@ -529,7 +685,7 @@ fn render_general(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(crate::theme_rt::text_muted()))
                                 .child("Máximo de pestañas vivas en segundo plano"),
                         )
                         .child(
@@ -548,7 +704,7 @@ fn render_general(
                                         .w(px(34.0))
                                         .h(px(26.0))
                                         .rounded(px(7.0))
-                                        .bg(if active { rgb(accent) } else { rgb(BG_PILL) })
+                                        .bg(if active { rgb(accent) } else { rgb(crate::theme_rt::bg_pill()) })
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -557,7 +713,7 @@ fn render_general(
                                         .text_color(rgb(if active {
                                             0x0E0F12
                                         } else {
-                                            TEXT_PRIMARY
+                                            crate::theme_rt::text_primary()
                                         }))
                                         .cursor_pointer()
                                         .child(format!("{cap}"))
@@ -574,7 +730,7 @@ fn render_general(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(crate::theme_rt::text_muted()))
                                 .child("Motor de búsqueda predeterminado"),
                         )
                         .child(
@@ -593,19 +749,19 @@ fn render_general(
                                         .h(px(28.0))
                                         .px(px(11.0))
                                         .rounded(px(7.0))
-                                        .bg(if active { rgb(accent) } else { rgb(BG_PILL) })
+                                        .bg(if active { rgb(accent) } else { rgb(crate::theme_rt::bg_pill()) })
                                         .hover(|s| {
                                             if active {
                                                 s.opacity(0.95)
                                             } else {
-                                                s.bg(rgb(BG_PILL_HOVER))
+                                                s.bg(rgb(crate::theme_rt::bg_pill_hover()))
                                             }
                                         })
                                         .flex()
                                         .items_center()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if active { 0x0E0F12 } else { TEXT_PRIMARY }))
+                                        .text_color(rgb(if active { 0x0E0F12 } else { crate::theme_rt::text_primary() }))
                                         .cursor_pointer()
                                         .child(eng.label())
                                 })),
@@ -618,7 +774,7 @@ fn render_general(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child(format!(
                             "Idioma del traductor: {}",
                             lang_display_name(shell.translate_lang)
@@ -643,18 +799,18 @@ fn render_general(
                                 .bg(if active {
                                     rgba((accent << 8) | 0x38)
                                 } else {
-                                    rgb(BG_PILL)
+                                    rgb(crate::theme_rt::bg_pill())
                                 })
                                 .border_1()
                                 .border_color(if active {
                                     rgb(accent)
                                 } else {
-                                    rgb(BORDER_SUBTLE)
+                                    rgb(crate::theme_rt::border_subtle())
                                 })
                                 .flex()
                                 .items_center()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child(name)
                         })),
@@ -662,7 +818,7 @@ fn render_general(
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_DIM))
+                        .text_color(rgb(crate::theme_rt::text_dim()))
                         .child(format!(
                             "Dominios con auto-traducción guardados: {}",
                             shell.auto_translate_domains.len()
@@ -688,7 +844,7 @@ fn render_appearance(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Paquete de tema (UI de ZynkN)"),
                 )
                 .child(
@@ -766,7 +922,7 @@ fn render_appearance(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Color de acento del espacio activo"),
                 )
                 .child(
@@ -879,7 +1035,7 @@ fn render_privacy(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child("Escudo ZynkN"),
                                 ),
                         )
@@ -942,7 +1098,7 @@ fn render_privacy(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(crate::theme_rt::text_muted()))
                                         .child(format!(
                                             "Base local: {} dominios phishing (sin telemetría)",
                                             db_count
@@ -964,7 +1120,7 @@ fn render_privacy(
                                         .items_center()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child(if busy {
                                             "Actualizando…"
@@ -1038,7 +1194,7 @@ fn render_privacy(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
                                 .child("Dominios persistentes al cerrar (separados por comas):"),
                         )
                         .child(
@@ -1064,17 +1220,17 @@ fn render_privacy(
                                         .h(px(28.0))
                                         .px(px(9.0))
                                         .rounded(px(7.0))
-                                        .bg(rgb(BG_PILL))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
                                         .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .border_color(rgb(crate::theme_rt::border_subtle()))
                                         .flex()
                                         .items_center()
                                         .overflow_hidden()
                                         .text_xs()
                                         .text_color(if shell.forgetful_allowlist_input.is_empty() {
-                                            rgb(TEXT_DIM)
+                                            rgb(crate::theme_rt::text_dim())
                                         } else {
-                                            rgb(TEXT_PRIMARY)
+                                            rgb(crate::theme_rt::text_primary())
                                         })
                                         .child(if shell.forgetful_allowlist_input.is_empty() {
                                             SharedString::from("github.com, youtube.com, twitch.tv")
@@ -1112,7 +1268,7 @@ fn render_privacy(
                     div()
                         .pt(px(8.0))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -1120,7 +1276,7 @@ fn render_privacy(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("DNS sobre HTTPS (DoH · aplica al reiniciar)"),
                         )
                         .child(
@@ -1143,18 +1299,18 @@ fn render_privacy(
                                         .bg(if active {
                                             rgba((accent << 8) | 0x30)
                                         } else {
-                                            rgb(BG_PILL)
+                                            rgb(crate::theme_rt::bg_pill())
                                         })
                                         .border_1()
                                         .border_color(if active {
                                             rgb(accent)
                                         } else {
-                                            rgb(BORDER_SUBTLE)
+                                            rgb(crate::theme_rt::border_subtle())
                                         })
                                         .flex()
                                         .items_center()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child(prov.label())
                                 })),
@@ -1180,7 +1336,7 @@ fn render_privacy(
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(if pending { 0xFBBF24 } else { TEXT_DIM }))
+                                                .text_color(rgb(if pending { 0xFBBF24 } else { crate::theme_rt::text_dim() }))
                                                 .child(if pending {
                                                     format!(
                                                         "Activo ahora: {} → Pendiente: {} (reinicia para aplicar)",
@@ -1223,11 +1379,11 @@ fn render_privacy(
                                                         .px(px(10.0))
                                                         .py(px(5.0))
                                                         .rounded(px(7.0))
-                                                        .bg(rgb(BG_PILL))
+                                                        .bg(rgb(crate::theme_rt::bg_pill()))
                                                         .border_1()
-                                                        .border_color(rgb(BORDER_SUBTLE))
+                                                        .border_color(rgb(crate::theme_rt::border_subtle()))
                                                         .text_xs()
-                                                        .text_color(rgb(TEXT_PRIMARY))
+                                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(move |s, _, _, cx| {
                                                             s.open_url_in_new_tab(check_url, cx);
@@ -1239,7 +1395,7 @@ fn render_privacy(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
                                         .child("Nota: En modo Automático se usa el DNS de Windows. Una VPN o firewall puede imponerse al DoH del navegador."),
                                 )
                         }),
@@ -1248,7 +1404,7 @@ fn render_privacy(
                     div()
                         .pt(px(8.0))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -1256,7 +1412,7 @@ fn render_privacy(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("Proxy SOCKS5 / HTTP personalizado (opcional · aplica al reiniciar)"),
                         )
                         .child(
@@ -1284,16 +1440,16 @@ fn render_privacy(
                                         .h(px(30.0))
                                         .px(px(10.0))
                                         .rounded(px(8.0))
-                                        .bg(rgb(0x101218))
+                                        .bg(rgb(crate::theme_rt::bg_root()))
                                         .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .border_color(rgb(crate::theme_rt::border_subtle()))
                                         .flex()
                                         .items_center()
                                         .text_xs()
                                         .text_color(rgb(if pv.is_empty() {
-                                            TEXT_DIM
+                                            crate::theme_rt::text_dim()
                                         } else {
-                                            TEXT_PRIMARY
+                                            crate::theme_rt::text_primary()
                                         }))
                                         .child(if pv.is_empty() {
                                             "socks5://127.0.0.1:1080  (vacío = directo)".to_string()
@@ -1319,7 +1475,7 @@ fn render_privacy(
                                         .items_center()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child("Guardar"),
                                 ),
@@ -1344,7 +1500,7 @@ fn render_privacy(
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child("Cloudflare WARP (cifrado gratuito sin usar tu VPS)"),
                                 ),
                         )
@@ -1353,12 +1509,12 @@ fn render_privacy(
                                 .px(px(8.0))
                                 .py(px(2.0))
                                 .rounded_full()
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .text_xs()
                                 .text_color(rgb(match shell.warp_status {
                                     zynkn_engine::WarpStatus::Connected => 0x34D399,
                                     zynkn_engine::WarpStatus::InstalledDisconnected => 0xFBBF24,
-                                    zynkn_engine::WarpStatus::NotInstalled => TEXT_MUTED,
+                                    zynkn_engine::WarpStatus::NotInstalled => crate::theme_rt::text_muted(),
                                 }))
                                 .child(shell.warp_status.label()),
                         ),
@@ -1366,7 +1522,7 @@ fn render_privacy(
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(crate::theme_rt::text_muted()))
                         .child("WARP cifra tu conexión frente a tu ISP y Wi-Fi públicos con WireGuard/MASQUE (muy rápido y gratuito). Ten en cuenta que no está pensado para cambiar de país ni saltar geobloqueos."),
                 )
                 .child(
@@ -1382,12 +1538,12 @@ fn render_privacy(
                                 .h(px(28.0))
                                 .px(px(12.0))
                                 .rounded(px(7.0))
-                                .bg(rgb(BG_PILL))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                 .flex()
                                 .items_center()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child("Comprobar estado"),
                         )
@@ -1407,7 +1563,7 @@ fn render_privacy(
                                 .items_center()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child("Abrir 1.1.1.1 (oficial)"),
                         ),
@@ -1426,14 +1582,14 @@ fn render_privacy(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("Llaves USB (FIDO2 / YubiKey / Passkeys)"),
                         ),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(crate::theme_rt::text_muted()))
                         .child("En Windows, el motor WebView2 soporta de forma nativa Windows Hello, Passkeys y llaves físicas FIDO2/USB."),
                 ),
         )
@@ -1488,14 +1644,14 @@ fn render_dock_settings(
                     div()
                         .pt(px(6.0))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child(format!("Ancho del panel lateral: {cur_w} px")),
                         )
                         .child(
@@ -1511,12 +1667,12 @@ fn render_dock_settings(
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .rounded(px(6.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                         .flex()
                                         .items_center()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child("− 60"),
                                 )
@@ -1531,12 +1687,12 @@ fn render_dock_settings(
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .rounded(px(6.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                         .flex()
                                         .items_center()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(crate::theme_rt::text_muted()))
                                         .cursor_pointer()
                                         .child("420 px"),
                                 )
@@ -1549,12 +1705,12 @@ fn render_dock_settings(
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .rounded(px(6.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                         .flex()
                                         .items_center()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child("+ 60"),
                                 ),
@@ -1571,7 +1727,7 @@ fn render_dock_settings(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child("Añadir sitio al dock lateral"),
                 )
                 .child(
@@ -1596,20 +1752,20 @@ fn render_dock_settings(
                                 .h(px(30.0))
                                 .px(px(10.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(0x101218))
+                                .bg(rgb(crate::theme_rt::bg_root()))
                                 .border_1()
                                 .border_color(if shell.dock_active_field == 0 {
                                     rgb(accent)
                                 } else {
-                                    rgb(BORDER_SUBTLE)
+                                    rgb(crate::theme_rt::border_subtle())
                                 })
                                 .flex()
                                 .items_center()
                                 .text_xs()
                                 .text_color(rgb(if dlabel.is_empty() {
-                                    TEXT_DIM
+                                    crate::theme_rt::text_dim()
                                 } else {
-                                    TEXT_PRIMARY
+                                    crate::theme_rt::text_primary()
                                 }))
                                 .child(if dlabel.is_empty() {
                                     "Nombre (Discord)".to_string()
@@ -1635,20 +1791,20 @@ fn render_dock_settings(
                                 .h(px(30.0))
                                 .px(px(10.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(0x101218))
+                                .bg(rgb(crate::theme_rt::bg_root()))
                                 .border_1()
                                 .border_color(if shell.dock_active_field == 1 {
                                     rgb(accent)
                                 } else {
-                                    rgb(BORDER_SUBTLE)
+                                    rgb(crate::theme_rt::border_subtle())
                                 })
                                 .flex()
                                 .items_center()
                                 .text_xs()
                                 .text_color(rgb(if durl.is_empty() {
-                                    TEXT_DIM
+                                    crate::theme_rt::text_dim()
                                 } else {
-                                    TEXT_PRIMARY
+                                    crate::theme_rt::text_primary()
                                 }))
                                 .child(if durl.is_empty() {
                                     "https://discord.com/app".to_string()
@@ -1673,7 +1829,7 @@ fn render_dock_settings(
                                 .items_center()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child("Añadir"),
                         ),
@@ -1686,7 +1842,7 @@ fn render_dock_settings(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(crate::theme_rt::text_primary()))
                         .child(format!("Apps fijadas ({})", apps.len())),
                 )
                 .children(apps.into_iter().enumerate().map(|(idx, app)| {
@@ -1694,9 +1850,9 @@ fn render_dock_settings(
                         .w_full()
                         .p(px(9.0))
                         .rounded(px(8.0))
-                        .bg(rgb(0x101218))
+                        .bg(rgb(crate::theme_rt::bg_root()))
                         .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .border_color(rgb(crate::theme_rt::border_subtle()))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1716,13 +1872,13 @@ fn render_dock_settings(
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child(app.label),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(rgb(crate::theme_rt::text_dim()))
                                         .child(app.url),
                                 ),
                         )
@@ -2076,13 +2232,13 @@ fn render_extensions(
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(crate::theme_rt::text_primary()))
                             .child(format!("@match (dónde se ejecuta): {matches_str}")),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
+                            .text_color(rgb(crate::theme_rt::text_muted()))
                             .child(format!("@connect (salidas de red): {connect_str}")),
                     )
                     .child(
@@ -2118,11 +2274,11 @@ fn render_extensions(
                                     .h(px(30.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
                                     .flex()
                                     .items_center()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_pointer()
                                     .child("Cancelar"),
                             ),
@@ -2638,7 +2794,7 @@ fn render_passwords(
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(label))
+            .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child(label))
             .child(
                 div()
                     .id(id)
@@ -2656,21 +2812,21 @@ fn render_passwords(
                     .h(px(32.0))
                     .px(px(10.0))
                     .rounded(px(8.0))
-                    .bg(rgb(0x101218))
+                    .bg(rgb(crate::theme_rt::bg_root()))
                     .border_1()
                     .border_color(if focused {
                         rgb(accent)
                     } else {
-                        rgb(BORDER_SUBTLE)
+                        rgb(crate::theme_rt::border_subtle())
                     })
                     .flex()
                     .items_center()
                     .overflow_hidden()
                     .text_xs()
                     .text_color(rgb(if value.is_empty() {
-                        TEXT_DIM
+                        crate::theme_rt::text_dim()
                     } else {
-                        TEXT_PRIMARY
+                        crate::theme_rt::text_primary()
                     }))
                     .cursor_text()
                     .child(if value.is_empty() {
@@ -2698,14 +2854,14 @@ fn render_passwords(
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Guardadas"))
+                            .child(div().text_xs().text_color(rgb(crate::theme_rt::text_muted())).child("Guardadas"))
                             .child(icons::icon(icons::KEY, 14.0, accent)),
                     )
                     .child(
                         div()
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(crate::theme_rt::text_primary()))
                             .child(format!("{}", entries.len())),
                     ),
                 )
@@ -2715,7 +2871,7 @@ fn render_passwords(
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Débiles"))
+                            .child(div().text_xs().text_color(rgb(crate::theme_rt::text_muted())).child("Débiles"))
                             .child(icons::icon(
                                 icons::SHIELD,
                                 14.0,
@@ -2736,7 +2892,7 @@ fn render_passwords(
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Reutilizadas"))
+                            .child(div().text_xs().text_color(rgb(crate::theme_rt::text_muted())).child("Reutilizadas"))
                             .child(icons::icon(
                                 icons::LOCK,
                                 14.0,
@@ -2773,7 +2929,7 @@ fn render_passwords(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child("Bóveda cifrada local (Windows DPAPI)"),
                                 ),
                         )
@@ -2798,7 +2954,7 @@ fn render_passwords(
                                         .gap(px(5.0))
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child(icons::icon(icons::EXTERNAL_LINK, 12.0, accent))
                                         .child("Importar CSV"),
@@ -2812,13 +2968,13 @@ fn render_passwords(
                                         .h(px(26.0))
                                         .px(px(10.0))
                                         .rounded(px(7.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child(icons::icon(icons::SPARKLES, 12.0, accent))
                                 .child("Generar clave (20)"),
@@ -2866,7 +3022,7 @@ fn render_passwords(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
                                 .child("Pulsa Tab para cambiar campo y Enter para guardar. Cifrado vinculado a tu usuario de Windows."),
                         )
                         .child(
@@ -2915,7 +3071,7 @@ fn render_passwords(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(crate::theme_rt::text_primary()))
                             .child(if master_enabled {
                                 if unlocked {
                                     "Contraseña maestra: ACTIVA (desbloqueada)"
@@ -2934,11 +3090,11 @@ fn render_passwords(
                                 .h(px(26.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .flex()
                                 .items_center()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child("Bloquear ahora"),
                         )
@@ -2973,16 +3129,16 @@ fn render_passwords(
                             .h(px(32.0))
                             .px(px(10.0))
                             .rounded(px(8.0))
-                            .bg(rgb(0x101218))
+                            .bg(rgb(crate::theme_rt::bg_root()))
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(crate::theme_rt::border_subtle()))
                             .flex()
                             .items_center()
                             .text_xs()
                             .text_color(rgb(if master_masked.is_empty() {
-                                TEXT_DIM
+                                crate::theme_rt::text_dim()
                             } else {
-                                TEXT_PRIMARY
+                                crate::theme_rt::text_primary()
                             }))
                             .child(if master_masked.is_empty() {
                                 if master_enabled && !unlocked {
@@ -3048,7 +3204,7 @@ fn render_passwords(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(div().text_xs().text_color(rgb(TEXT_DIM)).child("Auto-bloqueo:"))
+                        .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child("Auto-bloqueo:"))
                         .children([5u64, 15, 30].into_iter().map(|m| {
                             let active = auto_lock_mins == m;
                             div()
@@ -3064,11 +3220,11 @@ fn render_passwords(
                                 .px(px(8.0))
                                 .py(px(2.0))
                                 .rounded(px(6.0))
-                                .bg(if active { rgba((accent << 8) | 0x30) } else { rgb(BG_PILL) })
+                                .bg(if active { rgba((accent << 8) | 0x30) } else { rgb(crate::theme_rt::bg_pill()) })
                                 .border_1()
-                                .border_color(if active { rgb(accent) } else { rgb(BORDER_SUBTLE) })
+                                .border_color(if active { rgb(accent) } else { rgb(crate::theme_rt::border_subtle()) })
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child(format!("{m} min"))
                         })),
@@ -3102,8 +3258,8 @@ fn render_passwords(
                         .justify_center()
                         .gap(px(8.0))
                         .text_xs()
-                        .text_color(rgb(TEXT_DIM))
-                        .child(icons::icon(icons::KEY, 14.0, TEXT_DIM))
+                        .text_color(rgb(crate::theme_rt::text_dim()))
+                        .child(icons::icon(icons::KEY, 14.0, crate::theme_rt::text_dim()))
                         .child("Tu bóveda está vacía. Añade tu primera credencial arriba."),
                 ),
             )
@@ -3163,7 +3319,7 @@ fn render_passwords(
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .child(entry.site.clone()),
                                     )
                                     .child(
@@ -3192,7 +3348,7 @@ fn render_passwords(
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .child(format!(
                                         "{}  ·  {}",
                                         entry.username,
@@ -3218,8 +3374,8 @@ fn render_passwords(
                                     .w(px(28.0))
                                     .h(px(28.0))
                                     .rounded(px(7.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
+                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -3227,7 +3383,7 @@ fn render_passwords(
                                     .child(icons::icon(
                                         if revealed { icons::EYE_OFF } else { icons::EYE },
                                         13.0,
-                                        TEXT_PRIMARY,
+                                        crate::theme_rt::text_primary(),
                                     )),
                             )
                             .child(
@@ -3239,12 +3395,12 @@ fn render_passwords(
                                     .h(px(28.0))
                                     .px(px(8.0))
                                     .rounded(px(7.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
+                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                     .flex()
                                     .items_center()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .cursor_pointer()
                                     .child("Usuario"),
                             )
@@ -3263,7 +3419,7 @@ fn render_passwords(
                                     .items_center()
                                     .gap(px(4.0))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_pointer()
                                     .child(icons::icon(icons::COPY, 12.0, accent))
                                     .child("Clave"),
@@ -3290,7 +3446,7 @@ fn render_passwords(
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(TEXT_DIM))
+                .text_color(rgb(crate::theme_rt::text_dim()))
                 .child("Nota: las contraseñas se cifran en disco con Windows DPAPI (vault.dpapi). El autocompletado directo en formularios web está previsto para la próxima versión."),
         )
 }
@@ -3328,7 +3484,7 @@ fn render_sync(
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(div().text_xs().text_color(rgb(TEXT_DIM)).child(label))
+            .child(div().text_xs().text_color(rgb(crate::theme_rt::text_dim())).child(label))
             .child(
                 div()
                     .id(id)
@@ -3346,20 +3502,20 @@ fn render_sync(
                     .h(px(32.0))
                     .px(px(10.0))
                     .rounded(px(8.0))
-                    .bg(rgb(0x101218))
+                    .bg(rgb(crate::theme_rt::bg_root()))
                     .border_1()
                     .border_color(if focused {
                         rgb(accent)
                     } else {
-                        rgb(BORDER_SUBTLE)
+                        rgb(crate::theme_rt::border_subtle())
                     })
                     .flex()
                     .items_center()
                     .text_xs()
                     .text_color(rgb(if value.is_empty() {
-                        TEXT_DIM
+                        crate::theme_rt::text_dim()
                     } else {
-                        TEXT_PRIMARY
+                        crate::theme_rt::text_primary()
                     }))
                     .cursor_text()
                     .child(if value.is_empty() {
@@ -3401,10 +3557,10 @@ fn render_sync(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .child(title),
                             )
-                            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(sub)),
+                            .child(div().text_xs().text_color(rgb(crate::theme_rt::text_muted())).child(sub)),
                     ),
             )
     };
@@ -3452,7 +3608,7 @@ fn render_sync(
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .child(if signed_in {
                                         email_val.clone()
                                     } else {
@@ -3462,7 +3618,7 @@ fn render_sync(
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(if signed_in { 0x34D399 } else { TEXT_MUTED }))
+                                    .text_color(rgb(if signed_in { 0x34D399 } else { crate::theme_rt::text_muted() }))
                                     .child(if signed_in {
                                         format!("Sesión activa en {} · revisión {}", url_val, shell.sync_revision)
                                     } else {
@@ -3483,13 +3639,13 @@ fn render_sync(
                                     .h(px(28.0))
                                     .px(px(11.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
+                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_pointer()
                                     .child(icons::icon(icons::REFRESH, 12.5, accent))
                                     .child("Probar API"),
@@ -3577,15 +3733,15 @@ fn render_sync(
                                     .h(px(32.0))
                                     .px(px(14.0))
                                     .rounded(px(8.0))
-                                    .bg(rgb(BG_PILL))
-                                    .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                    .bg(rgb(crate::theme_rt::bg_pill()))
+                                    .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                     .border_1()
-                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .border_color(rgb(crate::theme_rt::border_subtle()))
                                     .flex()
                                     .items_center()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .cursor_pointer()
                                     .child("Crear cuenta"),
                             ),
@@ -3612,14 +3768,14 @@ fn render_sync(
                                                 div()
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                                     .child("Sincronización en la nube"),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(crate::theme_rt::text_muted()))
                                             .child("Sube o restaura pestañas, espacios y marcadores en PostgreSQL 17."),
                                     ),
                             )
@@ -3655,13 +3811,13 @@ fn render_sync(
                                             .h(px(32.0))
                                             .px(px(14.0))
                                             .rounded(px(8.0))
-                                            .bg(rgb(BG_PILL))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .bg(rgb(crate::theme_rt::bg_pill()))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                             .flex()
                                             .items_center()
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .cursor_pointer()
                                             .child("Descargar copia (Pull)"),
                                     ),
@@ -3727,7 +3883,7 @@ fn render_sync(
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(TEXT_DIM))
+                .text_color(rgb(crate::theme_rt::text_dim()))
                 .child("Contraseña protegida con Argon2id en PostgreSQL 17. Pulsa Tab para cambiar de campo y Enter para entrar."),
         )
 }
@@ -3756,7 +3912,7 @@ fn render_updates(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child(format!("ZynkN v{}", env!("CARGO_PKG_VERSION"))),
                         ),
                 )
@@ -3791,7 +3947,7 @@ fn render_updates(
                                 .gap(px(6.0))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child(icons::icon(icons::REFRESH, 12.5, accent))
                                 .child("Buscar actualizaciones"),
@@ -3821,13 +3977,13 @@ fn render_updates(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .child(format!("Nueva versión disponible: v{}", upd.version)),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .child(upd.notes.clone()),
                             ),
                     )
@@ -3875,21 +4031,21 @@ fn render_updates(
         .child(
             div()
                 .text_xs()
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(crate::theme_rt::text_muted()))
                 .child("Actualización directa por HTTPS con verificación criptográfica SHA-256 antes de ejecutar el instalador."),
         )
         .child(
             div()
                 .pt(px(8.0))
                 .border_t_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(crate::theme_rt::border_subtle()))
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_DIM))
+                        .text_color(rgb(crate::theme_rt::text_dim()))
                         .child("Registro local de errores y diagnósticos (sin telemetría oculta)"),
                 )
                 .child(
@@ -3913,12 +4069,12 @@ fn render_updates(
                                 .h(px(26.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
-                                .bg(rgb(BG_PILL))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                 .flex()
                                 .items_center()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child("Ver log"),
                         )
@@ -3940,7 +4096,7 @@ fn render_updates(
                                 .flex()
                                 .items_center()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .child("Reportar fallo"),
                         ),
@@ -3974,13 +4130,13 @@ fn render_import(
             .bg(if active {
                 rgba((accent << 8) | 0x26)
             } else {
-                rgb(BG_PILL)
+                rgb(crate::theme_rt::bg_pill())
             })
             .border_1()
             .border_color(if active {
                 rgb(accent)
             } else {
-                rgb(BORDER_SUBTLE)
+                rgb(crate::theme_rt::border_subtle())
             })
             .flex()
             .items_center()
@@ -3991,7 +4147,7 @@ fn render_import(
             } else {
                 FontWeight::NORMAL
             })
-            .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_MUTED }))
+            .text_color(rgb(if active { crate::theme_rt::text_primary() } else { crate::theme_rt::text_muted() }))
             .cursor_pointer()
             .when(active, |el| el.child(icons::icon(icons::CHECK, 12.0, accent)))
             .child(label)
@@ -4013,7 +4169,7 @@ fn render_import(
                     .border_1()
                     .border_color(rgba((color << 8) | 0x55))
                     .text_xs()
-                    .text_color(rgb(TEXT_PRIMARY))
+                    .text_color(rgb(crate::theme_rt::text_primary()))
                     .child(msg),
             )
         })
@@ -4035,13 +4191,13 @@ fn render_import(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child("Importar desde tus navegadores"),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(crate::theme_rt::text_muted()))
                                         .child("Lectura segura sin cerrar Chrome, Comet, Edge, Brave, Opera ni Firefox."),
                                 ),
                         )
@@ -4054,15 +4210,15 @@ fn render_import(
                                 .h(px(28.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
-                                .bg(rgb(BG_PILL))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
-                                .child(icons::icon(icons::REFRESH, 12.5, TEXT_MUTED))
+                                .child(icons::icon(icons::REFRESH, 12.5, crate::theme_rt::text_muted()))
                                 .child("Volver a detectar"),
                         ),
                 )
@@ -4100,11 +4256,11 @@ fn render_import(
                                 div()
                                     .p(px(12.0))
                                     .rounded(px(9.0))
-                                    .bg(rgb(0x101218))
+                                    .bg(rgb(crate::theme_rt::bg_root()))
                                     .border_1()
-                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .border_color(rgb(crate::theme_rt::border_subtle()))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .child("No se han detectado perfiles locales todavía. Pulsa «Volver a detectar» o importa desde un archivo."),
                             )
                         })
@@ -4119,9 +4275,9 @@ fn render_import(
                                 .w_full()
                                 .p(px(11.0))
                                 .rounded(px(10.0))
-                                .bg(rgb(0x101218))
+                                .bg(rgb(crate::theme_rt::bg_root()))
                                 .border_1()
-                                .border_color(rgb(BORDER_SUBTLE))
+                                .border_color(rgb(crate::theme_rt::border_subtle()))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -4136,13 +4292,13 @@ fn render_import(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .text_color(rgb(crate::theme_rt::text_primary()))
                                                 .child(prof.display_name),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_DIM))
+                                                .text_color(rgb(crate::theme_rt::text_dim()))
                                                 .child(tags),
                                         ),
                                 )
@@ -4156,7 +4312,7 @@ fn render_import(
                                         .px(px(12.0))
                                         .rounded(px(7.0))
                                         .bg(if busy {
-                                            rgb(BG_PILL)
+                                            rgb(crate::theme_rt::bg_pill())
                                         } else {
                                             rgba((accent << 8) | 0x33)
                                         })
@@ -4166,7 +4322,7 @@ fn render_import(
                                         .gap(px(5.0))
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .cursor_pointer()
                                         .child(if busy { "Importando…" } else { "Importar" }),
                                 )
@@ -4186,13 +4342,13 @@ fn render_import(
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("Importar desde archivo (marcadores HTML o contraseñas CSV)"),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(crate::theme_rt::text_muted()))
                                 .child("Compatible con exportaciones oficiales de Chrome, Comet, Firefox, Edge, Brave, Safari y Bitwarden."),
                         ),
                 )
@@ -4209,10 +4365,10 @@ fn render_import(
                                 }))
                                 .p(px(12.0))
                                 .rounded(px(10.0))
-                                .bg(rgb(0x101218))
+                                .bg(rgb(crate::theme_rt::bg_root()))
                                 .border_1()
-                                .border_color(rgb(BORDER_SUBTLE))
-                                .hover(|s| s.bg(rgb(BG_PILL)))
+                                .border_color(rgb(crate::theme_rt::border_subtle()))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
@@ -4227,13 +4383,13 @@ fn render_import(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .text_color(rgb(crate::theme_rt::text_primary()))
                                                 .child("Importar bookmarks.html"),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_DIM))
+                                                .text_color(rgb(crate::theme_rt::text_dim()))
                                                 .child("Conserva carpetas y omite duplicados"),
                                         ),
                                 ),
@@ -4247,10 +4403,10 @@ fn render_import(
                                 }))
                                 .p(px(12.0))
                                 .rounded(px(10.0))
-                                .bg(rgb(0x101218))
+                                .bg(rgb(crate::theme_rt::bg_root()))
                                 .border_1()
-                                .border_color(rgb(BORDER_SUBTLE))
-                                .hover(|s| s.bg(rgb(BG_PILL)))
+                                .border_color(rgb(crate::theme_rt::border_subtle()))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
@@ -4265,13 +4421,13 @@ fn render_import(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .text_color(rgb(crate::theme_rt::text_primary()))
                                                 .child("Importar contraseñas CSV"),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(TEXT_DIM))
+                                                .text_color(rgb(crate::theme_rt::text_dim()))
                                                 .child("Se cifran directo en vault.dpapi"),
                                         ),
                                 ),
@@ -4295,13 +4451,13 @@ fn render_import(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(crate::theme_rt::text_primary()))
                                     .child("Sobre cookies, sesiones y contraseñas"),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(crate::theme_rt::text_muted()))
                                     .child("Chrome, Comet y Edge protegen sus cookies y bases Login Data con App-Bound Encryption (v20), por lo que ZynkN nunca intenta leerlas ni saltarse esa protección. Para traer tus cuentas, exporta el CSV desde Ajustes → Contraseñas de tu navegador e impórtalo arriba: quedará cifrado localmente con Windows DPAPI. Puedes borrar el archivo CSV temporal después."),
                             ),
                     ),

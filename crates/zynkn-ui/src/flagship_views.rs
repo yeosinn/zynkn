@@ -4,7 +4,7 @@
 //! - Offline pure-Rust QR Code card rendered via GPUI pixel-crisp matrix + `.svg` export
 
 use crate::icons;
-use crate::{BG_PANEL, BG_PILL, BG_PILL_HOVER, BORDER_SUBTLE, TEXT_DIM, TEXT_MUTED, TEXT_PRIMARY, ZynknShell};
+use crate::{ZynknShell};
 use gpui::{ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px, rgb, rgba};
 use zynkn_core::qr::QrCode;
 use zynkn_engine::DownloadInfo;
@@ -113,9 +113,9 @@ pub(crate) fn render_downloads_full_view(
                 .w_full()
                 .p(px(13.0))
                 .rounded(px(12.0))
-                .bg(rgb(BG_PANEL))
+                .bg(rgb(crate::theme_rt::bg_panel()))
                 .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(crate::theme_rt::border_subtle()))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -131,7 +131,7 @@ pub(crate) fn render_downloads_full_view(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child("Carpeta de descargas"),
                         )
                         .child(
@@ -140,7 +140,7 @@ pub(crate) fn render_downloads_full_view(
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
                                 .child(shell.downloads_dir.clone()),
                         ),
                 )
@@ -155,11 +155,11 @@ pub(crate) fn render_downloads_full_view(
                                 .px(px(10.0))
                                 .py(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
-                                .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
+                                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| s.pick_downloads_folder(cx)))
                                 .child("Cambiar carpeta"),
@@ -170,10 +170,10 @@ pub(crate) fn render_downloads_full_view(
                                 .px(px(10.0))
                                 .py(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(rgb(BG_PILL))
+                                .bg(rgb(crate::theme_rt::bg_pill()))
                                 .hover(|s| s.bg(rgba(0xEF444433)))
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(crate::theme_rt::text_muted()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.downloads.retain(|d| d.is_in_progress);
@@ -197,9 +197,9 @@ pub(crate) fn render_downloads_full_view(
                         .h(px(34.0))
                         .px(px(11.0))
                         .rounded(px(9.0))
-                        .bg(rgb(BG_PANEL))
+                        .bg(rgb(crate::theme_rt::bg_panel()))
                         .border_1()
-                        .border_color(rgb(if search_focused { accent } else { BORDER_SUBTLE }))
+                        .border_color(rgb(if search_focused { accent } else { crate::theme_rt::border_subtle() }))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -209,7 +209,7 @@ pub(crate) fn render_downloads_full_view(
                             s.settings_input_focus = true;
                             cx.notify();
                         }))
-                        .child(icons::icon(icons::SEARCH, 13.0, TEXT_DIM))
+                        .child(icons::icon(icons::SEARCH, 13.0, crate::theme_rt::text_dim()))
                         .child(
                             div()
                                 .flex_1()
@@ -218,9 +218,9 @@ pub(crate) fn render_downloads_full_view(
                                 .whitespace_nowrap()
                                 .text_xs()
                                 .text_color(rgb(if shell.downloads_search.is_empty() {
-                                    TEXT_DIM
+                                    crate::theme_rt::text_dim()
                                 } else {
-                                    TEXT_PRIMARY
+                                    crate::theme_rt::text_primary()
                                 }))
                                 .child(if shell.downloads_search.is_empty() {
                                     "Buscar por nombre o enlace…".to_string()
@@ -243,10 +243,10 @@ pub(crate) fn render_downloads_full_view(
                                 .px(px(10.0))
                                 .py(px(4.0))
                                 .rounded_full()
-                                .bg(rgb(if active { accent } else { BG_PILL }))
+                                .bg(rgb(if active { accent } else { crate::theme_rt::bg_pill() }))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if active { 0x0E0F12 } else { TEXT_MUTED }))
+                                .text_color(rgb(if active { 0x0E0F12 } else { crate::theme_rt::text_muted() }))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.downloads_filter = f;
@@ -262,14 +262,14 @@ pub(crate) fn render_downloads_full_view(
                 div()
                     .p(px(28.0))
                     .rounded(px(12.0))
-                    .bg(rgb(BG_PANEL))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .border_color(rgb(crate::theme_rt::border_subtle()))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_xs()
-                    .text_color(rgb(TEXT_DIM))
+                    .text_color(rgb(crate::theme_rt::text_dim()))
                     .child("No hay descargas que coincidan con el filtro actual."),
             )
         })
@@ -309,9 +309,9 @@ pub(crate) fn render_downloads_full_view(
             div()
                 .p(px(12.0))
                 .rounded(px(11.0))
-                .bg(rgb(BG_PANEL))
+                .bg(rgb(crate::theme_rt::bg_panel()))
                 .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(crate::theme_rt::border_subtle()))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -335,7 +335,7 @@ pub(crate) fn render_downloads_full_view(
                                         .whitespace_nowrap()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(crate::theme_rt::text_primary()))
                                         .child(d.file_name.clone()),
                                 )
                                 .child(
@@ -357,10 +357,10 @@ pub(crate) fn render_downloads_full_view(
                                             .px(px(8.0))
                                             .py(px(5.0))
                                             .rounded(px(7.0))
-                                            .bg(rgb(BG_PILL))
-                                            .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                            .bg(rgb(crate::theme_rt::bg_pill()))
+                                            .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                             .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(crate::theme_rt::text_primary()))
                                             .cursor_pointer()
                                             .on_click(move |_, _, _| {
                                                 crate::settings_view::open_path_in_shell(&full_path);
@@ -374,10 +374,10 @@ pub(crate) fn render_downloads_full_view(
                                         .px(px(8.0))
                                         .py(px(5.0))
                                         .rounded(px(7.0))
-                                        .bg(rgb(BG_PILL))
-                                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                                        .bg(rgb(crate::theme_rt::bg_pill()))
+                                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(crate::theme_rt::text_muted()))
                                         .cursor_pointer()
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -393,7 +393,7 @@ pub(crate) fn render_downloads_full_view(
                                             .px(px(8.0))
                                             .py(px(5.0))
                                             .rounded(px(7.0))
-                                            .bg(rgb(BG_PILL))
+                                            .bg(rgb(crate::theme_rt::bg_pill()))
                                             .hover(|s| s.bg(rgba((accent << 8) | 0x33)))
                                             .text_xs()
                                             .text_color(rgb(accent))
@@ -419,7 +419,7 @@ pub(crate) fn render_downloads_full_view(
                                             s.session_dirty = true;
                                             cx.notify();
                                         }))
-                                        .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
+                                        .child(icons::icon(icons::CLOSE_X, 11.0, crate::theme_rt::text_dim())),
                                 ),
                         ),
                 )
@@ -429,7 +429,7 @@ pub(crate) fn render_downloads_full_view(
                             .w_full()
                             .h(px(4.0))
                             .rounded_full()
-                            .bg(rgb(BG_PILL))
+                            .bg(rgb(crate::theme_rt::bg_pill()))
                             .overflow_hidden()
                             .child(
                                 div()
@@ -482,9 +482,9 @@ pub(crate) fn render_history_full_view(
                         .h(px(34.0))
                         .px(px(11.0))
                         .rounded(px(9.0))
-                        .bg(rgb(BG_PANEL))
+                        .bg(rgb(crate::theme_rt::bg_panel()))
                         .border_1()
-                        .border_color(rgb(if search_focused { accent } else { BORDER_SUBTLE }))
+                        .border_color(rgb(if search_focused { accent } else { crate::theme_rt::border_subtle() }))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -494,7 +494,7 @@ pub(crate) fn render_history_full_view(
                             s.settings_input_focus = true;
                             cx.notify();
                         }))
-                        .child(icons::icon(icons::SEARCH, 13.0, TEXT_DIM))
+                        .child(icons::icon(icons::SEARCH, 13.0, crate::theme_rt::text_dim()))
                         .child(
                             div()
                                 .flex_1()
@@ -503,9 +503,9 @@ pub(crate) fn render_history_full_view(
                                 .whitespace_nowrap()
                                 .text_xs()
                                 .text_color(rgb(if shell.history_search.is_empty() {
-                                    TEXT_DIM
+                                    crate::theme_rt::text_dim()
                                 } else {
-                                    TEXT_PRIMARY
+                                    crate::theme_rt::text_primary()
                                 }))
                                 .child(if shell.history_search.is_empty() {
                                     format!("Buscar en {total} entradas del historial…")
@@ -522,12 +522,12 @@ pub(crate) fn render_history_full_view(
                         .px(px(10.0))
                         .h(px(34.0))
                         .rounded(px(9.0))
-                        .bg(rgb(BG_PILL))
-                        .hover(|s| s.bg(rgb(BG_PILL_HOVER)))
+                        .bg(rgb(crate::theme_rt::bg_pill()))
+                        .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill_hover())))
                         .flex()
                         .items_center()
                         .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(crate::theme_rt::text_muted()))
                         .cursor_pointer()
                         .on_click(cx.listener(|s, _, _, cx| {
                             let drop_n = 20.min(s.history_items.len());
@@ -565,14 +565,14 @@ pub(crate) fn render_history_full_view(
                 div()
                     .p(px(28.0))
                     .rounded(px(12.0))
-                    .bg(rgb(BG_PANEL))
+                    .bg(rgb(crate::theme_rt::bg_panel()))
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .border_color(rgb(crate::theme_rt::border_subtle()))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_xs()
-                    .text_color(rgb(TEXT_DIM))
+                    .text_color(rgb(crate::theme_rt::text_dim()))
                     .child("Sin entradas en el historial para esta búsqueda."),
             )
         })
@@ -589,10 +589,10 @@ pub(crate) fn render_history_full_view(
                 .px(px(11.0))
                 .py(px(8.0))
                 .rounded(px(10.0))
-                .bg(rgb(BG_PANEL))
+                .bg(rgb(crate::theme_rt::bg_panel()))
                 .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .hover(|s| s.bg(rgb(BG_PILL)))
+                .border_color(rgb(crate::theme_rt::border_subtle()))
+                .hover(|s| s.bg(rgb(crate::theme_rt::bg_pill())))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -615,7 +615,7 @@ pub(crate) fn render_history_full_view(
                                 .whitespace_nowrap()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(crate::theme_rt::text_primary()))
                                 .child(disp_title),
                         )
                         .child(
@@ -624,7 +624,7 @@ pub(crate) fn render_history_full_view(
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_xs()
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(crate::theme_rt::text_dim()))
                                 .child(url),
                         ),
                 )
@@ -639,9 +639,9 @@ pub(crate) fn render_history_full_view(
                                 .px(px(8.0))
                                 .py(px(4.0))
                                 .rounded(px(6.0))
-                                .bg(rgb(BG_PILL_HOVER))
+                                .bg(rgb(crate::theme_rt::bg_pill_hover()))
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(crate::theme_rt::text_muted()))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -665,7 +665,7 @@ pub(crate) fn render_history_full_view(
                                         cx.notify();
                                     }
                                 }))
-                                .child(icons::icon(icons::CLOSE_X, 11.0, TEXT_DIM)),
+                                .child(icons::icon(icons::CLOSE_X, 11.0, crate::theme_rt::text_dim())),
                         ),
                 )
         }))
@@ -677,9 +677,9 @@ pub(crate) fn render_qr_matrix_card(url: &str, cell_px: f32) -> gpui::AnyElement
         return div()
             .p(px(12.0))
             .rounded(px(10.0))
-            .bg(rgb(BG_PILL))
+            .bg(rgb(crate::theme_rt::bg_pill()))
             .text_xs()
-            .text_color(rgb(TEXT_DIM))
+            .text_color(rgb(crate::theme_rt::text_dim()))
             .child("URL demasiado larga para QR compacto (máx. 134 bytes).")
             .into_any_element();
     };
