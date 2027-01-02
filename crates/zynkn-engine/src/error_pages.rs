@@ -397,17 +397,22 @@ const ERROR_PAGE_CSS: &str = r#"
   body { min-height:100vh; background:transparent; color:var(--text); font-family:Inter,'Segoe UI',system-ui,sans-serif; display:grid; place-items:center; overflow:hidden; }
   #zk-stars { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
   .zk-art { position:fixed; inset:0; pointer-events:none; z-index:0; overflow:hidden; }
-  .zk-floor { position:absolute; left:0; right:0; bottom:18px; height:2px; background:rgba(148,163,184,0.22); }
-  .zk-doodle-bl { position:absolute; left:24px; bottom:18px; width:260px; height:190px; }
-  .zk-doodle-tr { position:absolute; right:26px; top:-6px; width:156px; height:170px; transform-origin:68% 0%; animation:zk-sway 4.8s ease-in-out infinite; }
-  .zk-bob { animation:zk-bob 2.6s ease-in-out infinite; transform-origin:center; }
+  .zk-floor { position:absolute; left:0; right:0; bottom:18px; height:2px; background:linear-gradient(90deg, transparent, rgba(148,163,184,0.22) 18%, rgba(148,163,184,0.22) 82%, transparent); }
+  .zk-doodle-bl { position:absolute; left:24px; bottom:18px; width:276px; height:198px; }
+  .zk-doodle-tr { position:absolute; right:26px; top:8px; width:188px; height:164px; transform-origin:50% 0%; animation:zk-sway 5.4s ease-in-out infinite; }
+  .zk-bob { animation:zk-bob 3.1s ease-in-out infinite; transform-origin:center; }
+  .zk-bob-slow { animation:zk-bob 4.2s ease-in-out infinite; transform-origin:center; }
   .zk-blink { animation:zk-blink 4.2s ease-in-out infinite; }
-  .zk-spark { animation:zk-spark 1.2s ease-in-out infinite alternate; }
-  @keyframes zk-sway { 0%,100% { transform:rotate(-3.5deg); } 50% { transform:rotate(3.5deg); } }
-  @keyframes zk-bob { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-6px); } }
+  .zk-spark { animation:zk-spark 1.5s ease-in-out infinite alternate; transform-origin:center; }
+  .zk-steam { animation:zk-steam 3.2s ease-out infinite; }
+  .zk-steam-2 { animation:zk-steam 3.2s ease-out 1.1s infinite; }
+  .zk-steam-3 { animation:zk-steam 3.2s ease-out 2.1s infinite; }
+  @keyframes zk-sway { 0%,100% { transform:rotate(-2.4deg); } 50% { transform:rotate(2.4deg); } }
+  @keyframes zk-bob { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-7px); } }
   @keyframes zk-blink { 0%,46%,52%,100% { opacity:1; } 49% { opacity:0.15; } }
-  @keyframes zk-spark { 0% { opacity:0.3; transform:scale(0.85); } 100% { opacity:1; transform:scale(1.15); } }
-  @media (prefers-reduced-motion: reduce) { .zk-doodle-tr, .zk-bob, .zk-blink, .zk-spark { animation:none; } }
+  @keyframes zk-spark { 0% { opacity:0.35; transform:scale(0.92); } 100% { opacity:1; transform:scale(1.08); } }
+  @keyframes zk-steam { 0% { opacity:0.0; transform:translateY(4px) scale(0.75); } 30% { opacity:0.55; } 100% { opacity:0; transform:translateY(-22px) scale(1.25); } }
+  @media (prefers-reduced-motion: reduce) { .zk-doodle-tr, .zk-bob, .zk-bob-slow, .zk-blink, .zk-spark, .zk-steam, .zk-steam-2, .zk-steam-3 { animation:none; } }
   @media (max-width: 900px) { .zk-art { opacity:0.35; } .zk-doodle-bl { transform:scale(0.75); transform-origin:left bottom; left:8px; } .zk-doodle-tr { transform:scale(0.75); transform-origin:right top; right:8px; } }
   @media (max-width: 680px) { .zk-art { display:none; } }
   .card { position:relative; z-index:1; width:min(600px,calc(100vw - 36px)); background:color-mix(in srgb,var(--card) 92%, transparent); border:1px solid var(--border); border-radius:20px; padding:30px; box-shadow:0 28px 80px rgba(0,0,0,0.55); backdrop-filter:blur(16px); }
@@ -434,70 +439,259 @@ const ERROR_PAGE_CSS: &str = r#"
 "#;
 
 fn corner_doodles_svg(kind: ErrorPageKind, accent: &str) -> String {
-    let is_security = matches!(kind, ErrorPageKind::TlsBlocked | ErrorPageKind::PhishingBlocked);
-    let is_lost = matches!(kind, ErrorPageKind::DnsNotFound | ErrorPageKind::HttpStatus(404));
-    let top_right_prop = if is_security {
-        format!(
-            r##"<path d="M54 96 l14 -7 14 7 v14 c0 10 -6 17 -14 21 -8 -4 -14 -11 -14 -21 z" fill="#1e1b2e" stroke="{accent}" stroke-width="2.5"/><path d="M68 100 v11 M68 117 v2" stroke="{accent}" stroke-width="2.6" stroke-linecap="round"/>"##
-        )
-    } else if is_lost {
-        format!(
-            r##"<circle cx="66" cy="112" r="14" fill="#141826" stroke="{accent}" stroke-width="3"/><line x1="56" y1="122" x2="46" y2="132" stroke="{accent}" stroke-width="4" stroke-linecap="round"/><circle cx="62" cy="108" r="3" fill="#fff" opacity="0.45"/>"##
-        )
-    } else {
-        format!(
-            r##"<path d="M66 94 C50 112, 34 108, 12 106" fill="none" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round"/><rect x="61" y="88" width="16" height="14" rx="3" fill="#334155" stroke="#0b0c12" stroke-width="2"/><line x1="77" y1="92" x2="84" y2="92" stroke="#cbd5e1" stroke-width="2.6" stroke-linecap="round"/><line x1="77" y1="98" x2="84" y2="98" stroke="#cbd5e1" stroke-width="2.6" stroke-linecap="round"/><circle class="zk-spark" cx="89" cy="95" r="3.5" fill="{accent}"/>"##
-        )
+    let (bl_inner, tr_inner) = match kind {
+        ErrorPageKind::TlsBlocked | ErrorPageKind::PhishingBlocked => (
+            // Original ZynkN Sentinel Prism Drone deflecting a phishing hook
+            format!(
+                r##"<!-- Subtle cosmic floor ridge -->
+    <path d="M0 198 C34 176, 86 172, 138 182 C178 190, 214 184, 246 198 Z" fill="#131624" stroke="#23283d" stroke-width="2"/>
+    <ellipse cx="86" cy="180" rx="28" ry="5" fill="{accent}" opacity="0.16"/>
+    <!-- Sentinel drone -->
+    <g class="zk-bob">
+      <ellipse cx="86" cy="158" rx="14" ry="4" fill="{accent}" opacity="0.32"/>
+      <path d="M62 104 L86 90 L110 104 L110 132 L86 146 L62 132 Z" fill="#1a1f32" stroke="{accent}" stroke-width="2.4" stroke-linejoin="round"/>
+      <path d="M69 108 L86 98 L103 108 L103 128 L86 138 L69 128 Z" fill="#111524"/>
+      <rect x="70" y="113" width="32" height="11" rx="5.5" fill="#090c14" stroke="{accent}" stroke-width="1.6"/>
+      <circle class="zk-blink" cx="79" cy="118.5" r="2.3" fill="{accent}"/>
+      <circle class="zk-blink" cx="93" cy="118.5" r="2.3" fill="{accent}"/>
+      <path d="M86 90 L86 78" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="86" cy="75" r="3.4" fill="{accent}"/>
+      <!-- Small side fins -->
+      <path d="M62 110 L50 116 L54 128 L62 126" fill="#232942" stroke="#394263" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M110 110 L122 116 L118 128 L110 126" fill="#232942" stroke="#394263" stroke-width="1.8" stroke-linejoin="round"/>
+    </g>
+    <!-- Curved hex barrier arc -->
+    <path d="M138 66 C168 92, 168 144, 138 172" fill="none" stroke="{accent}" stroke-width="3" stroke-linecap="round" opacity="0.72"/>
+    <path d="M148 76 C172 100, 172 138, 148 162" fill="none" stroke="{accent}" stroke-width="1.2" stroke-dasharray="6 5" opacity="0.45"/>
+    <!-- Deflected hook arrow bouncing off -->
+    <g class="zk-bob-slow">
+      <path d="M196 108 L174 118 L184 126" fill="none" stroke="#94a3b8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M196 108 C210 100, 224 106, 222 118 C220 128, 208 130, 204 122" fill="none" stroke="#fb7185" stroke-width="2.6" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="164" cy="116" r="3" fill="#fbbf24"/>
+      <line x1="166" y1="104" x2="173" y2="99" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+      <line x1="166" y1="130" x2="174" y2="136" stroke="{accent}" stroke-width="2" stroke-linecap="round"/>
+    </g>"##
+            ),
+            // Minimal shield constellation
+            format!(
+                r##"<path d="M98 22 L134 38 L128 84 L98 106 L68 84 L62 38 Z" fill="#131624" fill-opacity="0.75" stroke="{accent}" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M98 44 L98 68" stroke="{accent}" stroke-width="3.4" stroke-linecap="round"/>
+    <circle cx="98" cy="80" r="2.8" fill="{accent}"/>
+    <circle class="zk-spark" cx="62" cy="38" r="2.8" fill="#e2e8f0"/>
+    <circle cx="134" cy="38" r="2.5" fill="#e2e8f0"/>
+    <circle class="zk-spark" cx="98" cy="22" r="3" fill="{accent}"/>
+    <circle cx="98" cy="106" r="2.5" fill="#e2e8f0"/>
+    <path d="M36 52 L62 38 M134 38 L162 28 M128 84 L158 98" stroke="{accent}" stroke-width="1.1" stroke-dasharray="3 4" opacity="0.5"/>
+    <circle cx="36" cy="52" r="2" fill="#94a3b8"/>
+    <circle cx="162" cy="28" r="2" fill="#94a3b8"/>
+    <circle cx="158" cy="98" r="2" fill="#94a3b8"/>"##
+            ),
+        ),
+        ErrorPageKind::Offline => (
+            // Original ZynkN cozy sleeping observatory & Z-Orb drone
+            format!(
+                r##"<!-- Floating miniature cratered mound -->
+    <path d="M8 198 C30 156, 86 144, 152 152 C202 158, 240 174, 260 198 Z" fill="#141826" stroke="#252c42" stroke-width="2"/>
+    <ellipse cx="184" cy="176" rx="18" ry="5" fill="#0d101b"/>
+    <ellipse cx="54" cy="178" rx="11" ry="3.2" fill="#0d101b"/>
+    <!-- Cozy observatory dome -->
+    <path d="M68 152 C68 118, 92 98, 122 98 C152 98, 174 118, 174 152 Z" fill="#1f2538" stroke="#334155" stroke-width="2.2"/>
+    <rect x="64" y="148" width="114" height="10" rx="5" fill="#2a324a" stroke="#3d4766" stroke-width="1.8"/>
+    <circle cx="104" cy="128" r="10" fill="#0c111d" stroke="{accent}" stroke-width="2"/>
+    <circle cx="101" cy="125" r="2.6" fill="#bae6fd" opacity="0.65"/>
+    <!-- Folded antenna dish -->
+    <path d="M150 110 L166 94" stroke="#64748b" stroke-width="3" stroke-linecap="round"/>
+    <path d="M158 84 C170 84, 178 92, 178 104" fill="none" stroke="#94a3b8" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="172" cy="90" r="2.5" fill="#f59e0b" opacity="0.7"/>
+    <!-- Cute sleeping ZynkN mini-orb perched on top -->
+    <g class="zk-bob-slow">
+      <rect x="94" y="70" width="44" height="30" rx="15" fill="#252d44" stroke="{accent}" stroke-width="2"/>
+      <rect x="101" y="76" width="30" height="14" rx="7" fill="#0b0f1a"/>
+      <path d="M107 83 C109 86, 113 86, 115 83" stroke="{accent}" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+      <path d="M119 83 C121 86, 125 86, 127 83" stroke="{accent}" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+      <line x1="116" y1="70" x2="116" y2="62" stroke="#64748b" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="116" cy="60" r="2.6" fill="{accent}" opacity="0.75"/>
+    </g>
+    <!-- Gentle floating zZz -->
+    <text class="zk-steam" x="140" y="64" font-family="Inter,Segoe UI,sans-serif" font-size="14" font-weight="700" fill="{accent}">z</text>
+    <text class="zk-steam-2" x="152" y="50" font-family="Inter,Segoe UI,sans-serif" font-size="17" font-weight="700" fill="#94a3b8">Z</text>
+    <text class="zk-steam-3" x="166" y="36" font-family="Inter,Segoe UI,sans-serif" font-size="12" font-weight="700" fill="{accent}" opacity="0.8">z</text>"##
+            ),
+            // Crescent moon with hanging origami stars
+            format!(
+                r##"<path d="M104 16 C82 22, 68 42, 72 64 C76 86, 98 100, 120 96 C106 94, 94 82, 92 66 C89 48, 96 28, 104 16 Z" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.8" stroke-linejoin="round" opacity="0.92"/>
+    <path d="M62 84 C62 76, 70 72, 77 74 C80 66, 90 62, 98 66 C106 60, 120 62, 126 70 C134 70, 140 76, 140 84 Z" fill="#1e2438" stroke="#334155" stroke-width="1.8" stroke-linejoin="round"/>
+    <line x1="126" y1="84" x2="126" y2="112" stroke="#64748b" stroke-width="1.3"/>
+    <path class="zk-spark" d="M126 112 L129 119 L136 121 L129 124 L126 131 L123 124 L116 121 L123 119 Z" fill="{accent}"/>
+    <line x1="84" y1="84" x2="84" y2="104" stroke="#64748b" stroke-width="1.2"/>
+    <path d="M84 104 L86 109 L91 111 L86 113 L84 118 L82 113 L77 111 L82 109 Z" fill="#fbbf24"/>"##
+            ),
+        ),
+        ErrorPageKind::DnsNotFound | ErrorPageKind::HttpStatus(400..=499) => {
+            let label = match kind {
+                ErrorPageKind::HttpStatus(code) => format!("{code}"),
+                _ => "DNS".to_string(),
+            };
+            let visor_glyph = match kind {
+                ErrorPageKind::HttpStatus(401 | 403) => "lock",
+                ErrorPageKind::HttpStatus(429) => "wait",
+                _ => "lost",
+            };
+            let visor_inner = match visor_glyph {
+                "lock" => format!(
+                    r##"<rect x="92" y="109" width="12" height="9" rx="2" fill="{accent}"/><path d="M94.5 109 v-3 a3.5 3.5 0 0 1 7 0 v3" fill="none" stroke="{accent}" stroke-width="1.8"/>"##
+                ),
+                "wait" => format!(
+                    r##"<path d="M93 105 h10 l-5 6 l5 6 h-10 l5 -6 z" fill="none" stroke="{accent}" stroke-width="1.7" stroke-linejoin="round"/>"##
+                ),
+                _ => format!(
+                    r##"<circle class="zk-blink" cx="90" cy="111" r="2.7" fill="{accent}"/><circle class="zk-blink" cx="106" cy="111" r="2.7" fill="{accent}"/><path d="M95 117 Q98 114.5 101 117" stroke="{accent}" stroke-width="1.5" stroke-linecap="round" fill="none"/>"##
+                ),
+            };
+            (
+                // Original ZynkN Cosmic Probe Bot gazing at a drifting paper-plane comet & ringed planet
+                format!(
+                    r##"<!-- Distant ringed planet -->
+    <circle cx="212" cy="54" r="18" fill="#1d2238" stroke="#313959" stroke-width="1.8"/>
+    <ellipse cx="212" cy="54" rx="30" ry="7" transform="rotate(-14 212 54)" fill="none" stroke="{accent}" stroke-width="2" opacity="0.62"/>
+    <path d="M188 58 C200 66, 224 62, 236 52" fill="none" stroke="{accent}" stroke-width="2" opacity="0.8"/>
+    <!-- Curved dotted trajectory & paper-plane comet -->
+    <path d="M142 96 C158 76, 178 96, 198 122 C214 142, 236 132, 250 112" fill="none" stroke="#64748b" stroke-width="1.8" stroke-dasharray="4 5" stroke-linecap="round"/>
+    <g class="zk-bob-slow">
+      <path d="M244 102 L262 94 L254 114 L251 106 Z" fill="#e2e8f0" stroke="{accent}" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M244 102 L251 106 L262 94" fill="#94a3b8"/>
+    </g>
+    <!-- Soft curved moon ridge -->
+    <path d="M0 198 C28 164, 78 158, 134 170 C172 178, 212 182, 246 198 Z" fill="#141826" stroke="#262d45" stroke-width="2"/>
+    <ellipse cx="98" cy="176" rx="30" ry="6" fill="{accent}" opacity="0.16"/>
+    <!-- Original ZynkN Explorer Probe Bot -->
+    <g class="zk-bob">
+      <!-- Thruster glow -->
+      <ellipse cx="98" cy="158" rx="14" ry="5" fill="{accent}" opacity="0.34"/>
+      <path d="M90 144 L98 158 L106 144 Z" fill="{accent}" opacity="0.65"/>
+      <!-- Little side antenna ears -->
+      <line x1="78" y1="86" x2="72" y2="74" stroke="#64748b" stroke-width="2.4" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="71" cy="72" r="3.4" fill="#22d3ee"/>
+      <line x1="118" y1="86" x2="124" y2="76" stroke="#64748b" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="125" cy="74" r="2.8" fill="#fbbf24"/>
+      <!-- Sleek rounded capsule shell -->
+      <rect x="68" y="86" width="60" height="54" rx="22" fill="#1e2438" stroke="{accent}" stroke-width="2.4"/>
+      <path d="M78 92 C88 89, 108 89, 118 92" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" opacity="0.22"/>
+      <!-- Visor screen -->
+      <rect x="76" y="99" width="44" height="23" rx="11" fill="#090d16" stroke="#2c3550" stroke-width="1.8"/>
+      {visor_inner}
+      <!-- Floating glowing lantern/lens arm -->
+      <path d="M128 120 C138 122, 144 118, 146 112" fill="none" stroke="#64748b" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="149" cy="108" r="10" fill="#111827" stroke="#22d3ee" stroke-width="2.4"/>
+      <circle cx="146" cy="105" r="2.8" fill="#e0f2fe" opacity="0.8"/>
+    </g>
+    <!-- Little floating stars -->
+    <circle class="zk-spark" cx="38" cy="106" r="2.2" fill="#e2e8f0"/>
+    <circle cx="50" cy="64" r="1.8" fill="#fbbf24"/>
+    <circle class="zk-spark" cx="158" cy="48" r="2" fill="#22d3ee"/>"##
+                ),
+                // Tilted floating orbital waypoint buoy with status code
+                format!(
+                    r##"<circle cx="102" cy="74" r="46" fill="{accent}" opacity="0.07"/>
+    <circle cx="102" cy="74" r="34" fill="none" stroke="{accent}" stroke-width="1.3" stroke-dasharray="6 5" opacity="0.45"/>
+    <g transform="rotate(-8 102 74)">
+      <line x1="102" y1="16" x2="102" y2="42" stroke="#64748b" stroke-width="2.2" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="102" cy="15" r="4.2" fill="{accent}"/>
+      <rect x="64" y="42" width="76" height="44" rx="12" fill="#161b2c" stroke="{accent}" stroke-width="2.2"/>
+      <text x="102" y="70" text-anchor="middle" font-family="JetBrains Mono,Consolas,monospace" font-size="19" font-weight="800" fill="{accent}" letter-spacing="1">{label}</text>
+      <path d="M90 86 L102 104 L114 86 Z" fill="#1f253b" stroke="#394366" stroke-width="1.8" stroke-linejoin="round"/>
+      <circle cx="102" cy="109" r="3" fill="#22d3ee" opacity="0.75"/>
+    </g>
+    <circle class="zk-spark" cx="44" cy="46" r="2.2" fill="#fbbf24"/>
+    <circle cx="158" cy="96" r="2.4" fill="#94a3b8"/>"##
+                ),
+            )
+        }
+        _ => {
+            // Original ZynkN 5xx / network relay tower with steam puffs & hovering wrench drone
+            let status_tag = match kind {
+                ErrorPageKind::HttpStatus(code) => format!("{code}"),
+                ErrorPageKind::Timeout => "TIME".to_string(),
+                ErrorPageKind::RedirectLoop => "LOOP".to_string(),
+                _ => "5XX".to_string(),
+            };
+            (
+                format!(
+                    r##"<!-- Cosmic platform mound -->
+    <path d="M6 198 C34 166, 98 158, 174 166 C220 170, 250 182, 268 198 Z" fill="#141826" stroke="#262d45" stroke-width="2"/>
+    <rect x="52" y="160" width="96" height="10" rx="5" fill="#232a40" stroke="#394366" stroke-width="1.8"/>
+    <!-- Puffing comic steam clouds from overloaded server vent -->
+    <circle class="zk-steam" cx="100" cy="68" r="10" fill="#cbd5e1" opacity="0.32"/>
+    <circle class="zk-steam-2" cx="114" cy="56" r="13" fill="#94a3b8" opacity="0.28"/>
+    <circle class="zk-steam-3" cx="94" cy="46" r="8" fill="#e2e8f0" opacity="0.24"/>
+    <!-- Slightly tilted miniature relay server tower -->
+    <g transform="rotate(-4 100 158)">
+      <!-- Crooked antenna mast -->
+      <path d="M100 76 L108 52" stroke="#64748b" stroke-width="3" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="109" cy="49" r="4.2" fill="{accent}"/>
+      <!-- Top server unit -->
+      <rect x="64" y="76" width="72" height="38" rx="9" fill="#1c2236" stroke="#394366" stroke-width="2.2"/>
+      <line x1="75" y1="90" x2="105" y2="90" stroke="#0d111d" stroke-width="4" stroke-linecap="round"/>
+      <line x1="75" y1="100" x2="105" y2="100" stroke="#0d111d" stroke-width="4" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="118" cy="90" r="3.2" fill="{accent}"/>
+      <circle cx="126" cy="90" r="2.6" fill="#334155"/>
+      <circle cx="118" cy="100" r="2.6" fill="#fbbf24"/>
+      <circle class="zk-blink" cx="126" cy="100" r="2.6" fill="#22d3ee"/>
+      <!-- Bottom server unit -->
+      <rect x="60" y="118" width="80" height="42" rx="9" fill="#191f32" stroke="#394366" stroke-width="2.2"/>
+      <line x1="72" y1="132" x2="108" y2="132" stroke="#0d111d" stroke-width="4" stroke-linecap="round"/>
+      <line x1="72" y1="143" x2="108" y2="143" stroke="#0d111d" stroke-width="4" stroke-linecap="round"/>
+      <circle class="zk-blink" cx="124" cy="132" r="3.2" fill="#f59e0b"/>
+      <circle cx="124" cy="143" r="3.2" fill="{accent}" opacity="0.7"/>
+      <!-- Small dangling spark cable -->
+      <path d="M140 132 C152 132, 154 146, 162 148" fill="none" stroke="#64748b" stroke-width="2.4" stroke-linecap="round"/>
+      <line class="zk-spark" x1="164" y1="142" x2="170" y2="138" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+      <line class="zk-spark" x1="166" y1="150" x2="173" y2="152" stroke="{accent}" stroke-width="2" stroke-linecap="round"/>
+    </g>
+    <!-- Cute hovering ZynkN mini repair drone holding a wrench -->
+    <g class="zk-bob">
+      <ellipse cx="196" cy="138" rx="12" ry="4" fill="#22d3ee" opacity="0.32"/>
+      <rect x="174" y="96" width="44" height="32" rx="13" fill="#1f273d" stroke="#22d3ee" stroke-width="2.2"/>
+      <rect x="181" y="103" width="30" height="14" rx="7" fill="#090d16"/>
+      <circle class="zk-blink" cx="190" cy="110" r="2.4" fill="#22d3ee"/>
+      <circle class="zk-blink" cx="202" cy="110" r="2.4" fill="#22d3ee"/>
+      <!-- Little angled wrench held toward tower -->
+      <g transform="rotate(-24 166 116)">
+        <rect x="150" y="114" width="24" height="5" rx="2.5" fill="#cbd5e1" stroke="#0f172a" stroke-width="1.2"/>
+        <circle cx="148" cy="116.5" r="6" fill="#cbd5e1" stroke="#0f172a" stroke-width="1.2"/>
+        <rect x="142" y="114" width="6" height="5" fill="#0d0e14"/>
+      </g>
+      <path d="M196 96 L196 86" stroke="#64748b" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="196" cy="84" r="3" fill="#fbbf24"/>
+    </g>"##
+                ),
+                // Broken satellite relay sending dashed fading waves + status tag
+                format!(
+                    r##"<circle cx="104" cy="64" r="44" fill="{accent}" opacity="0.06"/>
+    <!-- Broken concentric radio waves -->
+    <path d="M74 92 C60 80, 60 56, 74 44" fill="none" stroke="{accent}" stroke-width="2.2" stroke-dasharray="5 5" stroke-linecap="round" opacity="0.78"/>
+    <path d="M60 104 C40 84, 40 50, 60 32" fill="none" stroke="{accent}" stroke-width="1.6" stroke-dasharray="4 7" stroke-linecap="round" opacity="0.45"/>
+    <!-- Tilted satellite dish -->
+    <g transform="rotate(14 114 68)">
+      <path d="M98 44 C122 44, 134 62, 130 84 L96 76 Z" fill="#1d2438" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>
+      <line x1="112" y1="62" x2="90" y2="54" stroke="#cbd5e1" stroke-width="2.2" stroke-linecap="round"/>
+      <circle class="zk-spark" cx="88" cy="53" r="3.4" fill="{accent}"/>
+      <rect x="122" y="64" width="22" height="12" rx="3" fill="#29324a" stroke="#475569" stroke-width="1.6"/>
+      <line x1="144" y1="70" x2="156" y2="70" stroke="#64748b" stroke-width="2" stroke-linecap="round"/>
+    </g>
+    <!-- Small floating status pill -->
+    <rect x="76" y="108" width="60" height="24" rx="12" fill="#161b2c" stroke="{accent}" stroke-width="1.8"/>
+    <text x="106" y="124" text-anchor="middle" font-family="JetBrains Mono,Consolas,monospace" font-size="11.5" font-weight="800" fill="{accent}" letter-spacing="0.8">{status_tag}</text>"##
+                ),
+            )
+        }
     };
-    let cat_eye = if is_security { "#fb7185" } else { accent };
-    let spark_html = if is_security || is_lost {
-        ""
-    } else {
-        r##"<g class="zk-spark"><line x1="168" y1="126" x2="176" y2="118" stroke="#22d3ee" stroke-width="2" stroke-linecap="round"/><line x1="176" y1="130" x2="182" y2="128" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/><circle cx="204" cy="120" r="2.2" fill="#22d3ee"/></g>"##
-    };
-    let question_glyph = if is_security { "!" } else { "?" };
+
     format!(
         r##"<div class="zk-art" aria-hidden="true">
   <div class="zk-floor"></div>
-  <svg class="zk-doodle-bl" viewBox="0 0 260 190" fill="none">
-    <!-- Floating ? / ! badge -->
-    <text class="zk-bob" x="48" y="64" font-family="Space Grotesk,Segoe UI,sans-serif" font-size="38" font-weight="800" fill="#fbbf24" stroke="#0b0c12" stroke-width="2.5">{question_glyph}</text>
-    <!-- Cute original ZynkN cosmic buddy at desk -->
-    <path d="M40 100 C36 88, 28 84, 24 80 M58 98 C60 86, 66 82, 70 78" stroke="#fbbf24" stroke-width="3" stroke-linecap="round"/>
-    <circle cx="24" cy="79" r="3.2" fill="#fbbf24"/><circle cx="70" cy="77" r="3.2" fill="#fbbf24"/>
-    <path d="M18 188 C16 142, 24 102, 48 100 C70 98, 76 128, 74 146 C72 162, 62 170, 62 188 Z" fill="#f97316" stroke="#0b0c12" stroke-width="3" stroke-linejoin="round"/>
-    <rect x="44" y="110" width="24" height="14" rx="7" fill="#0f172a" stroke="#0b0c12" stroke-width="2"/>
-    <circle class="zk-blink" cx="52" cy="117" r="2.4" fill="#38bdf8"/><circle class="zk-blink" cx="61" cy="117" r="2.4" fill="#38bdf8"/>
-    <!-- Tiny sleek desk & monitor -->
-    <rect x="64" y="142" width="44" height="6" rx="2" fill="#cbd5e1" stroke="#0b0c12" stroke-width="2.4"/>
-    <rect x="68" y="148" width="6" height="40" fill="#94a3b8" stroke="#0b0c12" stroke-width="2"/>
-    <rect x="98" y="148" width="6" height="40" fill="#94a3b8" stroke="#0b0c12" stroke-width="2"/>
-    <rect x="86" y="102" width="9" height="36" rx="2" fill="#334155" stroke="#0b0c12" stroke-width="2.5"/>
-    <rect x="83" y="138" width="16" height="4" rx="1" fill="#475569"/>
-    <rect x="88" y="106" width="2" height="28" rx="1" fill="{accent}"/>
-    <!-- Cable running from desk to mischievous void-cat -->
-    <path d="M98 186 C122 186, 134 186, 148 164 C154 152, 160 138, 166 130" stroke="#0b0c12" stroke-width="4" stroke-linecap="round"/>
-    <path d="M98 186 C122 186, 134 186, 148 164 C154 152, 160 138, 166 130" stroke="#475569" stroke-width="1.8" stroke-linecap="round"/>
-    <path d="M210 134 C222 146, 224 184, 260 186" stroke="#0b0c12" stroke-width="4" stroke-linecap="round"/>
-    <path d="M210 134 C222 146, 224 184, 260 186" stroke="#475569" stroke-width="1.8" stroke-linecap="round"/>
-    <!-- Mischievous original void-cat holding the unplugged ends -->
-    <path d="M170 116 L176 130 L185 124 L196 124 L204 130 L210 116 L208 144 C208 156, 200 162, 198 168 L199 186 L191 186 L190 172 L184 172 L183 186 L175 186 L176 168 C174 162, 168 156, 168 144 Z" fill="#090a0f" stroke="#262a38" stroke-width="2.2" stroke-linejoin="round"/>
-    <path d="M178 142 L186 146 L179 149 Z" fill="{cat_eye}"/>
-    <path d="M202 142 L194 146 L201 149 Z" fill="{cat_eye}"/>
-    {spark_html}
-  </svg>
-  <svg class="zk-doodle-tr" viewBox="0 0 156 170" fill="none">
-    <!-- Hanging star-astronaut peeking upside-down -->
-    <path d="M108 0 C112 24, 118 46, 102 68 C90 84, 70 86, 62 72 C56 60, 62 42, 74 30 C84 20, 88 8, 92 0 Z" fill="#facc15" stroke="#0b0c12" stroke-width="3" stroke-linejoin="round"/>
-    <path d="M98 6 C96 28, 92 48, 86 64" stroke="#eab308" stroke-width="2.4" stroke-linecap="round"/>
-    <path d="M74 36 C60 44, 52 54, 48 70" stroke="#0b0c12" stroke-width="3" stroke-linecap="round"/>
-    <rect x="68" y="42" width="32" height="17" rx="8.5" transform="rotate(-24 84 50)" fill="#bae6fd" stroke="#0b0c12" stroke-width="2.6"/>
-    <ellipse cx="78" cy="46" rx="5" ry="2.2" transform="rotate(-24 78 46)" fill="#ffffff" opacity="0.8"/>
-    <path d="M112 44 C124 58, 128 74, 120 88" stroke="#facc15" stroke-width="8" stroke-linecap="round"/>
-    <path d="M112 44 C124 58, 128 74, 120 88" stroke="#0b0c12" stroke-width="2.6" stroke-linecap="round"/>
-    <circle cx="102" cy="86" r="2.2" fill="#facc15"/>
-    {top_right_prop}
-  </svg>
+  <svg class="zk-doodle-bl" viewBox="0 0 276 198" fill="none">{bl_inner}</svg>
+  <svg class="zk-doodle-tr" viewBox="0 0 188 164" fill="none">{tr_inner}</svg>
 </div>"##
     )
 }
@@ -663,6 +857,7 @@ pub fn build_http_error_overlay_js(status: u16, url: &str) -> String {
     };
     let (badge, accent, title, body, code_str, _, show_search) =
         describe_error(ErrorPageKind::HttpStatus(status), &domain, code_label);
+    let doodles_html = corner_doodles_svg(ErrorPageKind::HttpStatus(status), accent);
     let search_url = format!(
         "https://duckduckgo.com/?q={}",
         encode_query_component(if domain.is_empty() { url } else { &domain })
@@ -679,6 +874,7 @@ pub fn build_http_error_overlay_js(status: u16, url: &str) -> String {
         "searchUrl": search_url,
         "showSearch": show_search,
         "bareOnly": is_bare_only,
+        "doodles": doodles_html,
     });
     let json_lit = payload.to_string().replace("</", "<\\/");
     format!(
@@ -693,8 +889,26 @@ pub fn build_http_error_overlay_js(status: u16, url: &str) -> String {
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;';
     const sh = host.attachShadow({{ mode: 'closed' }});
     sh.innerHTML = `<style>
-      .bg{{position:fixed;inset:0;background:radial-gradient(circle at 20% 10%,${{d.accent}}24,transparent 48%),#0d0e14;display:grid;place-items:center;font-family:Inter,'Segoe UI',system-ui,sans-serif;color:#f3f5fa;}}
-      .card{{width:min(540px,calc(100vw - 32px));background:#141620;border:1px solid rgba(255,255,255,0.12);border-radius:18px;padding:30px;box-shadow:0 28px 80px rgba(0,0,0,0.6);}}
+      .bg{{position:fixed;inset:0;background:radial-gradient(circle at 20% 10%,${{d.accent}}24,transparent 48%),#0d0e14;display:grid;place-items:center;font-family:Inter,'Segoe UI',system-ui,sans-serif;color:#f3f5fa;overflow:hidden;}}
+      .zk-art{{position:fixed;inset:0;pointer-events:none;z-index:0;overflow:hidden;}}
+      .zk-floor{{position:absolute;left:0;right:0;bottom:18px;height:2px;background:linear-gradient(90deg,transparent,rgba(148,163,184,0.22) 18%,rgba(148,163,184,0.22) 82%,transparent);}}
+      .zk-doodle-bl{{position:absolute;left:24px;bottom:18px;width:276px;height:198px;}}
+      .zk-doodle-tr{{position:absolute;right:26px;top:8px;width:188px;height:164px;transform-origin:50% 0%;animation:zk-sway 5.4s ease-in-out infinite;}}
+      .zk-bob{{animation:zk-bob 3.1s ease-in-out infinite;transform-origin:center;}}
+      .zk-bob-slow{{animation:zk-bob 4.2s ease-in-out infinite;transform-origin:center;}}
+      .zk-blink{{animation:zk-blink 4.2s ease-in-out infinite;}}
+      .zk-spark{{animation:zk-spark 1.5s ease-in-out infinite alternate;transform-origin:center;}}
+      .zk-steam{{animation:zk-steam 3.2s ease-out infinite;}}
+      .zk-steam-2{{animation:zk-steam 3.2s ease-out 1.1s infinite;}}
+      .zk-steam-3{{animation:zk-steam 3.2s ease-out 2.1s infinite;}}
+      @keyframes zk-sway{{0%,100%{{transform:rotate(-2.4deg);}}50%{{transform:rotate(2.4deg);}}}}
+      @keyframes zk-bob{{0%,100%{{transform:translateY(0);}}50%{{transform:translateY(-7px);}}}}
+      @keyframes zk-blink{{0%,46%,52%,100%{{opacity:1;}}49%{{opacity:0.15;}}}}
+      @keyframes zk-spark{{0%{{opacity:0.35;transform:scale(0.92);}}100%{{opacity:1;transform:scale(1.08);}}}}
+      @keyframes zk-steam{{0%{{opacity:0;transform:translateY(4px) scale(0.75);}}30%{{opacity:0.55;}}100%{{opacity:0;transform:translateY(-22px) scale(1.25);}}}}
+      @media (max-width:900px){{.zk-art{{opacity:0.35;}}.zk-doodle-bl{{transform:scale(0.75);transform-origin:left bottom;left:8px;}}.zk-doodle-tr{{transform:scale(0.75);transform-origin:right top;right:8px;}}}}
+      @media (max-width:680px){{.zk-art{{display:none;}}}}
+      .card{{position:relative;z-index:1;width:min(540px,calc(100vw - 32px));background:rgba(20,22,32,0.92);border:1px solid rgba(255,255,255,0.12);border-radius:18px;padding:30px;box-shadow:0 28px 80px rgba(0,0,0,0.6);backdrop-filter:blur(16px);}}
       .badge{{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.08em;color:${{d.accent}};background:${{d.accent}}22;border:1px solid ${{d.accent}}55;padding:3px 9px;border-radius:999px;margin-bottom:10px;}}
       h1{{margin:0;font-size:22px;font-weight:700;letter-spacing:-.02em;}}
       p{{margin:10px 0 0;font-size:14px;line-height:1.58;color:#9aa3b5;}}
@@ -704,7 +918,8 @@ pub fn build_http_error_overlay_js(status: u16, url: &str) -> String {
       button:hover{{background:rgba(255,255,255,.12);}}
       .pri{{background:${{d.accent}};border-color:${{d.accent}};color:#0b0c12;}}
       .code{{margin-top:16px;font:11px Consolas,monospace;color:#64748b;}}
-    </style><div class="bg"><div class="card"><span class="badge"></span><h1></h1><p></p><div class="u"></div><div class="acts"></div><div class="code"></div></div></div>`;
+    </style><div class="bg"><div class="art-slot"></div><div class="card"><span class="badge"></span><h1></h1><p></p><div class="u"></div><div class="acts"></div><div class="code"></div></div></div>`;
+    sh.querySelector('.art-slot').innerHTML = d.doodles;
     sh.querySelector('.badge').textContent = d.badge;
     sh.querySelector('h1').textContent = d.title;
     sh.querySelector('p').textContent = d.body;
@@ -768,7 +983,39 @@ mod tests {
         assert!(game.contains("Comet Dodge v2"));
         let js404 = build_http_error_overlay_js(404, "https://example.com/missing");
         assert!(js404.contains("\"bareOnly\":true"));
+        assert!(js404.contains("zk-doodle-bl"));
+        assert!(js404.contains(">404<"));
         let js502 = build_http_error_overlay_js(502, "https://example.com/down");
         assert!(js502.contains("\"bareOnly\":false"));
+        assert!(js502.contains("zk-doodle-bl"));
+        assert!(js502.contains(">502<"));
+    }
+
+    #[test]
+    fn error_pages_use_original_zynkn_scenes() {
+        let h404 = build_error_page_html(
+            ErrorPageKind::HttpStatus(404),
+            "https://example.com/missing",
+            "HTTP_404_NOT_FOUND",
+        );
+        let h502 = build_error_page_html(
+            ErrorPageKind::HttpStatus(502),
+            "https://example.com/down",
+            "HTTP_502_BAD_GATEWAY",
+        );
+        let h_off = build_error_page_html(
+            ErrorPageKind::Offline,
+            "https://example.com/",
+            "ERR_INTERNET_DISCONNECTED",
+        );
+        for html in [&h404, &h502, &h_off] {
+            assert!(!html.contains("void-cat"));
+            assert!(!html.contains("star-astronaut"));
+            assert!(html.contains("zk-doodle-bl"));
+            assert!(html.contains("zk-doodle-tr"));
+        }
+        assert!(h404.contains("Explorer Probe Bot"));
+        assert!(h502.contains("repair drone"));
+        assert!(h_off.contains("observatory dome"));
     }
 }

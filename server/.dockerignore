@@ -1,7 +1,0 @@
-target/
-*.log
-*.tmp
-.env
-updates/
-server.mjs
-server.test.mjs

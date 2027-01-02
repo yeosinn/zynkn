@@ -13,7 +13,6 @@
 ```powershell
 cargo test -p zynkn-core
 cargo test -p zynkn-engine --no-default-features
-cargo test --manifest-path server/Cargo.toml
 ```
 
 ## Convenciones

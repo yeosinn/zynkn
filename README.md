@@ -148,9 +148,8 @@ Mediciones locales reales (**Windows 11 x64 · RTX 4060**):
 cargo build --bin zynkn
 .\target\debug\zynkn.exe
 
-# Tests del workspace y del servidor de sincronización
+# Tests del workspace
 cargo test -p zynkn-core -p zynkn-engine --lib
-cargo test --manifest-path server/Cargo.toml
 
 # Comprobar respaldo CEF 158
 powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1 check --no-default-features --features cef-backend

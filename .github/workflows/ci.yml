@@ -23,10 +23,8 @@ jobs:
           cargo clippy -p zynkn-engine --lib --all-targets
       - name: Check WebView2 desktop binary
         run: cargo check --bin zynkn
-      - name: Test sync server
-        run: cargo test --manifest-path server/Cargo.toml
 
-  linux-core-and-server:
+  linux-core:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -34,8 +32,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run core & AI tests
         run: cargo test -p zynkn-core -p zynkn-ai --lib
-      - name: Test sync server
-        run: cargo test --manifest-path server/Cargo.toml
 
   security-audit:
     runs-on: ubuntu-latest
@@ -48,8 +44,3 @@ jobs:
           tool: cargo-audit
       - name: Audit workspace dependencies
         run: cargo audit
-      - name: Audit sync server dependencies
-        # server builds with sqlx default-features = false (postgres only).
-        # sqlx 0.8 still lists optional sqlx-sqlite (libsqlite3-sys) and sqlx-mysql (rsa)
-        # in Cargo.lock even though neither crate is compiled or linked (`cargo tree` empty).
-        run: cargo audit --file server/Cargo.lock --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071

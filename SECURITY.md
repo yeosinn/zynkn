@@ -2,7 +2,7 @@
 
 ## Reportar una vulnerabilidad
 
-Si encuentras un fallo de seguridad en el navegador, el sistema de extensiones o el servidor `server/`, **no abras un issue público** con detalles explotables.
+Si encuentras un fallo de seguridad en el navegador, el sistema de extensiones o el servicio de sincronización, **no abras un issue público** con detalles explotables.
 
 Abre un aviso privado en GitHub (**Security → Advisories → Report a vulnerability**) incluyendo:
 - Descripción del problema y su impacto estimado.
